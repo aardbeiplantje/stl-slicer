@@ -89,4 +89,5 @@ those steps.
 
 ## Git
 
-- Commit to the branch that is checked out; don't create branches unless asked.
+- Commit to the branch that is checked out (`main`, pushed to
+  `github.com:aardbeiplantje/stl-slicer`); don't create branches unless asked.

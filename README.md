@@ -52,3 +52,7 @@ makes the output byte-identical between runs.
 Dev tools: `tools/goo-dump.pl` (decoder and validator) and `tools/goo-compare`
 (layer-by-layer IoU between two GOO files). See [PLAN.md](PLAN.md) for the
 roadmap and [AGENTS.md](AGENTS.md) for conventions.
+
+## Licence
+
+MIT, see [LICENSE](LICENSE).

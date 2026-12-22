@@ -11,7 +11,7 @@ WriteMakefile(
     NAME          => 'STLSlicer',
     VERSION_FROM  => 'lib/STLSlicer.pm',
     ABSTRACT      => 'STL to GOO slicer for resin printers',
-    LICENSE       => 'unknown',
+    LICENSE       => 'mit',
     MIN_PERL_VERSION => '5.036',
     EXE_FILES     => ['bin/stl2goo'],
     INC           => '-Isrc',

@@ -10,6 +10,7 @@ Status: M1 done (STL → GOO works, not yet test-printed). Date: 2026-12-22.
 | 2026-12-22 | GOO V3.0 **verified** on the whistle file that printed (§7, `docs/goo-format.md`): every field, checksums, the RLE length rule. The whistle analysed: 0 islands, a suction cup sealed by the plate (§13). |
 | 2026-12-22 | **M1 done**: `libstlslice` (C) + XS + `bin/stl2goo` (`slice`, `info`, `decode`, `profiles`). Compared with Lychee's file: header and all 1963 per-layer settings identical, layer pixels IoU 0.995–0.999. Fixed the transition ramp (step = Δ / T). 52 tests. About 22 s for the whistle, single-threaded. |
 | 2026-12-22 | Resin profile `default` = SUNLU ABS-Like Grey (confirmed), density 1.10 g/ml from the TDS. The ARM (aarch64) build is deferred to M10. |
+| 2026-12-22 | Pushed to GitHub (`aardbeiplantje/stl-slicer`, branch `main`), MIT licence. |
 
 Next: a test print of the re-sliced whistle (same settings as the Lychee
 print), then M2 (aicli tools v0) or M4 (supports, needed for the whistle on
@@ -584,13 +585,13 @@ general VLMs.
 | Model exports without approval | Tool descriptions and the project AGENTS.md say so (aicli deliberately has no confirm step). `plan_hash` must match the report. |
 | Slicer starves inference (CPU, RAM, GPU) | Memory budget, thread cap, nice, CPU default, small GPU buffers, CPU fallback. |
 | Broken or non-manifold STLs | Non-zero winding raster tolerates overlaps. Unrepairable meshes fail loudly in the report. |
-| Licensing | Write our own code from the spec. UVtools (AGPL) and other slicers are oracles only. Licence of this repo to be decided together with rocm-inference/aicli. |
+| Licensing | Write our own code from the spec. UVtools (AGPL) and other slicers are oracles only. This repo is MIT licensed (2026-12-22). |
 
 ## 12. Open questions
 Answered (rev 2): Saturn 4 first and Saturn 4 Ultra as a profile; bottom
 layers longer and thicker, per-resin and per-layer-height exposure; C is fine;
 128 GB UMA, mostly for inference; any host, with the Pi as a browser client;
-always offer hollowing; HTML report in the project dir; licence later; aicli
+always offer hollowing; HTML report in the project dir; MIT licence; aicli
 tool calls instead of a standalone MCP. aicli facts checked with the aicli
 session (§8.2). Rev 3: the resin is SUNLU ABS-Like Grey ("default resin",
 density from the TDS); the firmware version does not matter for now; the ARM
