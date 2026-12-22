@@ -23,7 +23,8 @@ those steps.
 2. **Every argument has a deterministic default**, so every tool works with no
    model at all (tests, `replay`).
 3. **Same input + same profiles + same arguments = byte-identical `.goo`**, on
-   aarch64 and x86_64. No `-ffast-math`. Use fixed-point or a fixed order
+   x86_64 now and on aarch64 once that build exists (deferred, PLAN.md M10).
+   No `-ffast-math`. Use fixed-point or a fixed order
    where float order would change pixels. `job.json` records every input and
    decision, and `stl2goo replay <job>` rebuilds the output.
 4. **Share the machine with inference.** rocm-inference holds most of the
@@ -78,7 +79,8 @@ those steps.
 ## Testing
 
 - Unit tests for every encoder/decoder (RLE round-trip, header field offsets).
-- Golden tests on `t/data` meshes; the same hashes on aarch64 and x86_64.
+- Golden tests on generated meshes (see `t/02_slice.t`); same hashes on aarch64
+  later (deferred).
 - Vendor parity: decode a vendor-sliced `.goo` for the same mesh and compare
   header fields and layer images.
 - A CPU-vs-HIP layer equivalence test whenever `hip/` changes.

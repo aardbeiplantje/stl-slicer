@@ -1,6 +1,19 @@
 # PLAN: unattended STL → GOO toolchain for resin printers
 
-Status: feasibility study / design. Date: 2026-12-22 (rev 2: aicli tool, not standalone MCP).
+Status: M1 done (STL → GOO works, not yet test-printed). Date: 2026-12-22.
+
+## Progress
+
+| Date | What |
+|---|---|
+| 2026-12-22 | Plan rev 1 (standalone tool), then rev 2: tool calls in aicli, C engine, the slicer never calls an LLM. aicli integration facts checked with the aicli session (§8.2). |
+| 2026-12-22 | GOO V3.0 **verified** on the whistle file that printed (§7, `docs/goo-format.md`): every field, checksums, the RLE length rule. The whistle analysed: 0 islands, a suction cup sealed by the plate (§13). |
+| 2026-12-22 | **M1 done**: `libstlslice` (C) + XS + `bin/stl2goo` (`slice`, `info`, `decode`, `profiles`). Compared with Lychee's file: header and all 1963 per-layer settings identical, layer pixels IoU 0.995–0.999. Fixed the transition ramp (step = Δ / T). 52 tests. About 22 s for the whistle, single-threaded. |
+| 2026-12-22 | Resin profile `default` = SUNLU ABS-Like Grey (confirmed), density 1.10 g/ml from the TDS. The ARM (aarch64) build is deferred to M10. |
+
+Next: a test print of the re-sliced whistle (same settings as the Lychee
+print), then M2 (aicli tools v0) or M4 (supports, needed for the whistle on
+rim supports).
 
 ## 1. Goal
 
@@ -14,7 +27,7 @@ Constraints from the brief:
 | Constraint | Consequence |
 |---|---|
 | Language: C wherever it helps, Perl where it glues | The engine is a C library (`libstlslice`) with a CLI (`stl2goo`) and a thin XS binding (`STLSlicer`, built with ExtUtils::MakeMaker, so no extra CPAN tooling). Perl holds profiles, job dirs, report HTML and the aicli glue. |
-| Multi-arch (aarch64 and x86_64), any Linux host | Plain C99 + POSIX, no x86 intrinsics in the reference path. The Pi is **not** a target host: it is only a browser client of aicli. |
+| Any Linux host; x86_64 first, **aarch64 deferred** | Plain C99 + POSIX, no x86 intrinsics in the reference path, so an ARM build stays possible. Building and testing on ARM is deferred (§10, M10). The Pi is **not** a target host: it is only a browser client of aicli. |
 | GPU = ROCm/HIP | Optional accelerator, as a separate helper (`stlslice-hip`) that talks over `/dev/shm`, reusing the rocm-hip zero-copy pattern. |
 | Strix Halo 128 GB UMA, **most of it taken by rocm-inference** | The engine streams layer by layer, with a hard memory budget (default 2 GB, `--mem-max`). The GPU path is opt-in, small and short-lived, and falls back to CPU when allocation fails. |
 | Lives in **aicli** as tool calls | The slicer is a set of `job => 1` tools in aicli's tool table. aicli spawns `stl2goo` through `loop::spawn`, and the CLI prints JSON. aicli gets no new CPAN dependency. A standalone MCP server is optional and comes later. |
@@ -333,7 +346,7 @@ Nothing is written as the final `.goo` until then.
 Saturn 4 frame: 11520 × 5120 = 59 MPx. At 0.05 mm, a 60 mm tall model is 1200
 layers (the full 220 mm is 4400).
 
-| Step | CPU, 4 cores (aarch64 A76-class or x86) | x86 + gfx1151 (HIP) |
+| Step | CPU, 4 cores (x86; ARM later) | x86 + gfx1151 (HIP) |
 |---|---|---|
 | Span raster + RLE per layer (~5k segments, ~20k sub-scanlines) | ~10–60 ms | ~2–5 ms |
 | 1200 layers | ~0.2–1.5 min | ~5–10 s |
@@ -528,8 +541,9 @@ general VLMs.
   sphere, cup, overhang ladder) → expected layer PNG hashes and stats.
 - Vendor parity: the same cube sliced by the vendor slicer vs ours, comparing
   header fields and layer pixels within the AA tolerance.
-- Architectures: the same goldens on aarch64 and x86_64, byte-identical
-  (no `-ffast-math`, fixed-point where order of operations matters).
+- Architectures (deferred, M10): the same goldens on aarch64 and x86_64,
+  byte-identical. The code is already built for it (no `-ffast-math`,
+  `-ffp-contract=off`, fixed processing order).
 - aicli tools: tests in aicli's style (`t/lib/TestAI.pm` with a scripted
   model) that drive inspect → plan → export with fake model decisions, and
   check that refusals are actionable.
@@ -543,7 +557,7 @@ general VLMs.
    RLE, GOO writer and decoder, previews. **Done 2026-12-22**: header and all
    per-layer settings identical to the Lychee whistle file, pixels at IoU
    0.995–0.999, 52 tests. Single-threaded, about 22 s for the whistle on x86.
-   Still open: a test print, an aarch64 build check, and parallel layers.
+   Still open: a test print on the Saturn 4, and slicing layers in parallel.
 3. **M2 – aicli tools v0**: `slice_inspect`/`slice_plan`/`slice_export` with
    only repair + analysis + report. The chat flow works end to end on
    presupported models.
@@ -558,6 +572,8 @@ general VLMs.
 10. **M9 – more printers** (other GOO machines as profiles, then other
     encoders such as CTB behind the same interface), optional MCP wrapper,
     upload to the printer.
+11. **M10 – ARM (aarch64) build** (deferred, 2026-12-22): build and run the
+    test suite on aarch64 and check the goldens are byte-identical to x86_64.
 
 ## 11. Risks and mitigations
 | Risk | Mitigation |
@@ -576,17 +592,16 @@ layers longer and thicker, per-resin and per-layer-height exposure; C is fine;
 128 GB UMA, mostly for inference; any host, with the Pi as a browser client;
 always offer hollowing; HTML report in the project dir; licence later; aicli
 tool calls instead of a standalone MCP. aicli facts checked with the aicli
-session (§8.2).
+session (§8.2). Rev 3: the resin is SUNLU ABS-Like Grey ("default resin",
+density from the TDS); the firmware version does not matter for now; the ARM
+build is deferred.
 
 Still open:
-1. ~~A sliced `.goo` for the Saturn 4~~: done (Lychee whistle file, §13).
-   Nice to have: one from Elegoo's own slicer (CHITUBOX/VoxelDance Tango) to
-   compare the strings and the volume unit. Also your firmware version.
-2. **The resin**: the GOO says Lychee profile "SUNLU ABS-Like Grey 30um
-   (Test…)". Is that the resin actually in the vat ("default resin")? Its
-   density, for the weight in the header?
+1. Nice to have: a `.goo` from Elegoo's own slicer (CHITUBOX/VoxelDance
+   Tango) to compare the strings and the volume unit.
+2. **Test print** of the M1 output (agreed, after a working version: now).
 3. **Does the Saturn 4 firmware honour per-layer Z** (thicker bottom layers)?
-   We can find out with a test file once M1 works. Do you agree to that test?
+   A later test file; the firmware version is not needed before that.
 4. **Where should the aicli patch live** while it is developed: in this
    repo's `aicli/` folder (my proposal), or straight on aicli `main`? It is
    five tool rows plus two small aicli changes (several offered files per
