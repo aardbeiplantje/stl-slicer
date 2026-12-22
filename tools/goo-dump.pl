@@ -110,12 +110,18 @@ for my $i (0..4, 5, 6, 7, 8, 9, 10, 200, 400, 600, $#layers) {
 my @dz; for my $i (1..$#layers) { push @dz, sprintf '%.4f', $layers[$i]{z} - $layers[$i-1]{z} }
 my %dzc; $dzc{$_}++ for @dz; say "z steps: ", join ' ', map { "$_ x$dzc{$_}" } sort keys %dzc;
 say "first z: $layers[0]{z}, last z: $layers[-1]{z}";
-my $bad = grep { !$_->{px_ok} } @layers; say "layers with wrong pixel count: $bad";
-my $pxa = ($h{x_size_mm}/$W) * ($h{y_size_mm}/$H);
-my $vol = 0; open my $csv, '>', ($ENV{OUT} // ".") . "/areas.csv"; say $csv "layer,z,area_mm2,grey_px";
-for my $i (0..$#layers) { my $a = $layers[$i]{lit_px} * $pxa; $vol += $a * $h{layer_mm}; say $csv "$i,$layers[$i]{z},", sprintf('%.2f',$a), ",$layers[$i]{grey_px}" }
-say sprintf "pixel %.4f x %.4f mm, volume from pixels (binary lit) %.1f mm3", $h{x_size_mm}/$W, $h{y_size_mm}/$H, $vol;
-my @big = sort { $layers[$b]{lit_px} <=> $layers[$a]{lit_px} } 0..$#layers;
-say "max area layer $big[0]: ", sprintf('%.0f mm2', $layers[$big[0]]{lit_px}*$pxa);
-my ($maxjump, $at) = (0, 0); for my $i (1..$#layers) { my $j = ($layers[$i]{lit_px}-$layers[$i-1]{lit_px})*$pxa; ($maxjump,$at)=($j,$i) if $j > $maxjump }
-say sprintf "max area increase between layers: %.1f mm2 at layer %d", $maxjump, $at;
+my @dec = grep { defined $layers[$_]{px_ok} } 0..$#layers;
+my $bad = grep { !$layers[$_]{px_ok} } @dec;
+say "decoded layers: ", scalar(@dec), "/", scalar(@layers), ", wrong pixel count: $bad";
+if (@dec < @layers) {
+  say "area/volume stats skipped: only sampled layers decoded (pass a layer count >= ", scalar(@layers), " as 2nd arg to decode all)";
+} else {
+  my $pxa = ($h{x_size_mm}/$W) * ($h{y_size_mm}/$H);
+  my $vol = 0; open my $csv, '>', ($ENV{OUT} // ".") . "/areas.csv" or die "areas.csv: $!"; say $csv "layer,z,area_mm2,grey_px";
+  for my $i (0..$#layers) { my $a = $layers[$i]{lit_px} * $pxa; $vol += $a * $h{layer_mm}; say $csv "$i,$layers[$i]{z},", sprintf('%.2f',$a), ",$layers[$i]{grey_px}" }
+  say sprintf "pixel %.4f x %.4f mm, volume from pixels (binary lit) %.1f mm3", $h{x_size_mm}/$W, $h{y_size_mm}/$H, $vol;
+  my @big = sort { $layers[$b]{lit_px} <=> $layers[$a]{lit_px} } 0..$#layers;
+  say "max area layer $big[0]: ", sprintf('%.0f mm2', $layers[$big[0]]{lit_px}*$pxa);
+  my ($maxjump, $at) = (0, 0); for my $i (1..$#layers) { my $j = ($layers[$i]{lit_px}-$layers[$i-1]{lit_px})*$pxa; ($maxjump,$at)=($j,$i) if $j > $maxjump }
+  say sprintf "max area increase between layers: %.1f mm2 at layer %d", $maxjump, $at;
+}

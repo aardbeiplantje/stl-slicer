@@ -11,6 +11,7 @@ Status: M1 done (STL → GOO works, not yet test-printed). Date: 2026-12-22.
 | 2026-12-22 | **M1 done**: `libstlslice` (C) + XS + `bin/stl2goo` (`slice`, `info`, `decode`, `profiles`). Compared with Lychee's file: header and all 1963 per-layer settings identical, layer pixels IoU 0.995–0.999. Fixed the transition ramp (step = Δ / T). 52 tests. About 22 s for the whistle, single-threaded. |
 | 2026-12-22 | Resin profile `default` = SUNLU ABS-Like Grey (confirmed), density 1.10 g/ml from the TDS. The ARM (aarch64) build is deferred to M10. |
 | 2026-12-22 | Pushed to GitHub (`aardbeiplantje/stl-slicer`, branch `main`), MIT licence. |
+| 2026-12-22 | Test run from a clean build: 52 tests pass. Whistle sliced in 22 s with 21 MB RSS; byte-identical on re-run; all 1963 layers decode and checksum; pixel volume 38177 mm³ vs Lychee 38213 (−0.1 %); per-layer settings identical; mean IoU 0.998. Refusals return exit 2. `goo-dump` no longer reports undecoded (sampled) layers as bad. Not yet test-printed. |
 
 Next: a test print of the re-sliced whistle (same settings as the Lychee
 print), then M2 (aicli tools v0) or M4 (supports, needed for the whistle on
