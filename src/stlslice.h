@@ -58,6 +58,10 @@ typedef struct {
     char   currency[9];
     int    volume_in_mm3;               /* write the volume field in mm^3 (as Lychee does) */
     int    progress;                    /* print "progress: layer i/n" lines on stderr */
+    /* cuts: cylinders removed from every layer after the mesh is rasterized
+     * (drain and vent holes): 7 doubles each, axis start xyz, axis end xyz,
+     * radius; plate coordinates. Not owned. */
+    const double *cuts; size_t ncuts;
 } ss_params;
 
 void ss_params_default_saturn4(ss_params *p);
@@ -116,6 +120,7 @@ typedef struct {
     double slope_window_mm; /* ... over this height need supports */
     int    use_origin;      /* 1: grid cell (0,0) starts at origin_x/y (no rounding of the mesh's own bounds), */
     double origin_x, origin_y; /* so a supported part is checked on the grid its supports were planned on */
+    const double *cuts; size_t ncuts;   /* holes (ss_params.cuts), in the mesh's frame */
 } ss_orient_opts;
 typedef struct { double z_mm, area_mm2, x_mm, y_mm; } ss_island;
 typedef struct {
@@ -171,12 +176,13 @@ typedef struct {
     double z_base;          /* foot: plate or raft top (negative when lifted), or the part's surface below */
     int    reason;          /* SS_SUP_* */
     int    on_part;         /* 1: the foot stands on the part (marks a surface) */
+    int    internal;        /* 1: inside a closed cavity (holds an inner roof; no visible mark) */
 } ss_support_pt;
 typedef struct {
     double cell_mm, origin_x, origin_y;   /* the planning grid (for a check on the same grid) */
     size_t npts;
     int    by_reason[6];
-    int    on_part;
+    int    on_part, internal;
     double raft_mm2;
 } ss_support_info;
 void ss_support_opts_default(ss_support_opts *o);
@@ -191,5 +197,32 @@ int  ss_support_build(const ss_mesh *m, const ss_support_pt *pts, size_t n,
 /* the orientation measures of a supported part, on the grid its supports were planned on */
 int  ss_support_check(const ss_mesh *m, const ss_support_info *info, const ss_orient_opts *base,
                       ss_orient_metrics *out, char *err);
+
+/* ---- hollowing and drain holes (hollow.c, PLAN.md §5.4, M5) ---- */
+typedef struct {
+    double cell_mm;         /* 0 = from the diagonal, at least 0.25 */
+    size_t max_cells;
+    double wall_mm;
+    double min_cavity_ml;   /* smaller cavity pieces stay solid */
+    int    max_cavities;
+} ss_hollow_opts;
+typedef struct { double cell_mm, cavity_mm3; int cavities; } ss_hollow_info;
+void ss_hollow_opts_default(ss_hollow_opts *o);
+/* append to cavity the inward-facing shell of m's inside deeper than wall_mm */
+int  ss_hollow(const ss_mesh *m, const ss_hollow_opts *o, ss_mesh *cavity, ss_hollow_info *info, char *err);
+
+typedef struct {
+    double cell_mm;
+    size_t max_cells;
+    double hole_d_mm;
+    double min_ml;          /* enclosed air smaller than this needs no hole */
+    int    max_holes;
+} ss_drain_opts;
+typedef struct { double cell_mm, enclosed_mm3; int enclosed, holes, down; } ss_drain_info;
+void ss_drain_opts_default(ss_drain_opts *o);
+/* holes for every piece of enclosed air of m (plate frame, standing on z = 0):
+ * up to max_cuts cylinders (7 doubles each, see ss_params.cuts) */
+int  ss_drain_plan(const ss_mesh *m, const ss_drain_opts *o, double *cuts, size_t max_cuts, size_t *ncuts,
+                   ss_drain_info *info, char *err);
 
 #endif

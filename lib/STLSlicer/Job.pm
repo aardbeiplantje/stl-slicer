@@ -144,7 +144,6 @@ sub plan (%o) {
     _refuse("supports must be auto, none or presupported", [qw(auto none presupported)]) unless $supports =~ m/\A(?:auto|none|presupported)\z/;
     my $hollow = $ch->{hollow} // 'auto';
     _refuse("hollow must be auto, yes or no", [qw(auto yes no)]) unless $hollow =~ m/\A(?:auto|yes|no)\z/;
-    _refuse("hollowing is not built yet (M5); use hollow 'auto' or 'no'", [qw(auto no)]) if $hollow eq 'yes';
     my $pc = $ch->{parts} // [];
     _refuse("parts must be a list with one entry per part (" . scalar(@{ $job->{parts} }) . ")") unless ref $pc eq 'ARRAY' && @$pc <= @{ $job->{parts} };
     my @parts;
@@ -159,7 +158,7 @@ sub plan (%o) {
                        (defined $c->{at} ? (at => $c->{at}) : ()) };
     }
     # orientation per part first, then supports where it needs them (M4), then the plate
-    my (%an, @chosen, @sup);
+    my (%an, @chosen, @sup, @offers);
     for my $i (0 .. $#parts) {
         my $pt = $parts[$i];
         my $a = $an{ $pt->{stl} } //= STLSlicer::Orient::analyse($pt->{stl}, $p);
@@ -175,14 +174,24 @@ sub plan (%o) {
         if (!$j) { my $e = $@; die(ref $e ? { %$e, reason => "part $i: $e->{reason}" } : $e) }
         $chosen[$i] = $j;
         $parts[$i]{cosmetic_sides} = $cos if defined $cos;
-        if ($supports eq 'auto' && ($j->{flags}{needs_supports} || $j->{flags}{weak_base} || $j->{flags}{needs_drains})) {
-            require STLSlicer::Support;
-            my $out = "$jd/supported_part$i.stl";
-            my $s = STLSlicer::Support::for_part($pt->{stl}, $j, $p, $out);
+        # hollowing is always offered; 'auto' takes it when it saves enough
+        require STLSlicer::Prepare;
+        my $offer = STLSlicer::Prepare::hollow_offer($pt->{stl}, $j, $p);
+        my $do_hollow = $hollow eq 'yes' ? ($offer->{cavities} > 0) : $hollow eq 'auto' ? $offer->{worth} : 0;
+        $offer->{chosen} = $do_hollow ? 1 : 0;
+        $offer->{why} = $hollow eq 'no' ? 'hollow: no was chosen'
+            : !$offer->{cavities} ? "the part is too thin to hollow with $offer->{wall_mm} mm walls"
+            : $hollow eq 'yes' ? 'hollow: yes was chosen'
+            : $do_hollow ? sprintf('it saves %.1f ml (at least %d ml and a quarter of the resin)', $offer->{cavity_ml}, $STLSlicer::Prepare::HOLLOW_MIN_ML)
+            : sprintf('it would save only %.1f ml (auto hollows from %d ml and a quarter of the resin)', $offer->{cavity_ml}, $STLSlicer::Prepare::HOLLOW_MIN_ML);
+        $offers[$i] = $offer;
+        my $out = "$jd/prepared_part$i.stl";
+        my $s = STLSlicer::Prepare::part($pt->{stl}, $j, $p, $out, hollow => $do_hollow, supports => $supports);
+        if ($s) {
             $s->{stl_sha256} = _sha256_file($out);
             $sup[$i] = $s;
             if ($s->{clean}) { $pt->{stl} = $out; $pt->{rotate} = [0, 0, 0]; next }
-        }
+        } else { unlink $out }
         $pt->{rotate} = $j->{rotate};
     }
     my @cos_sides = map { delete $_->{cosmetic_sides} } @parts;
@@ -204,26 +213,29 @@ sub plan (%o) {
         $hours = $use->{hours} if $use->{hours} > $hours;
         if ($s && !$s->{clean}) {
             my @left = grep { $s->{check}{flags}{$_} } qw(needs_supports needs_drains weak_base);
-            push @problems, "$label: supports in orientation $j->{id} did not fix it (" . join(', ', map { s/_/ /gr } @left) . "); choose another orientation";
+            my @did = (($s->{supports} ? 'supports' : ()), ($s->{hollow} ? 'hollowing' : ()), ($s->{drains} ? 'drain holes' : ()));
+            push @problems, "$label: " . join(' and ', @did) . " in orientation $j->{id} did not fix it (" . join(', ', map { s/_/ /gr } @left) . ")"
+                . ($supports eq 'auto' ? '; choose another orientation' : "; supports '$supports' was chosen");
         } elsif (!$s) {
             if (($j->{flags}{needs_supports} || $j->{flags}{weak_base}) && $supports eq 'none') {
                 push @problems, "$label needs supports in orientation $j->{id}; supports 'none' was chosen";
             }
-            if ($j->{flags}{needs_drains}) {
-                push @problems, sprintf("%s traps %.1f ml of resin in orientation %s; drain holes come with M5 (or let supports lift it: supports 'auto')", $label, $j->{metrics}{trapped_ml}, $j->{id});
-            }
         }
         unless ($in->{copy} > 1) {
             push @risks, map { "part $i: $_" } @{ $use->{risks} };
-            push @risks, sprintf("part %d: %d support(s) stand on the part itself and leave marks there", $i, $s->{on_part}) if $s && $s->{clean} && $s->{on_part};
+            push @risks, sprintf("part %d: %d support(s) stand on the part itself and leave marks there", $i, $s->{supports}{on_part})
+                if $s && $s->{clean} && $s->{supports} && $s->{supports}{on_part};
         }
         push @vparts, { part => $i, copy => $in->{copy}, stl => $in->{stl}, (defined $in->{name} ? (name => $in->{name}) : ()),
                         orient => $j->{id}, label => $j->{label}, rotate => $in->{rotate}, at => [map { 0 + sprintf('%.4f', $_) } @{ $in->{at} }],
                         z_mm => $in->{z_mm}, size_mm => [map { 0 + sprintf('%.3f', $_) } @{ $in->{size} }],
                         score => $j->{score}, flags => $j->{flags}, metrics => $j->{metrics},
                         cosmetic => $cos_sides[$i] // [],
-                        ($s ? (supports => { map { ($_ => $s->{$_}) } qw(clean lift_mm points by_reason on_part raft_mm2 support_ml cell_mm stl_sha256 tried check) },
-                               ($s->{clean} ? (rotate_source => $j->{rotate}, source_stl => $job->{parts}[$i]{stl}) : ())) : ()) };
+                        hollow_offer => $offers[$i],
+                        ($s && $s->{clean} ? (prepared => { stl_sha256 => $s->{stl_sha256}, tried => $s->{tried}, check => $s->{check}, resin_ml => $s->{resin_ml} },
+                                              ($s->{supports} ? (supports => $s->{supports}) : ()), ($s->{hollow} ? (hollow => $s->{hollow}) : ()),
+                                              ($s->{drains} ? (drains => $s->{drains}) : ()), cuts => $s->{cuts},
+                                              rotate_source => $j->{rotate}, source_stl => $job->{parts}[$i]{stl}) : ()) };
     }
     my %u; @problems = grep { !$u{$_}++ } @problems;
     push @risks, sprintf("plate: up to %.0f mm2 pulled at one peel if the parts' peaks coincide (sum of per-part peaks)", $load) if @$inst > 1;
@@ -265,14 +277,14 @@ sub export (%o) {
         _refuse("part $i changed since the plan; plan again") unless $plan->{inputs}[$i]{sha256} eq $job->{parts}[$i]{sha256};
     }
     for my $v (@{ $plan->{placed} }) {
-        next unless $v->{supports} && $v->{supports}{clean};
-        _refuse("part $v->{part}: the supported part file '$v->{stl}' is gone or changed since the plan; plan again")
-            unless -f $v->{stl} && _sha256_file($v->{stl}) eq $v->{supports}{stl_sha256};
+        next unless $v->{prepared};
+        _refuse("part $v->{part}: the prepared part file '$v->{stl}' is gone or changed since the plan; plan again")
+            unless -f $v->{stl} && _sha256_file($v->{stl}) eq $v->{prepared}{stl_sha256};
     }
     my $p = $o{params};
     $p->{created} = $plan->{created};
     my $out = $o{out} // "$jd/$job->{name}.goo";
-    my $st = STLSlicer::_slice_parts($out, $p, [map { { stl => $_->{stl}, place => {
+    my $st = STLSlicer::_slice_parts($out, $p, [map { { stl => $_->{stl}, ($_->{cuts} && @{ $_->{cuts} } ? (cuts => $_->{cuts}) : ()), place => {
         at_x => $_->{at}[0], at_y => $_->{at}[1], z_mm => $_->{z_mm},
         (grep({ $_ != 0 } @{ $_->{rotate} }) ? (rotation => STLSlicer::Plate::rotation_matrix($_->{rotate})) : ()) } } } @{ $plan->{placed} }]);
     my $sha = _sha256_file($out);

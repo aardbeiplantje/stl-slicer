@@ -94,7 +94,7 @@ static int get_rot(pTHX_ SV *sv, double r[9]) {
 
 /* load an STL and place it: rotation (about the origin), then the bbox centre at
  * (at_x, at_y) (default plate centre) and z min at z_mm (default 0). */
-static int load_placed(pTHX_ const char *stl, HV *place, const ss_params *p, ss_mesh *m, char *err) {
+static int load_placed(pTHX_ const char *stl, HV *place, const ss_params *p, ss_mesh *m, double *moved, char *err) {
     if (ss_mesh_load(m, stl, err)) return -1;
     double r[9];
     SV **rs = place ? hv_fetchs(place, "rotation", 0) : NULL;
@@ -104,7 +104,31 @@ static int load_placed(pTHX_ const char *stl, HV *place, const ss_params *p, ss_
     double at_x = place ? h_num(aTHX_ place, "at_x", p->size_x / 2) : p->size_x / 2;
     double at_y = place ? h_num(aTHX_ place, "at_y", p->size_y / 2) : p->size_y / 2;
     double lift = place ? h_num(aTHX_ place, "z_mm", 0) : 0;
-    ss_mesh_translate(m, at_x - (m->min[0] + m->max[0]) / 2, at_y - (m->min[1] + m->max[1]) / 2, lift - m->min[2]);
+    double t[3] = {at_x - (m->min[0] + m->max[0]) / 2, at_y - (m->min[1] + m->max[1]) / 2, lift - m->min[2]};
+    ss_mesh_translate(m, t[0], t[1], t[2]);
+    if (moved) memcpy(moved, t, sizeof t);
+    return 0;
+}
+
+/* a list of cuts ([7 numbers] each) moved by t, appended to *buf */
+static int get_cuts(pTHX_ SV *sv, const double *t, double **buf, size_t *n, char *err) {
+    if (!sv || !SvOK(sv)) return 0;
+    if (!SvROK(sv) || SvTYPE(SvRV(sv)) != SVt_PVAV) { snprintf(err, SS_ERRLEN, "cuts must be a list"); return -1; }
+    AV *a = (AV *)SvRV(sv);
+    SSize_t k = av_len(a) + 1;
+    if (k <= 0) return 0;
+    double *nb = realloc(*buf, (*n + (size_t)k) * 7 * sizeof *nb);
+    if (!nb) { snprintf(err, SS_ERRLEN, "out of memory"); return -1; }
+    *buf = nb;
+    for (SSize_t i = 0; i < k; i++) {
+        SV **e = av_fetch(a, i, 0);
+        if (!e || !SvROK(*e) || SvTYPE(SvRV(*e)) != SVt_PVAV || av_len((AV *)SvRV(*e)) != 6) { snprintf(err, SS_ERRLEN, "a cut must have 7 numbers"); return -1; }
+        AV *c = (AV *)SvRV(*e);
+        double *d = nb + (*n + (size_t)i) * 7;
+        for (int j = 0; j < 7; j++) { SV **x = av_fetch(c, j, 0); d[j] = x ? SvNV(*x) : 0; }
+        if (t) for (int j = 0; j < 3; j++) { d[j] += t[j]; d[3 + j] += t[j]; }
+    }
+    *n += (size_t)k;
     return 0;
 }
 
@@ -192,7 +216,7 @@ _slice_goo(stl, out, params, place)
   CODE:
     char err[SS_ERRLEN]; ss_mesh m; ss_params p; ss_stats st;
     to_params(aTHX_ params, &p);
-    if (load_placed(aTHX_ stl, place, &p, &m, err)) croak("%s\n", err);
+    if (load_placed(aTHX_ stl, place, &p, &m, NULL, err)) croak("%s\n", err);
     int rc = ss_slice_goo(&m, &p, out, &st, err);
     HV *r = rc == 0 ? stats_hv(aTHX_ &st, &m) : NULL;
     ss_mesh_free(&m);
@@ -212,6 +236,7 @@ _slice_parts(out, params, parts)
      * as one set (non-zero winding = union). Returns the stats plus per-part
      * placed bounds in "parts". */
     char err[SS_ERRLEN]; ss_params p; ss_stats st; ss_mesh all;
+    double *cuts = NULL; size_t ncuts = 0;
     memset(&all, 0, sizeof all);
     to_params(aTHX_ params, &p);
     SSize_t n = av_len(parts) + 1;
@@ -223,11 +248,13 @@ _slice_parts(out, params, parts)
         HV *ph = (HV *)SvRV(*e);
         SV **stl = hv_fetchs(ph, "stl", 0);
         if (!stl || !SvOK(*stl)) { ss_mesh_free(&all); SvREFCNT_dec((SV *)pb); croak("part %ld has no stl\n", (long)i); }
-        ss_mesh m;
-        if (load_placed(aTHX_ SvPV_nolen(*stl), h_hash(aTHX_ ph, "place"), &p, &m, err)
-            || ss_mesh_append(&all, &m, err)) {
+        ss_mesh m; double moved[3];
+        memset(&m, 0, sizeof m);
+        SV **cs = hv_fetchs(ph, "cuts", 0);
+        if (load_placed(aTHX_ SvPV_nolen(*stl), h_hash(aTHX_ ph, "place"), &p, &m, moved, err)
+            || ss_mesh_append(&all, &m, err) || get_cuts(aTHX_ cs ? *cs : NULL, moved, &cuts, &ncuts, err)) {
             if (m.v) ss_mesh_free(&m);
-            ss_mesh_free(&all); SvREFCNT_dec((SV *)pb); croak("%s\n", err);
+            ss_mesh_free(&all); free(cuts); SvREFCNT_dec((SV *)pb); croak("%s\n", err);
         }
         HV *b = newHV();
         hv_stores(b, "min", vec3(aTHX_ m.min));
@@ -235,9 +262,10 @@ _slice_parts(out, params, parts)
         av_push(pb, newRV_noinc((SV *)b));
         ss_mesh_free(&m);
     }
+    p.cuts = cuts; p.ncuts = ncuts;
     int rc = ss_slice_goo(&all, &p, out, &st, err);
     HV *r = rc == 0 ? stats_hv(aTHX_ &st, &all) : NULL;
-    ss_mesh_free(&all);
+    ss_mesh_free(&all); free(cuts);
     if (rc) { SvREFCNT_dec((SV *)pb); croak("%s\n", err); }
     hv_stores(r, "parts", newRV_noinc((SV *)pb));
     RETVAL = newRV_noinc((SV *)r);
@@ -272,43 +300,79 @@ _orient(stl, rotations, opts)
     RETVAL
 
 SV *
-_supports(stl, rotation, sopts, oopts, out_stl)
+_prepare(stl, rotation, opts, oopts, out_stl)
     const char *stl
     SV *rotation
-    HV *sopts
+    HV *opts
     HV *oopts
     SV *out_stl
   CODE:
-    /* plan and build supports for the rotated part; write the supported part
-     * (plate frame: z = 0 is the plate) to out_stl when given; check it.
-     * Returns { points => [...], info => {...}, check => \%metrics } */
+    /* one part, in its print orientation: optional hollow (opts.hollow),
+     * supports (opts.supports) and drain holes (opts.drains); the result (plate
+     * frame: z = 0 is the plate) written to out_stl when given, and checked with
+     * the orientation measures (holes cut). Returns
+     * { points, info (supports), hollow, drains, cuts, check, volume_mm3, size } */
     char err[SS_ERRLEN]; ss_mesh m, all; double r[9];
-    ss_support_opts so; ss_orient_opts oo;
-    ss_support_opts_default(&so); ss_orient_opts_default(&oo);
-#define SN(k) so.k = h_num(aTHX_ sopts, #k, so.k)
-    SN(cell_mm); SN(cantilever_mm); SN(slope_deg); SN(slope_window_mm); SN(base_zone_mm);
-    SN(lift_mm); SN(raft_mm); SN(raft_margin_mm); SN(tip_d_mm); SN(tip_len_mm); SN(tip_depth_mm);
-    SN(shaft_d_mm); SN(base_d_mm); SN(base_len_mm);
+    HV *hh = h_hash(aTHX_ opts, "hollow"), *sh = h_hash(aTHX_ opts, "supports"), *dh = h_hash(aTHX_ opts, "drains");
+    ss_support_opts so; ss_orient_opts oo; ss_hollow_opts ho; ss_drain_opts dopt;
+    ss_support_opts_default(&so); ss_orient_opts_default(&oo); ss_hollow_opts_default(&ho); ss_drain_opts_default(&dopt);
+    if (sh) {
+#define SN(k) so.k = h_num(aTHX_ sh, #k, so.k)
+        SN(cell_mm); SN(cantilever_mm); SN(slope_deg); SN(slope_window_mm); SN(base_zone_mm);
+        SN(lift_mm); SN(raft_mm); SN(raft_margin_mm); SN(tip_d_mm); SN(tip_len_mm); SN(tip_depth_mm);
+        SN(shaft_d_mm); SN(base_d_mm); SN(base_len_mm);
 #undef SN
-    so.max_cells = (size_t)h_num(aTHX_ sopts, "max_cells", (double)so.max_cells);
-    so.max_points = (int)h_num(aTHX_ sopts, "max_points", so.max_points);
-    so.min_tips = (int)h_num(aTHX_ sopts, "min_tips", so.min_tips);
+        so.max_cells = (size_t)h_num(aTHX_ sh, "max_cells", (double)so.max_cells);
+        so.max_points = (int)h_num(aTHX_ sh, "max_points", so.max_points);
+        so.min_tips = (int)h_num(aTHX_ sh, "min_tips", so.min_tips);
+    }
+    if (hh) {
+        ho.cell_mm = h_num(aTHX_ hh, "cell_mm", ho.cell_mm);
+        ho.wall_mm = h_num(aTHX_ hh, "wall_mm", ho.wall_mm);
+        ho.min_cavity_ml = h_num(aTHX_ hh, "min_cavity_ml", ho.min_cavity_ml);
+        ho.max_cavities = (int)h_num(aTHX_ hh, "max_cavities", ho.max_cavities);
+    }
+    if (dh) {
+        dopt.cell_mm = h_num(aTHX_ dh, "cell_mm", dopt.cell_mm);
+        dopt.hole_d_mm = h_num(aTHX_ dh, "hole_d_mm", dopt.hole_d_mm);
+        dopt.min_ml = h_num(aTHX_ dh, "min_ml", dopt.min_ml);
+        dopt.max_holes = (int)h_num(aTHX_ dh, "max_holes", dopt.max_holes);
+    }
     orient_opts_hv(aTHX_ oopts, &oo);
     int rc = get_rot(aTHX_ rotation, r);
     if (rc < 0) croak("rotation must have 9 numbers\n");
     if (ss_mesh_load(&m, stl, err)) croak("%s\n", err);
     if (rc > 0) ss_mesh_rotate(&m, r);
     ss_mesh_bounds(&m);
-    ss_support_pt *pts = NULL; ss_support_info info;
-    if (ss_support_plan(&m, &so, &pts, &info, err)) { ss_mesh_free(&m); croak("%s\n", err); }
+    double vol0 = ss_mesh_volume(&m);
+    ss_hollow_info hi; memset(&hi, 0, sizeof hi);
+    if (hh) {
+        ss_mesh cav; memset(&cav, 0, sizeof cav);
+        if (ss_hollow(&m, &ho, &cav, &hi, err) || ss_mesh_append(&m, &cav, err)) { ss_mesh_free(&cav); ss_mesh_free(&m); croak("%s\n", err); }
+        ss_mesh_free(&cav);
+    }
+    ss_support_pt *pts = NULL; ss_support_info info; memset(&info, 0, sizeof info);
     memset(&all, 0, sizeof all);
-    if (ss_support_build(&m, pts, info.npts, &so, &all, &info, err)) { free(pts); ss_mesh_free(&m); croak("%s\n", err); }
+    if (sh) {
+        if (ss_support_plan(&m, &so, &pts, &info, err)) { ss_mesh_free(&m); croak("%s\n", err); }
+        if (ss_support_build(&m, pts, info.npts, &so, &all, &info, err)) { free(pts); ss_mesh_free(&m); croak("%s\n", err); }
+    } else {
+        if (ss_mesh_append(&all, &m, err)) { ss_mesh_free(&m); croak("%s\n", err); }
+        ss_mesh_translate(&all, 0, 0, -all.min[2]);
+    }
+    double part_vol = ss_mesh_volume(&m);
     ss_mesh_free(&m);
+    double cuts[7 * 32]; size_t ncuts = 0; ss_drain_info di; memset(&di, 0, sizeof di);
+    if (dh && ss_drain_plan(&all, &dopt, cuts, 32, &ncuts, &di, err)) { free(pts); ss_mesh_free(&all); croak("%s\n", err); }
     if (SvOK(out_stl) && ss_mesh_save_stl(&all, SvPV_nolen(out_stl), err)) { free(pts); ss_mesh_free(&all); croak("%s\n", err); }
     ss_orient_metrics x;
-    if (ss_support_check(&all, &info, &oo, &x, err)) { free(pts); ss_mesh_free(&all); croak("%s\n", err); }
-    HV *res = newHV(), *ih = newHV();
-    AV *pa = newAV();
+    oo.cuts = ncuts ? cuts : NULL; oo.ncuts = ncuts;
+    int crc;
+    if (sh) crc = ss_support_check(&all, &info, &oo, &x, err);
+    else crc = ss_orient_eval(&all, NULL, &oo, &x, err);
+    if (crc) { free(pts); ss_mesh_free(&all); croak("%s\n", err); }
+    HV *res = newHV(), *ih = newHV(), *hv = newHV(), *dv = newHV();
+    AV *pa = newAV(), *ca = newAV();
     static const char *reasons[6] = {"", "island", "cantilever", "shallow", "base", "peel"};
     for (size_t i = 0; i < info.npts; i++) {
         HV *ph = newHV();
@@ -316,6 +380,7 @@ _supports(stl, rotation, sopts, oopts, out_stl)
         hv_stores(ph, "z_top", newSVnv(pts[i].z_top)); hv_stores(ph, "z_base", newSVnv(pts[i].z_base));
         hv_stores(ph, "reason", newSVpv(reasons[pts[i].reason], 0));
         hv_stores(ph, "on_part", newSViv(pts[i].on_part));
+        hv_stores(ph, "internal", newSViv(pts[i].internal));
         av_push(pa, newRV_noinc((SV *)ph));
     }
     hv_stores(ih, "cell_mm", newSVnv(info.cell_mm));
@@ -324,15 +389,50 @@ _supports(stl, rotation, sopts, oopts, out_stl)
     hv_stores(ih, "shallow", newSViv(info.by_reason[3])); hv_stores(ih, "base", newSViv(info.by_reason[4]));
     hv_stores(ih, "peel", newSViv(info.by_reason[5]));
     hv_stores(ih, "on_part", newSViv(info.on_part));
+    hv_stores(ih, "internal", newSViv(info.internal));
     hv_stores(ih, "raft_mm2", newSVnv(info.raft_mm2));
-    hv_stores(ih, "lift_mm", newSVnv(so.lift_mm > 0 ? ceil(so.lift_mm / info.cell_mm - 1e-9) * info.cell_mm : 0));
+    hv_stores(ih, "lift_mm", newSVnv(sh && so.lift_mm > 0 ? ceil(so.lift_mm / info.cell_mm - 1e-9) * info.cell_mm : 0));
     hv_stores(ih, "volume_mm3", newSVnv(ss_mesh_volume(&all)));
-    hv_stores(ih, "size", vec3(aTHX_ (double[3]){all.max[0] - all.min[0], all.max[1] - all.min[1], all.max[2] - all.min[2]}));
+    hv_stores(hv, "cell_mm", newSVnv(hi.cell_mm)); hv_stores(hv, "cavity_mm3", newSVnv(hi.cavity_mm3));
+    hv_stores(hv, "cavities", newSViv(hi.cavities)); hv_stores(hv, "solid_mm3", newSVnv(vol0)); hv_stores(hv, "part_mm3", newSVnv(part_vol));
+    hv_stores(dv, "cell_mm", newSVnv(di.cell_mm)); hv_stores(dv, "enclosed_mm3", newSVnv(di.enclosed_mm3));
+    hv_stores(dv, "enclosed", newSViv(di.enclosed)); hv_stores(dv, "holes", newSViv(di.holes)); hv_stores(dv, "down", newSViv(di.down));
+    for (size_t k = 0; k < ncuts; k++) {
+        AV *c = newAV();
+        for (int j = 0; j < 7; j++) av_push(c, newSVnv(cuts[7 * k + j]));
+        av_push(ca, newRV_noinc((SV *)c));
+    }
     hv_stores(res, "points", newRV_noinc((SV *)pa));
     hv_stores(res, "info", newRV_noinc((SV *)ih));
+    hv_stores(res, "hollow", newRV_noinc((SV *)hv));
+    hv_stores(res, "drains", newRV_noinc((SV *)dv));
+    hv_stores(res, "cuts", newRV_noinc((SV *)ca));
     hv_stores(res, "check", newRV_noinc((SV *)metrics_hv(aTHX_ &x)));
+    hv_stores(res, "volume_mm3", newSVnv(ss_mesh_volume(&all)));
+    hv_stores(res, "size", vec3(aTHX_ (double[3]){all.max[0] - all.min[0], all.max[1] - all.min[1], all.max[2] - all.min[2]}));
     free(pts); ss_mesh_free(&all);
     RETVAL = newRV_noinc((SV *)res);
+  OUTPUT:
+    RETVAL
+
+SV *
+goo_layer(path, i)
+    const char *path
+    UV i
+  CODE:
+    /* layer i (0-based) of a GOO file, decoded: { z, w, h, pixels => res_x*res_y bytes, row 0 first } */
+    char err[SS_ERRLEN]; ss_goo g; float z = 0;
+    if (ss_goo_open(&g, path, err)) croak("%s\n", err);
+    if (i >= g.layers) { ss_goo_close(&g); croak("layer %lu out of range (%u layers)\n", (unsigned long)i, g.layers); }
+    SV *px = newSV((STRLEN)g.res_x * g.res_y + 1);
+    SvPOK_on(px);
+    if (ss_goo_layer(&g, (uint32_t)i, (uint8_t *)SvPVX(px), &z, err)) { SvREFCNT_dec(px); ss_goo_close(&g); croak("%s\n", err); }
+    SvCUR_set(px, (STRLEN)g.res_x * g.res_y);
+    HV *h = newHV();
+    hv_stores(h, "z", newSVnv(z)); hv_stores(h, "w", newSViv(g.res_x)); hv_stores(h, "h", newSViv(g.res_y));
+    hv_stores(h, "pixels", px);
+    ss_goo_close(&g);
+    RETVAL = newRV_noinc((SV *)h);
   OUTPUT:
     RETVAL
 

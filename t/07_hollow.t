@@ -1,0 +1,91 @@
+use v5.36;
+use Test::More;
+use lib 'blib/lib', 'blib/arch', 'lib', 't/lib';
+use File::Path qw(make_path remove_tree);
+use Digest::SHA;
+use STLSlicer;
+use STLSlicer::Profile;
+use STLSlicer::Orient;
+use STLSlicer::Prepare;
+use TestSTL qw(box_tris write_stl);
+
+# hollowing and drain holes (M5 v0)
+my $T = 't/tmp7'; remove_tree($T); make_path($T);
+my $p = STLSlicer::Profile->new(dir => 'profiles')->params('elegoo-saturn-4', 'default', 0.03);
+$p->{created} = '2026-12-22T00:00:00Z';
+sub sha ($f) { Digest::SHA->new(256)->addfile($f, 'b')->hexdigest }
+
+write_stl("$T/cube.stl", box_tris(0, 0, 0, 30, 30, 30));
+my $r = STLSlicer::_prepare("$T/cube.stl", undef, { hollow => { wall_mm => 2 } }, {}, undef);
+my $cav = $r->{hollow}{cavity_mm3} / 1000;
+ok $cav > 16 && $cav < 19.5, sprintf('a 30 mm cube with 2 mm walls: cavity %.1f ml (26^3 = 17.6)', $cav);
+is $r->{hollow}{cavities}, 1, '... one cavity';
+cmp_ok $r->{check}{trapped_mm3} / 1000, '>', 16, '... closed: the check sees it as trapped resin';
+cmp_ok abs($r->{volume_mm3} / 1000 - (27 - $cav)), '<', 0.01, '... the mesh volume is the walls only';
+
+# with drain holes: open
+$r = STLSlicer::_prepare("$T/cube.stl", undef, { hollow => { wall_mm => 2 }, drains => {} }, {}, "$T/cube_h.stl");
+is $r->{drains}{enclosed}, 1, 'drains: one closed cavity';
+is scalar @{ $r->{cuts} }, 2, '... a drain and a vent';
+my ($dr, $vt) = @{ $r->{cuts} };
+cmp_ok $dr->[2], '<', 4, '... the drain low (on the cavity floor)';
+cmp_ok $vt->[2], '>', 26, '... the vent high (under the roof)';
+ok abs($dr->[2] - $dr->[5]) < 1e-9, '... both through a side wall (horizontal: the plate seals the bottom)';
+is $dr->[6], 1.5, '... 3 mm across';
+cmp_ok $r->{check}{trapped_mm3} / 1000, '<', 0.05, '... no resin trapped after';
+my $h1 = sha("$T/cube_h.stl");
+STLSlicer::_prepare("$T/cube.stl", undef, { hollow => { wall_mm => 2 }, drains => {} }, {}, "$T/cube_h2.stl");
+is sha("$T/cube_h2.stl"), $h1, '... byte-identical on a second run';
+
+# the slicer cuts the holes: pixels in a layer at the drain's height
+my $st = STLSlicer::_slice_parts("$T/cube.goo", $p, [{ stl => "$T/cube_h.stl", place => { at_x => 100, at_y => 60 }, cuts => $r->{cuts} }]);
+cmp_ok abs($st->{volume_mm3} / 1000 - $r->{volume_mm3} / 1000), '<', 0.3, sprintf('sliced resin %.2f ml matches the walls', $st->{volume_mm3} / 1000);
+my $px = sub ($x, $y, $z) {     # part-frame mm -> pixel value
+    my $L = STLSlicer::goo_layer("$T/cube.goo", int($z / 0.03));
+    my $cx = (100 - 15 + $x) / ($p->{size_x} / $L->{w}); my $cy = (60 - 15 + $y) / ($p->{size_y} / $L->{h});
+    $cx = $L->{w} - $cx if $p->{flip_cols}; $cy = $L->{h} - $cy if $p->{flip_rows};
+    return ord substr($L->{pixels}, int($cy) * $L->{w} + int($cx), 1);
+};
+my $wx = ($dr->[0] + $dr->[3]) / 2 > 15 ? 29 : 1;   # the wall the drain goes through
+is $px->($wx, $dr->[1], $dr->[2]), 0, '... the hole is open in the wall';
+is $px->($wx, $dr->[1] + 3, $dr->[2]), 255, '... the wall beside it is solid';
+is $px->(15, 15, $dr->[2]), 0, '... the cavity is empty';
+is $px->(15, 15, 1), 255, '... the floor is solid';
+
+# a closed void in the model (no hollowing): drain holes, no supports needed for a small void
+write_stl("$T/void.stl", box_tris(0, 0, 0, 20, 20, 20), box_tris(5, 5, 5, 15, 15, 15, 1));
+my $an = STLSlicer::Orient::analyse("$T/void.stl", $p);
+my $c0 = (grep { $_->{id} eq 'c0' } @{ $an->{candidates} })[0];
+ok $c0->{flags}{needs_drains}, 'a closed void needs drains';
+my $s = STLSlicer::Prepare::part("$T/void.stl", $c0, $p, "$T/void_p.stl", supports => 'auto');
+ok $s->{clean}, '... drain holes make it clean' or diag explain $s->{tried};
+ok $s->{drains} && @{ $s->{drains}{holes} } >= 1, '... with ' . scalar(@{ $s->{drains}{holes} // [] }) . ' hole(s)';
+
+# an open cup needs no holes: its opening already drains
+write_stl("$T/cup.stl",
+    box_tris(0, 0, 0, 20, 20, 2), box_tris(0, 0, 0, 2, 20, 12), box_tris(18, 0, 0, 20, 20, 12),
+    box_tris(0, 0, 0, 20, 2, 12), box_tris(0, 18, 0, 20, 20, 12));
+$r = STLSlicer::_prepare("$T/cup.stl", undef, { drains => {} }, {}, undef);
+is scalar @{ $r->{cuts} }, 0, 'an open cup gets no holes (its opening drains)';
+
+# the offer and the auto rule
+my $o = STLSlicer::Prepare::hollow_offer("$T/cube.stl", { rotate => [0, 0, 0] }, $p);
+ok $o->{worth}, "the cube: hollow is worth it ($o->{cavity_ml} ml of $o->{solid_ml})";
+$o = STLSlicer::Prepare::hollow_offer("$T/cup.stl", { rotate => [0, 0, 0] }, $p);
+is $o->{cavities}, 0, 'the thin cup: nothing to hollow';
+ok !$o->{worth}, '... not worth it';
+
+# hollow on the plate: the inner roof gets supports inside, they leave no mark
+my $cube_c = (grep { $_->{id} eq 'c0' } @{ STLSlicer::Orient::analyse("$T/cube.stl", $p)->{candidates} })[0];
+$s = STLSlicer::Prepare::part("$T/cube.stl", $cube_c, $p, "$T/cube_p.stl", hollow => 1, supports => 'auto');
+ok $s->{clean}, 'hollow cube on the plate: clean' or diag explain $s->{tried};
+is $s->{supports}{lift_mm}, 0, '... stays on the plate';
+cmp_ok $s->{supports}{internal}, '>', 0, "... $s->{supports}{internal} supports inside hold the inner roof";
+is $s->{supports}{on_part}, 0, '... none leaves a visible mark';
+is scalar @{ $s->{drains}{holes} }, 2, '... two holes';
+$s = STLSlicer::Prepare::part("$T/cube.stl", $cube_c, $p, "$T/cube_n.stl", hollow => 1, supports => 'none');
+ok !$s->{clean}, 'hollow with supports none: the inner roof is not held';
+ok $s->{check}{flags}{needs_supports}, '... it needs supports';
+
+remove_tree($T);
+done_testing;

@@ -19,10 +19,11 @@ Status: M1 done (STL → GOO works, not yet test-printed). Date: 2026-12-22.
 | 2026-12-22 | aicli `main` (c53174a) now has per-tool job timeouts (`timeout =>`, `AI_<TOOL>_TIMEOUT`) and several offered files per result (`[aicli file]` lines), §8.2 items 1–2. Still open there: live progress lines, GPU devices in compose. |
 | 2026-12-22 | **M2 aicli patch** (`aicli/0001-slice-tools.patch` against aicli fbf20e7, `git am`): job tools `slice_inspect`, `slice_plan`, `slice_export` run `stl2goo` through `tools::_run`, paths through `_path`, refusals back with their options, renders/report/.goo offered as `[aicli file]` lines. Offered only when stl2goo is found (`AI_STL2GOO` or PATH). aicli test `t/206_slice_tools.t`: 62 tests (stand-in program, plus a cube through all three steps with the real engine). aicli's own suite: no new failures. Not applied to aicli `main` yet. |
 | 2026-12-22 | **M4 v0 (supports)** (§5.5): `src/support.c` plans tips layer by layer on a voxel grid (islands, cantilever beyond 3 mm, shallow overhangs over the flag limit, peel load of a lifted part) with a greedy cover, builds base cone + shaft + tip cone (12-sided, literal corner table) and a convex-hull raft as closed meshes that union with the part under the non-zero rule, and checks the supported part with the orientation measures on the same grid. `plan` (supports auto) tries the part on the plate first, then lifted 5 mm on a raft; the supported part is a binary STL in the job dir, its sha256 in the plan, checked by export. `auto` orientation falls back to the best candidate that needs supports. Report: how many supports and why, lift/raft, marks, resin. The maze cover with its relief kept up (+z cosmetic): tilted 45°, 8 supports, raft 680 mm², 0.8 ml, check clean, 3358 layers in 10 s, replay identical. The whistle as given: 0 supports. Whistle slice byte-identical to before. 221 tests. |
+| 2026-12-22 | **M5 v0 (hollowing, drain holes)** (§5.4): `src/hollow.c` erodes the part by the wall (2 mm) with an exact 3-D squared distance transform on a voxel grid; the cavity (pieces ≥ 1 ml) becomes an inward-facing voxel shell added to the mesh, so the non-zero rule removes it everywhere (slicing, checks, support planning) and supports inside it, which hold the inner roof, still print (flagged internal: no visible mark). Drain planning finds air that cannot reach the outside (the plate is a wall): a drain at the lowest layer and a vent at the highest, the shortest way through the wall, sides unless the part is lifted, not in front of a support; holes are cylinders the rasterizer cuts from each sub-row span (exact), also in the checks. Existing openings count (an open cup gets none). `plan`: hollow auto/yes/no, the offer (solid vs hollow ml) always in the report, auto when it saves ≥ 10 ml and a quarter; closed voids in the model get holes without hollowing. A 40×40×30 block: hollow, 15.3 ml instead of 48, 56 internal supports, 2 side holes, clean; sliced pixels checked (hole open, wall solid, cavity empty). The puzzle: maze stays solid (would save 2.2 ml), cover too thin. Whistle byte-identical. 251 tests. |
 
 Next: apply the aicli patch and run the model eval (§8.5) on the user's
-machine; a test print of the re-sliced whistle and of a supported part; M5
-(hollowing, drain holes) in the engine.
+machine; test prints of the re-sliced whistle, a supported part and a hollow
+part; then M6 (profiles from datasheets) and M7 (the calibration loop).
 
 ## 1. Goal
 
@@ -280,6 +281,30 @@ Not yet: Fibonacci-sphere and refined candidates, staircase error, hole axis
 preference, support contact on cosmetic faces (M4).
 
 ### 5.4 Hollowing, drain holes, suction cups
+**Built (M5 v0, 2026-12-22)**: `src/hollow.c`, `lib/STLSlicer/Prepare.pm`,
+`plan` with `hollow: auto|yes|no`.
+
+- Hollow: voxel grid (cell from the diagonal, ≥ 0.25 mm), exact Euclidean
+  distance of each solid cell to air (separable squared DT), cavity = deeper
+  than the wall (2 mm, resin profile `hollow.wall_mm`), pieces < 1 ml dropped.
+  The cavity is an inward-facing shell of voxel faces added to the part, so
+  the rasterizer's non-zero rule subtracts it (no CSG), and support columns
+  inside it still print. The inner roof is held by internal supports from the
+  normal support planner (a lattice is a later option).
+- Offer: every plan computes solid and hollow resin; auto hollows when the
+  cavity saves ≥ 10 ml and ≥ 25 % of the part.
+- Drain holes: on the prepared part in plate coordinates, air with no path to
+  the sides or the open top (the plate is a wall) is enclosed; each piece
+  ≥ 0.5 ml gets a drain on its lowest layer (on the floor) and a vent on its
+  highest (under the roof), each the shortest way through the wall, the hole
+  fully opening into the cavity, sides first, down only where the air below
+  is open (lifted parts), never with a support in front of the exit. Ø 3 mm
+  (`drains.hole_d_mm`). Cut as cylinders from each sub-row span by the
+  rasterizer, in the slice and in the checks. Closed voids in the input get
+  holes too; openings that already drain need none.
+
+The design below is the target; what v0 leaves out is listed under M5 in §10.
+
 - Hollowing is **always offered**: every plan is computed solid and hollow,
   and the report shows both. The default pick is hollow when it saves more
   than a threshold of resin or peel area. Drain and vent holes come with it.
@@ -730,6 +755,11 @@ general VLMs.
    full-resolution check of each tip's contact, and calibrating
    `tip_area_per_load` and the cantilever limit from prints (§8.4).
 6. **M5 – hollowing (always offered), drain holes, cup detection.**
+   **v0 done 2026-12-22** (§5.4 as built). Open: a lattice instead of
+   internal supports for big inner roofs, holes on non-cosmetic faces only,
+   the plug-free drain position for how the part is held after printing,
+   uniform wall thickness at the voxel steps, and the cup model calibrated
+   on the maze print.
 7. **M6 – profiles from datasheets** (`slice_profile`), thicker bottom layers
    after the firmware test, adaptive lift.
 8. **M7 – calibration loop**: generated plate, photo reading, profile update.

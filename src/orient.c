@@ -35,6 +35,7 @@ void ss_orient_opts_default(ss_orient_opts *o) {
     o->slope_deg = 25;
     o->slope_window_mm = 2.0;
     o->use_origin = 0; o->origin_x = o->origin_y = 0;
+    o->cuts = NULL; o->ncuts = 0;
 }
 
 /* cell size from the mesh diagonal, so every rotation of a mesh uses the same grid pitch */
@@ -115,8 +116,18 @@ int ss_orient_eval(const ss_mesh *m0, const double rot[9], const ss_orient_opts 
         if (o->origin_x > m.min[0] - cell * 0.5 || o->origin_y > m.min[1] - cell * 0.5) {
             ss_mesh_free(&m); snprintf(err, SS_ERRLEN, "orientation grid origin is not outside the mesh"); return -1;
         }
-        ss_mesh_translate(&m, -o->origin_x, -o->origin_y, -m.min[2]);
-    } else ss_mesh_translate(&m, cell - m.min[0], cell - m.min[1], -m.min[2]);
+    }
+    double tx = o->use_origin ? -o->origin_x : cell - m.min[0], ty = o->use_origin ? -o->origin_y : cell - m.min[1], tz = -m.min[2];
+    ss_mesh_translate(&m, tx, ty, tz);
+    double *cuts = NULL;
+    if (o->ncuts) {
+        cuts = malloc(o->ncuts * 7 * sizeof *cuts);
+        if (!cuts) { ss_mesh_free(&m); snprintf(err, SS_ERRLEN, "out of memory"); return -1; }
+        for (size_t k = 0; k < o->ncuts; k++) {
+            const double *c = o->cuts + 7 * k; double *d = cuts + 7 * k;
+            d[0] = c[0] + tx; d[1] = c[1] + ty; d[2] = c[2] + tz; d[3] = c[3] + tx; d[4] = c[4] + ty; d[5] = c[5] + tz; d[6] = c[6];
+        }
+    }
     double H = m.max[2];
     int gw = (int)ceil((m.max[0] + cell) / cell), gh = (int)ceil((m.max[1] + cell) / cell);
     int nz = (int)ceil(H / cell); if (nz < 1) nz = 1;
@@ -125,7 +136,7 @@ int ss_orient_eval(const ss_mesh *m0, const double rot[9], const ss_orient_opts 
     out->cell_mm = cell; out->height_mm = H;
     out->size_x = m.max[0] - m.min[0]; out->size_y = m.max[1] - m.min[1];
     if (N > o->max_cells * 2 + plane * 4) {
-        ss_mesh_free(&m);
+        ss_mesh_free(&m); free(cuts);
         snprintf(err, SS_ERRLEN, "orientation grid too large (%zu cells)", N);
         return -1;
     }
@@ -149,10 +160,11 @@ int ss_orient_eval(const ss_mesh *m0, const double rot[9], const ss_orient_opts 
     ss_params p; ss_params_default_saturn4(&p);
     p.res_x = gw; p.res_y = gh; p.size_x = gw * cell; p.size_y = gh * cell;
     p.flip_rows = p.flip_cols = 0; p.aa_level = 1; p.layer_mm = cell;
+    p.cuts = cuts; p.ncuts = o->ncuts;
     ss_raster *r = (g && vent && lab && stack && dist) ? ss_raster_new(&m, &p, err) : NULL;
     if (!r) {
         if (!(g && vent && lab && stack && dist)) snprintf(err, SS_ERRLEN, "out of memory (orientation grid)");
-        free(g); free(vent); free(lab); free(stack); free(dist); ss_mesh_free(&m);
+        free(g); free(vent); free(lab); free(stack); free(dist); ss_mesh_free(&m); free(cuts);
         return -1;
     }
     for (int z = 0; z < nz; z++) {
@@ -286,11 +298,11 @@ int ss_orient_eval(const ss_mesh *m0, const double rot[9], const ss_orient_opts 
     }
     for (size_t i = 0; i < N; i++) if (!g[i] && !vent[i]) out->trapped_mm3 += a1 * cell;
 
-    free(g); free(vent); free(lab); free(stack); free(dist); ss_mesh_free(&m);
+    free(g); free(vent); free(lab); free(stack); free(dist); ss_mesh_free(&m); free(cuts);
     return 0;
 fail:
     if (r) ss_raster_free(r);
-    free(g); free(vent); free(lab); free(stack); free(dist); ss_mesh_free(&m);
+    free(g); free(vent); free(lab); free(stack); free(dist); ss_mesh_free(&m); free(cuts);
     return -1;
 }
 

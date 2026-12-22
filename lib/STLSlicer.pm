@@ -12,6 +12,11 @@ sub slice_goo ($stl, $goo, $params, $place = {}) {
     return _slice_goo($stl, $goo, $params, $place);
 }
 
+# supports only (tests and tools): _prepare with opts { supports => \%so }
+sub _supports ($stl, $rot, $so, $oo, $out) {
+    return _prepare($stl, $rot, { supports => $so }, $oo, $out);
+}
+
 1;
 __END__
 

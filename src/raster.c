@@ -30,6 +30,8 @@ struct ss_raster {
     int32_t *acc, *diff;         /* res_x + 2 each */
     int32_t *cols; size_t ncols, capcols;   /* columns where acc/diff were touched in this row */
     uint8_t *out; size_t nout, capout;
+    /* cuts active in this layer (indices into p->cuts) */
+    size_t *cutact; size_t ncutact;
     /* rle state */
     int cur; uint64_t run;
     double last_z;
@@ -60,7 +62,8 @@ ss_raster *ss_raster_new(const ss_mesh *m, const ss_params *p, char *err) {
     r->acc = calloc((size_t)p->res_x + 2, sizeof *r->acc);
     r->diff = calloc((size_t)p->res_x + 2, sizeof *r->diff);
     r->capout = 1 << 16; r->out = malloc(r->capout);
-    if (!r->order || !r->zmin || !r->zmax || !r->active || !r->acc || !r->diff || !r->out) {
+    if (p->ncuts) r->cutact = malloc(p->ncuts * sizeof *r->cutact);
+    if (!r->order || !r->zmin || !r->zmax || !r->active || !r->acc || !r->diff || !r->out || (p->ncuts && !r->cutact)) {
         ss_raster_free(r); snprintf(err, SS_ERRLEN, "out of memory"); return NULL;
     }
     for (size_t i = 0; i < m->ntri; i++) {
@@ -83,7 +86,7 @@ void ss_raster_free(ss_raster *r) {
     if (r) free(r->cols);
     if (!r) return;
     free(r->order); free(r->zmin); free(r->zmax); free(r->active);
-    free(r->seg); free(r->aet); free(r->xs); free(r->acc); free(r->diff); free(r->out);
+    free(r->seg); free(r->aet); free(r->xs); free(r->acc); free(r->diff); free(r->out); free(r->cutact);
     free(r);
 }
 
@@ -236,6 +239,68 @@ static int add_span(ss_raster *r, double xa, double xb, int *cmin, int *cmax) {
     return 0;
 }
 
+/* ---- cuts (holes) ----
+ * The plate-x interval of the finite cylinder (axis A..B, radius rad) on the
+ * line y = py, z = pz. Returns 0 when it misses. Closed form, plain doubles. */
+static int cyl_interval(const double *c, double py, double pz, double *xa, double *xb) {
+    double ax = c[0], ay = c[1], az = c[2];
+    double ux = c[3] - ax, uy = c[4] - ay, uz = c[5] - az;
+    double L = sqrt(ux * ux + uy * uy + uz * uz);
+    if (L <= 0) return 0;
+    ux /= L; uy /= L; uz /= L;
+    double wy = py - ay, wz = pz - az;                 /* P - A = (s, wy, wz), s = x - ax */
+    double wu = wy * uy + wz * uz;
+    double qa = 1 - ux * ux, qb = -2 * ux * wu, qc = wy * wy + wz * wz - wu * wu - c[6] * c[6];
+    double lo = -1e300, hi = 1e300;
+    if (qa < 1e-12) { if (qc > 0) return 0; }
+    else {
+        double disc = qb * qb - 4 * qa * qc;
+        if (disc < 0) return 0;
+        double sq = sqrt(disc);
+        lo = (-qb - sq) / (2 * qa); hi = (-qb + sq) / (2 * qa);
+    }
+    /* 0 <= s*ux + wu <= L */
+    if (ux > 1e-12 || ux < -1e-12) {
+        double t0 = (0 - wu) / ux, t1 = (L - wu) / ux;
+        if (t0 > t1) { double t = t0; t0 = t1; t1 = t; }
+        if (t0 > lo) lo = t0;
+        if (t1 < hi) hi = t1;
+    } else if (wu < 0 || wu > L) return 0;
+    if (hi <= lo) return 0;
+    *xa = ax + lo; *xb = ax + hi;
+    return 1;
+}
+
+/* add the span [xa, xb) (pixel units) minus the active cuts on sub-row ys (pixel units) */
+static int add_span(ss_raster *r, double xa, double xb, int *cmin, int *cmax);
+static int add_span_cut(ss_raster *r, double xa, double xb, double ys, double zs, int *cmin, int *cmax) {
+    if (!r->ncutact) return add_span(r, xa, xb, cmin, cmax);
+    const ss_params *p = r->p;
+    double py = (p->flip_rows ? p->res_y - ys : ys) * r->pitch_y;
+    /* the cut intervals in pixel units, sorted (few: insertion sort) */
+    double iv[2 * 16]; int n = 0;
+    for (size_t k = 0; k < r->ncutact && n < 16; k++) {
+        double a, b;
+        if (!cyl_interval(p->cuts + 7 * r->cutact[k], py, zs, &a, &b)) continue;
+        a /= r->pitch_x; b /= r->pitch_x;
+        if (p->flip_cols) { double t = p->res_x - b; b = p->res_x - a; a = t; }
+        int i = n++;
+        while (i > 0 && iv[2 * (i - 1)] > a) { iv[2 * i] = iv[2 * (i - 1)]; iv[2 * i + 1] = iv[2 * (i - 1) + 1]; i--; }
+        iv[2 * i] = a; iv[2 * i + 1] = b;
+    }
+    double x = xa;
+    for (int i = 0; i < n && x < xb; i++) {
+        if (iv[2 * i + 1] <= x) continue;
+        if (iv[2 * i] > x) {
+            double e = iv[2 * i] < xb ? iv[2 * i] : xb;
+            if (add_span(r, x, e, cmin, cmax)) return -1;
+        }
+        if (iv[2 * i + 1] > x) x = iv[2 * i + 1];
+    }
+    if (x < xb) return add_span(r, x, xb, cmin, cmax);
+    return 0;
+}
+
 static int cmp_i32(const void *a, const void *b) {
     int32_t x = *(const int32_t *)a, y = *(const int32_t *)b;
     return x < y ? -1 : x > y;
@@ -248,6 +313,12 @@ int ss_raster_layer(ss_raster *r, double z_top, const uint8_t **rle, size_t *len
     if (zs < r->last_z) { snprintf(err, SS_ERRLEN, "layers must be rasterized in increasing z"); return -1; }
     r->last_z = zs;
     if (gather(r, zs)) { snprintf(err, SS_ERRLEN, "out of memory"); return -1; }
+    r->ncutact = 0;
+    for (size_t k = 0; k < p->ncuts; k++) {
+        const double *c = p->cuts + 7 * k;
+        double z0 = c[2] < c[5] ? c[2] : c[5], z1 = c[2] < c[5] ? c[5] : c[2];
+        if (zs >= z0 - c[6] && zs <= z1 + c[6]) r->cutact[r->ncutact++] = k;
+    }
     r->nout = 0; r->cur = 0; r->run = 0;
     if (out_reserve(r, 1)) { snprintf(err, SS_ERRLEN, "out of memory"); return -1; }
     double area_units = 0;
@@ -294,7 +365,7 @@ int ss_raster_layer(ss_raster *r, double z_top, const uint8_t **rle, size_t *len
             for (size_t i = 0; i < r->naet; i++) {
                 int was = w; w += r->xs[i].wind;
                 if (was == 0 && w != 0) start = r->xs[i].x;
-                else if (was != 0 && w == 0 && add_span(r, start, r->xs[i].x, &cmin, &cmax)) goto oom;
+                else if (was != 0 && w == 0 && add_span_cut(r, start, r->xs[i].x, ys, zs, &cmin, &cmax)) goto oom;
             }
         }
         if (cmax < 0) { r->ncols = 0; if (rle_put(r, 0, (uint64_t)W)) goto oom; continue; }

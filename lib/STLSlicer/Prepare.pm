@@ -1,0 +1,144 @@
+package STLSlicer::Prepare;
+# What one part needs to print in its chosen orientation (PLAN.md §5.4, §5.5):
+# hollowing (M5), supports (M4) and drain holes (M5).
+#
+# The engine (_prepare: src/hollow.c, src/support.c) builds them and checks the
+# result with the same measures as the orientation step. This module decides:
+#   - hollow: 'yes', 'no', or 'auto' = when the cavity saves at least
+#     $HOLLOW_MIN_ML and a quarter of the resin (the offer is always computed,
+#     so the report can show solid against hollow);
+#   - supports: only when the orientation needs them, or the hollow's inner
+#     roof does; on the plate first, lifted on a raft when that is not clean;
+#   - drain holes: for every closed cavity (the hollow, or a void in the model,
+#     or resin sealed against the plate); openings that already drain count.
+# The prepared part is a binary STL in the job dir (plate frame), plus the
+# holes as cylinders that the slicer cuts. Deterministic.
+use v5.36;
+use POSIX ();
+use STLSlicer;
+use STLSlicer::Orient;
+use STLSlicer::Plate;
+
+our $HOLLOW_MIN_ML = 10;      # auto: hollow only when it saves this much ...
+our $HOLLOW_MIN_FRACTION = 0.25;   # ... and this share of the part's resin
+
+# support defaults; a resin profile may override any of them under "supports"
+our %SUP = (
+    lift_mm        => 5.0,    # when lifted: part bottom above the plate
+    raft_mm        => 1.0,
+    raft_margin_mm => 2.0,
+    tip_d_mm       => 0.4,    # contact diameter on the part
+    tip_len_mm     => 2.0,
+    tip_depth_mm   => 0.2,
+    shaft_d_mm     => 1.0,
+    base_d_mm      => 3.0,
+    base_len_mm    => 1.0,
+    cantilever_mm  => 3.0,    # the same limit as the orientation flags
+    # peel load (lifted parts hang on their tips): total tip area >= this x the
+    # peak peel area (solid + cups). 0.002 = peel ~0.01 N/mm2, x2 safety, over a
+    # green-state strength of ~10 N/mm2: a first guess for the calibration loop
+    tip_area_per_load => 0.002,
+);
+our %HOLLOW = (wall_mm => 2.0, min_cavity_ml => 1.0);   # resin profile: "hollow"
+our %DRAIN = (hole_d_mm => 3.0, min_ml => 0.5);         # resin profile: "drains"
+
+sub _opts ($def, $prof) {
+    my %o = %$def;
+    for my $k (sort keys %{ $prof // {} }) { $o{$k} = $prof->{$k} + 0 if exists $def->{$k} }
+    return \%o;
+}
+sub support_options ($params) { _opts(\%SUP, $params->{supports}) }
+
+sub _r1 ($v) { 0 + sprintf('%.1f', $v) }
+sub _r2 ($v) { 0 + sprintf('%.2f', $v) }
+sub _r4 ($v) { my $x = 0 + sprintf('%.4f', $v); $x == 0 ? 0 : $x }
+
+# the hollow offer for a part in an orientation: { solid_ml, hollow_ml, cavity_ml, wall_mm, worth }
+sub hollow_offer ($stl, $cand, $params) {
+    my $h = _opts(\%HOLLOW, $params->{hollow});
+    my $rot = STLSlicer::Plate::rotation_matrix($cand->{rotate});
+    my $r = STLSlicer::_prepare($stl, $rot, { hollow => $h }, {}, undef);
+    my $solid = $r->{hollow}{solid_mm3} / 1000;
+    my $cav = $r->{hollow}{cavity_mm3} / 1000;
+    return { solid_ml => _r2($solid), hollow_ml => _r2($solid - $cav), cavity_ml => _r2($cav), wall_mm => $h->{wall_mm},
+             cavities => $r->{hollow}{cavities},
+             worth => ($cav >= $HOLLOW_MIN_ML && $cav >= $HOLLOW_MIN_FRACTION * $solid) ? 1 : 0 };
+}
+
+# prepare $stl turned by the candidate $cand; writes $out_stl when anything is
+# needed, else returns undef (the part is sliced as it is).
+#   hollow => 0|1, supports => 'auto'|'none'|'presupported'
+sub part ($stl, $cand, $params, $out_stl, %o) {
+    my $hollow = $o{hollow} ? 1 : 0;
+    my $supports = $o{supports} // 'auto';
+    my $f = $cand->{flags};
+    my $need_sup = $supports eq 'auto' && ($f->{needs_supports} || $f->{weak_base} || $f->{needs_drains} || $hollow);
+    my $drains = $hollow || $f->{needs_drains};
+    return undef unless $need_sup || $hollow || $drains;
+    my $so = support_options($params);
+    my $ho = _opts(\%HOLLOW, $params->{hollow});
+    my $do = _opts(\%DRAIN, $params->{drains});
+    my $rot = STLSlicer::Plate::rotation_matrix($cand->{rotate});
+    # long shallow overhangs only get tips when they are over the flag limit (the whistle printed with 474 mm2)
+    my $slope = ($cand->{metrics}{shallow_mm2} // 0) >= $STLSlicer::Orient::T{shallow_mm2} ? 25 : 0;
+    my @lifts = !$need_sup ? (0) : $f->{weak_base} ? ($so->{lift_mm}) : (0, $so->{lift_mm});
+    my $vol0 = STLSlicer::mesh_info($stl, $rot)->{volume_mm3};
+    my ($best, @tried);
+    for my $lift (@lifts) {
+        my %opt;
+        $opt{hollow} = $ho if $hollow;
+        $opt{drains} = $do if $drains;
+        if ($need_sup) {
+            my %s = (%$so, lift_mm => $lift, slope_deg => $slope);
+            delete $s{tip_area_per_load};
+            if ($lift > 0) {
+                my $tip_mm2 = 3.14159265358979 * ($so->{tip_d_mm} / 2) ** 2;
+                $s{min_tips} = POSIX::ceil(($cand->{metrics}{peak_load_mm2} // 0) * $so->{tip_area_per_load} / $tip_mm2 - 1e-9);
+            }
+            $opt{supports} = \%s;
+        }
+        my $r = STLSlicer::_prepare($stl, $rot, \%opt, { cantilever_mm => $so->{cantilever_mm} }, $out_stl);
+        my $j = STLSlicer::Orient::judge($r->{check}, $params);
+        my $clean = !$j->{flags}{needs_supports} && !$j->{flags}{needs_drains} && !$j->{flags}{weak_base};
+        my $i = $r->{info};
+        my $res = {
+            clean => $clean ? 1 : 0,
+            check => { flags => $j->{flags}, risks => $j->{risks}, hours => $j->{hours}, metrics => STLSlicer::Orient::metrics_out($r->{check}) },
+            stl => $out_stl,
+            cuts => [map { [map { _r4($_) } @$_] } @{ $r->{cuts} }],
+            resin_ml => _r2($r->{volume_mm3} / 1000),
+        };
+        if ($need_sup) {
+            my $part_ml = $r->{hollow}{part_mm3} / 1000;
+            $res->{supports} = {
+                lift_mm => _r2($i->{lift_mm}), points => $i->{points},
+                by_reason => { map { ($_ => $i->{$_}) } qw(island cantilever shallow base peel) },
+                on_part => $i->{on_part} - $i->{internal}, internal => $i->{internal},
+                raft_mm2 => _r1($i->{raft_mm2}), cell_mm => _r2($i->{cell_mm}),
+                support_ml => _r2($r->{volume_mm3} / 1000 - $part_ml),
+            };
+        }
+        if ($hollow) {
+            $res->{hollow} = { wall_mm => $ho->{wall_mm}, cavities => $r->{hollow}{cavities}, cavity_ml => _r2($r->{hollow}{cavity_mm3} / 1000),
+                               solid_ml => _r2($vol0 / 1000), part_ml => _r2($r->{hollow}{part_mm3} / 1000) };
+        }
+        if ($drains) {
+            my @holes = map {
+                my $c = $_; my @d = map { $c->[3 + $_] - $c->[$_] } 0 .. 2;
+                my ($ax) = sort { abs($d[$b]) <=> abs($d[$a]) || $a <=> $b } 0 .. 2;
+                { at => [map { _r1($_) } @$c[0 .. 2]], d_mm => _r2(2 * $c->[6]),
+                  dir => ($d[$ax] > 0 ? '+' : '-') . (qw(x y z))[$ax] }
+            } @{ $r->{cuts} };
+            $res->{drains} = { enclosed => $r->{drains}{enclosed}, enclosed_ml => _r2($r->{drains}{enclosed_mm3} / 1000), holes => \@holes };
+        }
+        push @tried, { lift_mm => $need_sup ? _r2($i->{lift_mm}) : 0, clean => $res->{clean},
+                       flags => { map { ($_ => $j->{flags}{$_}) } qw(needs_supports needs_drains weak_base) } };
+        $best = $res;
+        last if $clean;
+    }
+    # the file on disk is the last attempt's, which is the one returned
+    $best->{tried} = \@tried;
+    return $best;
+}
+
+1;

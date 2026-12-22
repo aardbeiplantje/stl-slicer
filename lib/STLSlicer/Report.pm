@@ -31,7 +31,9 @@ sub expect_items ($v, $plan) {
     my @e;
     my $rot = $v->{rotate_source} // $v->{rotate};          # a supported part is sliced from its turned copy
     my $down = STLSlicer::Orient::down_of(STLSlicer::Plate::rotation_matrix($rot));
-    my $sp = ($v->{supports} && $v->{supports}{clean}) ? $v->{supports} : undef;
+    my $sp = ($v->{prepared} && $v->{supports}) ? $v->{supports} : undef;
+    $m = $v->{prepared}{check}{metrics} if $v->{prepared};    # the numbers of what is printed
+    $f = $v->{prepared}{check}{flags} if $v->{prepared};
     if ($sp && $sp->{lift_mm} > 0) {
         push @e, sprintf("%s the model's <b>%s</b> side faces down, toward the raft.", (grep({ $_ != 0 } @$rot) ? "It is turned from the file's orientation:" : "It prints as it stands in the file:"), esc(side_name($down)));
     } elsif (grep { $_ != 0 } @$rot) {
@@ -49,12 +51,29 @@ sub expect_items ($v, $plan) {
             $r->{shallow}    ? "$r->{shallow} under long shallow overhangs" : undef,
             $r->{base}       ? "$r->{base} under its lowest points" : undef,
             $r->{peel}       ? "$r->{peel} more spread under it to carry the peel load" : undef);
-        push @e, sprintf("It gets <b>%d supports</b>: %s. Nothing else is supported; every other overhang holds itself.", $sp->{points}, join('; ', @why));
+        my $outside = $sp->{points} - ($sp->{internal} // 0);
+        push @e, sprintf("It gets <b>%d supports</b>: %s. Nothing else is supported; every other overhang holds itself.", $sp->{points}, join('; ', @why))
+            if $outside > 0;
+        push @e, sprintf("%d of them stand inside the hollow and hold up its inner roof; they stay inside and cannot be seen.", $sp->{internal})
+            if $sp->{internal} && $outside > 0;
+        push @e, sprintf("<b>%d supports inside the hollow</b> hold up its inner roof; they stay inside and cannot be seen. Nothing outside is supported.", $sp->{internal})
+            if $sp->{internal} && $outside == 0;
         push @e, $sp->{lift_mm} > 0
             ? sprintf("It is lifted %.1f mm off the plate on a raft of %.0f mm&sup2;, so the raft holds the plate, not the part. Take the raft off the plate, then snap or clip the supports off the part; the tips are %.1f mm and leave small dots on the side that faces down.", $sp->{lift_mm}, $sp->{raft_mm2}, 0.4)
-            : sprintf("It still stands on the plate on its own base (%.0f mm&sup2;); the supports stand on the plate next to it. Clip them off after washing; the tips leave small dots.", $m->{base_area_mm2});
+            : $outside > 0 ? sprintf("It still stands on the plate on its own base (%.0f mm&sup2;); the supports stand on the plate next to it. Clip them off after washing; the tips leave small dots.", $m->{base_area_mm2})
+            : sprintf("It stands directly on the plate on %.0f mm&sup2;; loosen it with a scraper held flat.", $m->{base_area_mm2});
         push @e, sprintf("<b>%d support(s) stand on the part itself</b> (no straight way down to the plate); they leave marks on the surface below them too.", $sp->{on_part}) if $sp->{on_part};
-        push @e, sprintf("The supports and raft use about %.1f ml of resin.", $sp->{support_ml});
+        push @e, sprintf("The supports%s use about %.1f ml of resin.", ($sp->{lift_mm} > 0 ? ' and raft' : ''), $sp->{support_ml}) if $outside > 0;
+    }
+    if (my $h = $v->{prepared} && $v->{hollow}) {
+        push @e, sprintf("It is <b>hollow</b>, with %.1f mm walls: about %.1f ml of resin as printed%s, instead of %.1f ml solid.", $h->{wall_mm}, $v->{prepared}{resin_ml},
+            ($sp ? ' (supports included)' : ''), $h->{solid_ml});
+    }
+    if (my $d = $v->{prepared} && $v->{drains}) {
+        my @h = @{ $d->{holes} };
+        my %dir = ('+x' => 'the +x side', '-x' => 'the -x side', '+y' => 'the +y side', '-y' => 'the -y side', '+z' => 'the top', '-z' => 'the bottom');
+        push @e, sprintf("<b>%d drain hole%s</b> of %.1f mm (%s) let the resin inside run out and air in; the lower one drains, the upper one vents. Rinse the inside through them and cure it with them open; plug them afterwards if you like.",
+            scalar @h, (@h == 1 ? '' : 's'), $h[0]{d_mm}, join(', ', map { sprintf('in %s at z %.1f mm of the part as printed', $dir{ $_->{dir} } // $_->{dir}, $_->{at}[2]) } @h)) if @h;
     }
     push @e, "The model carries its own supports (presupported); they are sliced as they are." if $plan->{supports} eq 'presupported';
     push @e, sprintf("Its inside is open toward the vat (a suction cup of up to %.0f mm&sup2; between z %.1f and %.1f mm). Each peel pulls on it, which is why it sticks harder than its contact area suggests. Expect resin in the cavity when it comes up: let it drain, or tilt the plate, before taking it off.",
@@ -64,6 +83,13 @@ sub expect_items ($v, $plan) {
     push @e, sprintf("%.0f mm&sup2; of near-flat ceilings print over open space; those undersides may come out rough or sag a little.", $m->{ceiling_mm2}) if $f->{large_ceiling};
     push @e, sprintf("%.2f ml of resin stays trapped inside (below the 1 ml limit for drain holes).", $m->{trapped_ml}) if $m->{trapped_ml} >= 0.05 && !$f->{needs_drains};
     push @e, sprintf("Overhangs reach at most %.1f mm past the layer below (the limit is 3 mm).", $m->{max_cantilever_mm}) if $m->{max_cantilever_mm} > 1.5 && !$f->{needs_supports} && !$sp;
+    if (my $o = $v->{hollow_offer}) {
+        push @e, $o->{chosen}
+            ? sprintf("Hollowing was chosen because %s.", esc($o->{why}))
+            : $o->{cavity_ml} > 0
+              ? sprintf("Hollowing was offered: with %.1f mm walls it would use %.1f ml instead of %.1f ml, and need drain holes. Not chosen: %s. Say so to hollow it anyway.", $o->{wall_mm}, $o->{hollow_ml}, $o->{solid_ml}, esc($o->{why}))
+              : sprintf("Hollowing was offered, but the part is too thin for %.1f mm walls; it prints solid (%.1f ml).", $o->{wall_mm}, $o->{solid_ml});
+    }
     return @e;
 }
 
@@ -105,7 +131,7 @@ CSS
 
     $h .= '<div class="check' . ($clean ? '' : ' bad') . '"><h2 style="margin-top:0">' . ($clean ? 'One check before printing' : 'Not ready to print') . "</h2>\n";
     if ($clean) {
-        my $any_sup = grep { $_->{supports} && $_->{supports}{clean} } @{ $plan->{placed} };
+        my $any_sup = grep { $_->{prepared} && $_->{supports} && $_->{supports}{points} > ($_->{supports}{internal} // 0) } @{ $plan->{placed} };
         $h .= "<p>Look at how each part will stand on the plate. <b>Approve if no show face (a face that must look good) is on the plate"
             . ($any_sup ? " or under the supports" : '') . ".</b> If one is, say which side, and the plan is made again with that side kept up.</p>\n";
     } else {
@@ -130,13 +156,16 @@ CSS
     if (@{ $plan->{verify}{risks} }) {
         $h .= "<h2>Risks the engine found</h2>\n<ul>" . join('', map { '<li>' . esc($_) . '</li>' } @{ $plan->{verify}{risks} }) . "</ul>\n";
     }
-    $h .= "<h2>Numbers</h2>\n<table><tr><th>part</th><th>orientation</th><th>score</th><th>height mm</th><th>base mm&sup2;</th><th>peak peel mm&sup2;</th><th>cup mm&sup2;</th><th>overhang reach mm</th><th>trapped ml</th><th>supports</th><th>lift mm</th><th>at (x, y) mm</th></tr>\n";
+    $h .= "<h2>Numbers</h2>\n<table><tr><th>part</th><th>orientation</th><th>score</th><th>height mm</th><th>base mm&sup2;</th><th>peak peel mm&sup2;</th><th>cup mm&sup2;</th><th>overhang reach mm</th><th>trapped ml</th><th>supports</th><th>lift mm</th><th>hollow</th><th>holes</th><th>resin ml</th><th>at (x, y) mm</th></tr>\n";
     for my $v (@{ $plan->{placed} }) {
         my $m = $v->{metrics};
         $h .= '<tr>' . join('', map { '<td>' . esc($_) . '</td>' }
             ("$v->{part}" . ($v->{copy} > 1 ? ".$v->{copy}" : ''), "$v->{orient} [" . join(', ', @{ $v->{rotate_source} // $v->{rotate} }) . "]", $v->{score},
              $m->{height_mm}, $m->{base_area_mm2}, $m->{peak_load_mm2}, $m->{max_cup_mm2}, $m->{max_cantilever_mm}, $m->{trapped_ml},
-             ($v->{supports} && $v->{supports}{clean} ? ($v->{supports}{points}, $v->{supports}{lift_mm}) : (0, 0)),
+             ($v->{prepared} && $v->{supports} ? ($v->{supports}{points}, $v->{supports}{lift_mm}) : (0, 0)),
+             ($v->{prepared} && $v->{hollow} ? "$v->{hollow}{wall_mm} mm walls" : 'solid'),
+             ($v->{prepared} && $v->{drains} ? scalar @{ $v->{drains}{holes} } : 0),
+             ($v->{prepared} ? $v->{prepared}{resin_ml} : $v->{hollow_offer} ? $v->{hollow_offer}{solid_ml} : ''),
              sprintf('%.1f, %.1f', @{ $v->{at} }))) . "</tr>\n";
     }
     $h .= "</table>\n";

@@ -5,7 +5,7 @@ use File::Path qw(make_path remove_tree);
 use Digest::SHA;
 use STLSlicer;
 use STLSlicer::Orient;
-use STLSlicer::Support;
+use STLSlicer::Prepare;
 use TestSTL qw(box_tris write_stl);
 
 # supports (M4 v0): the planner, the built meshes, the check on the same grid
@@ -77,11 +77,10 @@ is $r->{check}{islands}, 0, '... and is held';
 my $an = STLSlicer::Orient::analyse("$T/cup.stl", $p);
 my ($down) = grep { $_->{flags}{needs_drains} } @{ $an->{candidates} };
 ok $down, "a cup candidate that traps resin ($down->{id})";
-my $s = STLSlicer::Support::for_part("$T/cup.stl", $down, $p, "$T/cup_sup.stl");
-ok $s->{clean}, '... supports make it clean';
-cmp_ok $s->{lift_mm}, '>', 0, '... by lifting it';
-is scalar @{ $s->{tried} }, 2, '... after trying it on the plate';
-ok !$s->{tried}[0]{clean}, '... which was not clean';
+my $s = STLSlicer::Prepare::part("$T/cup.stl", $down, $p, "$T/cup_sup.stl", supports => 'auto');
+ok $s->{clean}, '... supports or drain holes make it clean' or diag explain $s->{tried};
+ok $s->{drains} && @{ $s->{drains}{holes} }, '... with a drain hole in the side' or diag explain $s;
+is $s->{tried}[0]{lift_mm}, 0, '... on the plate first';
 
 remove_tree($T);
 done_testing;

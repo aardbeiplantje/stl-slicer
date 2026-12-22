@@ -93,6 +93,7 @@ int ss_support_plan(const ss_mesh *m0, const ss_support_opts *o, ss_support_pt *
     int32_t *dist = malloc(plane * sizeof *dist), *dist2 = malloc(plane * sizeof *dist2), *stack = malloc(plane * sizeof *stack);
     ss_support_pt *pts = NULL; size_t np = 0, cap = 0;
     ss_raster *r = NULL;
+    uint8_t *outair = NULL;
     int rc = -1;
     if (!g || !S || !cand || !cov || !lab || !dist || !dist2 || !stack) { snprintf(err, SS_ERRLEN, "out of memory (support grid)"); goto done; }
     {
@@ -108,6 +109,30 @@ int ss_support_plan(const ss_mesh *m0, const ss_support_opts *o, ss_support_pt *
         }
         ss_raster_free(r); r = NULL;
     }
+    /* air that reaches the outside (sides, top; below too when lifted): a support
+     * whose tip is in other air stands inside a closed cavity and leaves no mark */
+    outair = calloc(N, 1);
+    int32_t *fl = malloc(N * sizeof *fl);
+    if (!outair || !fl) { free(fl); snprintf(err, SS_ERRLEN, "out of memory (support grid)"); goto done; }
+    {
+        static const int dx6[6] = {1, -1, 0, 0, 0, 0}, dy6[6] = {0, 0, 1, -1, 0, 0}, dz6[6] = {0, 0, 0, 0, 1, -1};
+        size_t sp = 0;
+        for (size_t i = 0; i < N; i++) {
+            if (g[i]) continue;
+            int z = (int)(i / plane), q = (int)(i % plane), y = q / gw, x = q % gw;
+            if (x == 0 || y == 0 || x == gw - 1 || y == gh - 1 || z == nz - 1 || (z == 0 && lift > 0)) { outair[i] = 1; fl[sp++] = (int32_t)i; }
+        }
+        while (sp) {
+            size_t i = (size_t)fl[--sp]; int z = (int)(i / plane), q = (int)(i % plane), y = q / gw, x = q % gw;
+            for (int k = 0; k < 6; k++) {
+                int X = x + dx6[k], Y = y + dy6[k], Z = z + dz6[k];
+                if (X < 0 || Y < 0 || Z < 0 || X >= gw || Y >= gh || Z >= nz) continue;
+                size_t j = (size_t)Z * plane + (size_t)Y * gw + X;
+                if (!g[j] && !outair[j]) { outair[j] = 1; fl[sp++] = (int32_t)j; }
+            }
+        }
+    }
+    free(fl);
 
     const int32_t INF = INT32_MAX / 2;
     double reach = o->cantilever_mm / c;                    /* cells */
@@ -229,6 +254,7 @@ int ss_support_plan(const ss_mesh *m0, const ss_support_opts *o, ss_support_pt *
             sp.reason = reason;
             sp.on_part = foot >= 0;
             sp.z_base = foot >= 0 ? (foot + 1) * c : foot_raft;
+            sp.internal = sp.on_part && k > 0 && !outair[(size_t)(k - 1) * plane + bp];
             if (sp.on_part && sp.z_top - sp.z_base < c * 0.5) continue;   /* a gap of less than a cell: holds itself */
             if ((int)np >= o->max_points) {
                 snprintf(err, SS_ERRLEN, "more than %d support points: choose another orientation", o->max_points);
@@ -238,6 +264,7 @@ int ss_support_plan(const ss_mesh *m0, const ss_support_opts *o, ss_support_pt *
             for (int z = foot >= 0 ? foot + 1 : 0; z < k; z++) S[(size_t)z * plane + bp] = 1;
             info->by_reason[reason]++;
             if (sp.on_part) info->on_part++;
+            if (sp.internal) info->internal++;
             /* a tip in this layer holds layer n where it touches */
             if (k == n) dist[bp] = 0;
         }
@@ -273,7 +300,7 @@ int ss_support_plan(const ss_mesh *m0, const ss_support_opts *o, ss_support_pt *
                 int px = (int)(bq % gw), py = (int)(bq / gw);
                 ss_support_pt sp;
                 sp.x = ox + (px + 0.5) * c; sp.y = oy + (py + 0.5) * c;
-                sp.z_top = low[bq] * c; sp.z_base = foot_raft; sp.reason = SS_SUP_PEEL; sp.on_part = 0;
+                sp.z_top = low[bq] * c; sp.z_base = foot_raft; sp.reason = SS_SUP_PEEL; sp.on_part = 0; sp.internal = 0;
                 if ((int)np >= o->max_points) { snprintf(err, SS_ERRLEN, "more than %d support points: choose another orientation", o->max_points); bad = 1; break; }
                 if (push_pt(&pts, &np, &cap, sp, err)) { bad = 1; break; }
                 info->by_reason[SS_SUP_PEEL]++; held++;
@@ -292,7 +319,7 @@ int ss_support_plan(const ss_mesh *m0, const ss_support_opts *o, ss_support_pt *
     rc = 0;
 done:
     if (r) ss_raster_free(r);
-    free(pts); free(g); free(S); free(cand); free(cov); free(lab); free(dist); free(dist2); free(stack);
+    free(pts); free(g); free(S); free(cand); free(cov); free(lab); free(dist); free(dist2); free(stack); free(outair);
     ss_mesh_free(&m);
     return rc;
 }

@@ -63,7 +63,7 @@ ok $sp && $sp->{points} > 0, "... $sp->{points} support points" or diag explain 
 is $sp->{lift_mm}, 0, '... standing on its stem (no raft)';
 is $sp->{by_reason}{base}, 0, '... no base supports when on the plate';
 ok !$j->{placed}[0]{supports}, '... the cup gets none';
-like $j->{placed}[1]{stl}, qr/supported_part1\.stl\z/, '... sliced from the supported part file';
+like $j->{placed}[1]{stl}, qr/prepared_part1\.stl\z/, "... sliced from the prepared part file";
 ok !grep({ /needs supports/ } @{ $j->{risks} }), '... no "needs supports" risk left';
 my $h2 = $j->{plan_hash};
 ($rc, my $j3) = run_cli('plan', '--job', $J, '--choices', '{"parts":[{"orient":"c0"},{"orient":"c0"}],"supports":"auto"}');
@@ -72,7 +72,7 @@ is $j3->{plan_hash}, $h2, '... the same plan hash again (deterministic supports)
 is $rc, 0, '... exports' or diag explain $j3;
 ($rc, $j3) = run_cli('replay', '--job', $J);
 ok $j3->{identical}, '... replay identical';
-{ open my $fh, '>>:raw', "$J/supported_part1.stl"; print $fh "x"; close $fh }
+{ open my $fh, '>>:raw', "$J/prepared_part1.stl"; print $fh "x"; close $fh }
 ($rc, $j3) = run_cli('export', '--job', $J, '--plan-hash', $h2);
 is $rc, 2, 'a changed supported part file is refused';
 like $j3->{error}{reason}, qr/changed since the plan/, '... saying why';
@@ -89,8 +89,8 @@ like $j->{error}{reason}, qr/did not verify clean/, '... saying why';
 ok $j->{clean}, 'presupported: the plan verifies (the supports are in the mesh)';
 
 # refusals
-($rc, $j) = run_cli('plan', '--job', $J, '--hollow', 'yes');
-is $rc, 2, 'hollow yes is refused until M5';
+($rc, $j) = run_cli('plan', '--job', $J, '--hollow', 'maybe');
+is $rc, 2, 'hollow must be auto, yes or no';
 ($rc, $j) = run_cli('plan', '--job', $J, '--choices', '{"layout":"tight"}');
 is $rc, 2, 'unknown plan key is refused';
 is_deeply $j->{error}{options}, [qw(gap_mm hollow notes parts supports)], '... with the valid keys';

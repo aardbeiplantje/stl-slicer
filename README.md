@@ -43,7 +43,11 @@ and `slice_export` tools, as a patch in `aicli/`. **M4 v0 (supports)**:
 `plan` adds supports only where the chosen orientation would fail (islands,
 overhangs reaching past 3 mm, long shallow overhangs, the peel load of a
 lifted part), standing on the plate or lifting the part on a raft, then checks
-the supported part again. Hollowing and drain holes come next (PLAN.md §10).
+the supported part again. **M5 v0 (hollowing, drain holes)**: hollowing is
+always offered (solid against hollow resin in the report) and taken on `auto`
+when it saves enough; every closed cavity gets a drain and a vent hole, cut
+by the rasterizer; supports inside a hollow hold its inner roof. Next:
+profiles from datasheets and the calibration loop (PLAN.md §10).
 
 ## Build and use
 
@@ -57,7 +61,7 @@ bin/stl2goo orient --stl model.stl --top 5 --renders dir/       # ranked orienta
 bin/stl2goo slice --stl model.stl --orient auto --cosmetic +z --out model.goo
 bin/stl2goo inspect --stl a.stl --stl b.stl --name plate --dir slices   # job dir, renders
 bin/stl2goo plan --job slices/plate --orient auto --notes "why"           # plan_hash + report.html
-bin/stl2goo plan --job slices/plate --choices '{"parts":[{"orient":"c3","cosmetic":["+z"]}],"supports":"auto"}'
+bin/stl2goo plan --job slices/plate --choices '{"parts":[{"orient":"c3","cosmetic":["+z"]}],"supports":"auto","hollow":"auto"}'
 bin/stl2goo export --job slices/plate --plan-hash HASH                    # slices/plate/plate.goo
 bin/stl2goo info --stl model.stl
 bin/stl2goo decode --goo model.goo [--layers]
