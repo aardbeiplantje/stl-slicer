@@ -28,6 +28,7 @@ struct ss_raster {
     seg_t **aet; size_t naet;    /* active edge table (pointers into seg) */
     xing_t *xs; size_t capxs;
     int32_t *acc, *diff;         /* res_x + 2 each */
+    int32_t *cols; size_t ncols, capcols;   /* columns where acc/diff were touched in this row */
     uint8_t *out; size_t nout, capout;
     /* rle state */
     int cur; uint64_t run;
@@ -79,6 +80,7 @@ ss_raster *ss_raster_new(const ss_mesh *m, const ss_params *p, char *err) {
 }
 
 void ss_raster_free(ss_raster *r) {
+    if (r) free(r->cols);
     if (!r) return;
     free(r->order); free(r->zmin); free(r->zmax); free(r->active);
     free(r->seg); free(r->aet); free(r->xs); free(r->acc); free(r->diff); free(r->out);
@@ -204,11 +206,22 @@ static int gather(ss_raster *r, double zs) {
     return 0;
 }
 
-static void add_span(ss_raster *r, double xa, double xb, int *cmin, int *cmax) {
+static int push_col(ss_raster *r, int32_t c) {
+    if (r->ncols == r->capcols) {
+        size_t cap = r->capcols ? r->capcols * 2 : 256;
+        int32_t *n = realloc(r->cols, cap * sizeof *n);
+        if (!n) return -1;
+        r->cols = n; r->capcols = cap;
+    }
+    r->cols[r->ncols++] = c;
+    return 0;
+}
+
+static int add_span(ss_raster *r, double xa, double xb, int *cmin, int *cmax) {
     int W = r->p->res_x;
     if (xa < 0) xa = 0;
     if (xb > W) xb = W;
-    if (xb <= xa) return;
+    if (xb <= xa) return 0;
     int ia = (int)floor(xa), ib = (int)floor(xb);
     if (ia == ib) { r->acc[ia] += (int32_t)lround((xb - xa) * 256); }
     else {
@@ -216,8 +229,16 @@ static void add_span(ss_raster *r, double xa, double xb, int *cmin, int *cmax) {
         r->diff[ia + 1] += 256; r->diff[ib] -= 256;
         if (ib < W) r->acc[ib] += (int32_t)lround((xb - ib) * 256);
     }
+    /* the value can only change at ia, ia+1, ib and ib+1 */
+    if (push_col(r, ia) || push_col(r, ia + 1) || push_col(r, ib) || push_col(r, ib + 1)) return -1;
     if (ia < *cmin) *cmin = ia;
     if (ib > *cmax) *cmax = ib;
+    return 0;
+}
+
+static int cmp_i32(const void *a, const void *b) {
+    int32_t x = *(const int32_t *)a, y = *(const int32_t *)b;
+    return x < y ? -1 : x > y;
 }
 
 int ss_raster_layer(ss_raster *r, double z_top, const uint8_t **rle, size_t *len, double *area_mm2, char *err) {
@@ -261,31 +282,58 @@ int ss_raster_layer(ss_raster *r, double z_top, const uint8_t **rle, size_t *len
                 r->xs[i].x = s->x0 + (ys - s->y0) * s->dxdy;
                 r->xs[i].wind = s->wind;
             }
-            qsort(r->xs, r->naet, sizeof *r->xs, cmp_xing);
+            /* crossings are nearly sorted from the previous sub-row: insertion sort
+             * (elements that compare equal are interchangeable, so the result is the
+             * same as any other correct sort) */
+            for (size_t a = 1; a < r->naet; a++) {
+                xing_t t = r->xs[a]; seg_t *ts = r->aet[a]; size_t b = a;
+                while (b > 0 && cmp_xing(&r->xs[b - 1], &t) > 0) { r->xs[b] = r->xs[b - 1]; r->aet[b] = r->aet[b - 1]; b--; }
+                r->xs[b] = t; r->aet[b] = ts;    /* keep the edge table in x order for the next sub-row */
+            }
             int w = 0; double start = 0;
             for (size_t i = 0; i < r->naet; i++) {
                 int was = w; w += r->xs[i].wind;
                 if (was == 0 && w != 0) start = r->xs[i].x;
-                else if (was != 0 && w == 0) add_span(r, start, r->xs[i].x, &cmin, &cmax);
+                else if (was != 0 && w == 0 && add_span(r, start, r->xs[i].x, &cmin, &cmax)) goto oom;
             }
         }
-        if (cmax < 0) { if (rle_put(r, 0, (uint64_t)W)) goto oom; continue; }
+        if (cmax < 0) { r->ncols = 0; if (rle_put(r, 0, (uint64_t)W)) goto oom; continue; }
         if (cmax >= W) cmax = W - 1;
         if (rle_put(r, 0, (uint64_t)cmin)) goto oom;
+        /* walk the touched columns in order; between them the value is constant */
+        qsort(r->cols, r->ncols, sizeof *r->cols, cmp_i32);
         int32_t run = 0;
         int32_t full = S * 256;
-        for (int c = cmin; c <= cmax; c++) {
-            run += r->diff[c];
-            int32_t v = r->acc[c] + run;
-            int g = (int)(((int64_t)v * 255 + full / 2) / full);
-            if (g < 0) g = 0;
-            if (g > 255) g = 255;
-            if (S == 1) g = g >= 128 ? 255 : 0;
-            area_units += g;
-            if (rle_put(r, g, 1)) goto oom;
+        int c = cmin;
+        size_t k = 0;
+        while (c <= cmax) {
+            while (k < r->ncols && r->cols[k] < c) k++;
+            int next = (k < r->ncols && r->cols[k] <= cmax) ? r->cols[k] : cmax + 1;
+            if (next == c) {                     /* a touched column: one pixel */
+                run += r->diff[c];
+                int32_t v = r->acc[c] + run;
+                int g = (int)(((int64_t)v * 255 + full / 2) / full);
+                if (g < 0) g = 0;
+                if (g > 255) g = 255;
+                if (S == 1) g = g >= 128 ? 255 : 0;
+                area_units += g;
+                if (rle_put(r, g, 1)) goto oom;
+                c++;
+            } else {                             /* columns c..next-1: acc = diff = 0 */
+                int g = (int)(((int64_t)run * 255 + full / 2) / full);
+                if (g < 0) g = 0;
+                if (g > 255) g = 255;
+                if (S == 1) g = g >= 128 ? 255 : 0;
+                area_units += (double)g * (next - c);
+                if (rle_put(r, g, (uint64_t)(next - c))) goto oom;
+                c = next;
+            }
         }
-        memset(r->acc + cmin, 0, (size_t)(cmax - cmin + 2) * sizeof *r->acc);
-        memset(r->diff + cmin, 0, (size_t)(cmax - cmin + 2) * sizeof *r->diff);
+        for (size_t q = 0; q < r->ncols; q++) {
+            int32_t cc = r->cols[q];
+            if (cc <= W + 1) { r->acc[cc] = 0; r->diff[cc] = 0; }
+        }
+        r->ncols = 0;
         if (rle_put(r, 0, (uint64_t)(W - 1 - cmax))) goto oom;
     }
     if (r->run && rle_emit(r, r->cur, r->run)) goto oom;

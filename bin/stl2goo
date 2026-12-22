@@ -28,6 +28,12 @@ usage:
   stl2goo slice --scene SCENE.json --out FILE.goo [...]
   stl2goo orient --stl FILE [--printer ID] [--resin ID] [--layer MM] [--top N]
                  [--renders DIR] [--render-size PX]
+  stl2goo inspect --stl FILE [--stl FILE ...] | --scene FILE  [--name NAME] [--dir DIR]
+                  [--printer ID] [--resin ID] [--layer MM] [--top N]
+  stl2goo plan --job DIR [--choices JSON | --choices-file FILE] [--orient auto|cN]
+               [--supports auto|none|presupported] [--hollow auto|no] [--gap MM] [--notes TEXT]
+  stl2goo export --job DIR --plan-hash HASH [--progress]
+  stl2goo replay --job DIR
   stl2goo info --stl FILE
   stl2goo decode --goo FILE [--layers]
   stl2goo profiles [--printer ID] [--resin ID]
@@ -197,6 +203,79 @@ sub cmd_orient (@args) {
           note => 'scores: lower is better; printable_now = no supports or drain holes needed (stl2goo adds neither yet). Pick with slice --orient ID or scene "orient".' });
 }
 
+sub _job_params ($job) {
+    my $prof = profiles_or_refuse();
+    return with_refusal(sub { $prof->params($job->{printer}, $job->{resin}, $job->{layer_mm}) });
+}
+
+sub cmd_inspect (@args) {
+    my %o = (printer => 'elegoo-saturn-4', resin => 'default', dir => 'slices', stl => []);
+    GetOptionsFromArray(\@args, \%o, 'stl=s@', 'scene=s', 'name=s', 'dir=s', 'printer=s', 'resin=s', 'layer=f', 'top=i', 'created=s') or usage();
+    refuse("give --stl or --scene, not both") if @{ $o{stl} } && defined $o{scene};
+    refuse("--stl or --scene is required") unless @{ $o{stl} } || defined $o{scene};
+    require STLSlicer::Plate; require STLSlicer::Job;
+    my $parts;
+    if (defined $o{scene}) {
+        need_file('scene', $o{scene});
+        my $sc = with_refusal(sub { STLSlicer::Plate::read_scene($o{scene}) });
+        $parts = $sc->{parts};
+    } else {
+        need_file('stl', $_) for @{ $o{stl} };
+        $parts = [map { { stl => $_ } } @{ $o{stl} }];
+    }
+    refuse("--dir '$o{dir}' does not exist") unless -d $o{dir};
+    refuse("--top must be 1..10") if defined $o{top} && ($o{top} < 1 || $o{top} > 10);
+    my $prof = profiles_or_refuse();
+    my $p = with_refusal(sub { $prof->params($o{printer}, $o{resin}, $o{layer}) });
+    my $r = with_refusal(sub { STLSlicer::Job::inspect(parts => $parts, name => $o{name}, dir => $o{dir}, printer => $o{printer},
+        resin => $o{resin}, params => $p, top => $o{top}, created => $o{created}) });
+    out({ ok => JSON::PP::true, %$r, next => 'look at the renders, then call plan with an orientation per part (or auto), cosmetic sides, supports and notes' });
+}
+
+sub cmd_plan (@args) {
+    my %o;
+    GetOptionsFromArray(\@args, \%o, 'job=s', 'choices=s', 'choices-file=s', 'orient=s', 'supports=s', 'hollow=s', 'gap=f', 'notes=s') or usage();
+    refuse("--job is required") unless defined $o{job};
+    require STLSlicer::Job;
+    my $ch = {};
+    if (defined $o{'choices-file'}) { need_file('choices-file', $o{'choices-file'}); $ch = with_refusal(sub { STLSlicer::Job::_read_json($o{'choices-file'}) }) }
+    if (defined $o{choices}) { $ch = eval { JSON::PP->new->decode($o{choices}) } // refuse("--choices is not valid JSON") }
+    refuse("choices must be a JSON object") unless ref $ch eq 'HASH';
+    my $job = with_refusal(sub { STLSlicer::Job::load_job($o{job}) });
+    if (defined $o{orient}) { $ch->{parts} //= []; $ch->{parts}[$_]{orient} //= $o{orient} for 0 .. $#{ $job->{parts} } }
+    $ch->{supports} = $o{supports} if defined $o{supports};
+    $ch->{hollow} = $o{hollow} if defined $o{hollow};
+    $ch->{gap_mm} = $o{gap} if defined $o{gap};
+    $ch->{notes} = $o{notes} if defined $o{notes};
+    my $p = _job_params($job);
+    my $r = with_refusal(sub { STLSlicer::Job::plan(job => $o{job}, params => $p, choices => $ch) });
+    out({ ok => JSON::PP::true, %$r, files => [$r->{report}],
+          next => $r->{clean} ? 'show the report to the user; export with this plan_hash only after they approve' : 'fix the problems (another orientation, presupported, or wait for M4/M5), then plan again' });
+}
+
+sub cmd_export (@args) {
+    my %o;
+    GetOptionsFromArray(\@args, \%o, 'job=s', 'plan-hash=s', 'progress!') or usage();
+    refuse("--job is required") unless defined $o{job};
+    require STLSlicer::Job;
+    my $job = with_refusal(sub { STLSlicer::Job::load_job($o{job}) });
+    my $p = _job_params($job);
+    $p->{progress} = $o{progress} ? 1 : 0;
+    my $r = with_refusal(sub { STLSlicer::Job::export(job => $o{job}, params => $p, plan_hash => $o{'plan-hash'}) });
+    out({ ok => JSON::PP::true, %$r, files => [$r->{goo}] });
+}
+
+sub cmd_replay (@args) {
+    my %o;
+    GetOptionsFromArray(\@args, \%o, 'job=s') or usage();
+    refuse("--job is required") unless defined $o{job};
+    require STLSlicer::Job;
+    my $job = with_refusal(sub { STLSlicer::Job::load_job($o{job}) });
+    my $p = _job_params($job);
+    my $r = with_refusal(sub { STLSlicer::Job::replay(job => $o{job}, params => $p) });
+    out({ ok => JSON::PP::true, %$r });
+}
+
 sub cmd_info (@args) {
     my %o; GetOptionsFromArray(\@args, \%o, 'stl=s') or usage();
     need_file('stl', $o{stl});
@@ -229,7 +308,8 @@ sub cmd_profiles (@args) {
 }
 
 my $cmd = shift @ARGV // usage();
-my %cmds = (slice => \&cmd_slice, orient => \&cmd_orient, info => \&cmd_info, decode => \&cmd_decode, profiles => \&cmd_profiles);
+my %cmds = (slice => \&cmd_slice, orient => \&cmd_orient, inspect => \&cmd_inspect, plan => \&cmd_plan, export => \&cmd_export,
+            replay => \&cmd_replay, info => \&cmd_info, decode => \&cmd_decode, profiles => \&cmd_profiles);
 my $f = $cmds{$cmd} // do { usage() };
 eval { $f->(@ARGV); 1 } or do {
     my $e = $@; chomp $e;

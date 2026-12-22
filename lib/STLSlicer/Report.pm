@@ -1,0 +1,124 @@
+package STLSlicer::Report;
+# report.html for a plan (PLAN.md §5.8): one self-contained page (renders
+# inlined) with the single human check first: what will happen and why, in
+# plain words, built only from engine numbers. The model's notes are shown as
+# its rationale, HTML-escaped. Deterministic: the same plan gives the same page.
+use v5.36;
+use MIME::Base64 qw(encode_base64);
+
+sub esc ($s) { my $t = "$s"; $t =~ s/&/&amp;/g; $t =~ s/</&lt;/g; $t =~ s/>/&gt;/g; $t =~ s/"/&quot;/g; $t =~ s/'/&#39;/g; $t }
+
+my %SIDE = ('1,0,0' => '+x', '-1,0,0' => '-x', '0,1,0' => '+y', '0,-1,0' => '-y', '0,0,1' => '+z', '0,0,-1' => '-z');
+sub side_name ($d) {
+    my $k = join ',', map { my $v = sprintf('%.0f', $_); $v == 0 ? 0 : $v } @$d;
+    my $len = sqrt($d->[0] ** 2 + $d->[1] ** 2 + $d->[2] ** 2) || 1;
+    my $max = (sort { $b <=> $a } map { abs($_) / $len } @$d)[0];
+    return $SIDE{$k} if $max > 0.9998 && $SIDE{$k};
+    return sprintf('[%.2f, %.2f, %.2f]', @$d);
+}
+
+sub img ($path) {
+    open my $fh, '<:raw', $path or return '';
+    local $/; my $b = <$fh>;
+    return '<img alt="render" width="240" height="240" src="data:image/png;base64,' . encode_base64($b, '') . '">';
+}
+
+sub expect_items ($v, $plan) {
+    my ($m, $f) = ($v->{metrics}, $v->{flags});
+    my @e;
+    my $down = STLSlicer::Orient::down_of(STLSlicer::Plate::rotation_matrix($v->{rotate}));
+    if (grep { $_ != 0 } @{ $v->{rotate} }) {
+        push @e, sprintf("It is turned from the file's orientation: the model's <b>%s</b> side faces the plate. That face comes out flat and slightly enlarged by the first layers, and it holds hard to the plate.", esc(side_name($down)));
+    } else {
+        push @e, "It prints as it stands in the file: the model's <b>-z</b> side faces the plate. That face comes out flat and slightly enlarged by the first layers, and it holds hard to the plate.";
+    }
+    push @e, sprintf("It stands directly on the plate on %.0f mm&sup2;. No supports are added, so nothing has to be cut off, but loosen it with a scraper held flat.", $m->{base_area_mm2})
+        if $plan->{supports} ne 'presupported' && !$f->{needs_supports};
+    push @e, "The model carries its own supports (presupported); they are sliced as they are." if $plan->{supports} eq 'presupported';
+    push @e, sprintf("Its inside is open toward the vat (a suction cup of up to %.0f mm&sup2; between z %.1f and %.1f mm). Each peel pulls on it, which is why it sticks harder than its contact area suggests. Expect resin in the cavity when it comes up: let it drain, or tilt the plate, before taking it off.",
+        $m->{max_cup_mm2}, @{ $m->{cup_z_mm} }) if $f->{suction};
+    push @e, sprintf("A shallow pocket under it (%.0f mm&sup2;) is closed off by the plate and holds liquid resin, which runs out when the part comes off.", $m->{base_pocket_mm2})
+        if $m->{base_pocket_mm2} >= 10;
+    push @e, sprintf("%.0f mm&sup2; of near-flat ceilings print over open space; those undersides may come out rough or sag a little.", $m->{ceiling_mm2}) if $f->{large_ceiling};
+    push @e, sprintf("%.2f ml of resin stays trapped inside (below the 1 ml limit for drain holes).", $m->{trapped_ml}) if $m->{trapped_ml} >= 0.05 && !$f->{needs_drains};
+    push @e, sprintf("Overhangs reach at most %.1f mm past the layer below (the limit is 3 mm).", $m->{max_cantilever_mm}) if $m->{max_cantilever_mm} > 1.5 && !$f->{needs_supports};
+    return @e;
+}
+
+sub plate_svg ($plan, $job) {
+    my ($PX, $PY) = (218.88, 122.88);
+    my $s = 2.4;
+    my $out = sprintf('<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="0 0 %.2f %.2f" role="img" aria-label="plate layout">',
+        $PX * $s, $PY * $s, $PX, $PY);
+    $out .= sprintf('<rect x="0" y="0" width="%.2f" height="%.2f" fill="#eef1f4" stroke="#8a96a3" stroke-width="0.6"/>', $PX, $PY);
+    for my $v (@{ $plan->{placed} }) {
+        my ($w, $d) = @{ $v->{size_mm} }[0, 1];
+        my $x = $v->{at}[0] - $w / 2, my $y = $PY - ($v->{at}[1] + $d / 2);   # plate y up
+        $out .= sprintf('<rect x="%.2f" y="%.2f" width="%.2f" height="%.2f" fill="#c9d7e6" stroke="#3a5a80" stroke-width="0.5"/>', $x, $y, $w, $d);
+        $out .= sprintf('<text x="%.2f" y="%.2f" font-size="5" text-anchor="middle" fill="#1d2b3a">%s</text>', $v->{at}[0], $PY - $v->{at}[1] + 1.8,
+            esc("part $v->{part}" . ($v->{copy} > 1 ? ".$v->{copy}" : '')));
+    }
+    return $out . '</svg>';
+}
+
+sub write ($path, $job, $plan, $jd) {
+    my $clean = $plan->{verify}{clean};
+    my $h = '';
+    $h .= "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>" . esc("Print plan: $job->{name}") . "</title>\n";
+    $h .= <<'CSS';
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+body{font:15px/1.45 system-ui,sans-serif;max-width:980px;margin:24px auto;padding:0 16px;color:#1d2b3a}
+h1{font-size:22px;margin:0 0 4px} h2{font-size:18px;margin:28px 0 8px} h3{font-size:16px;margin:0 0 6px}
+.meta{color:#5b6b7b} .check{border:2px solid #3a5a80;border-radius:8px;padding:12px 16px;background:#f6f9fc}
+.bad{border-color:#b3261e;background:#fdf3f2} .part{display:flex;gap:16px;margin:14px 0;align-items:flex-start}
+.part img{border:1px solid #d5dbe1;border-radius:6px;background:#000;flex:none} ul{margin:6px 0;padding-left:20px}
+table{border-collapse:collapse;font-size:13px} td,th{border:1px solid #d5dbe1;padding:3px 8px;text-align:right}
+th{background:#eef1f4} td:first-child,th:first-child{text-align:left} .notes{white-space:pre-wrap;background:#fffbe6;border:1px solid #e8dca0;padding:8px 12px;border-radius:6px}
+code{background:#eef1f4;padding:0 4px;border-radius:3px} footer{margin-top:28px;color:#5b6b7b;font-size:12px}
+</style></head><body>
+CSS
+    $h .= '<h1>' . esc("Print plan: $job->{name}") . "</h1>\n";
+    $h .= '<p class="meta">' . esc(sprintf('%s, resin %s, %.3f mm layers, about %.1f h. Plan %s.', $plan->{printer}, $plan->{resin}, $plan->{layer_mm}, $plan->{hours}, $plan->{plan_hash})) . "</p>\n";
+
+    $h .= '<div class="check' . ($clean ? '' : ' bad') . '"><h2 style="margin-top:0">' . ($clean ? 'One check before printing' : 'Not ready to print') . "</h2>\n";
+    if ($clean) {
+        $h .= "<p>Look at how each part will stand on the plate. <b>Approve if no show face (a face that must look good) is on the plate.</b> If one is, say which side, and the plan is made again with that side kept up.</p>\n";
+    } else {
+        $h .= "<p>The plan did not verify, so it cannot be exported:</p><ul>" . join('', map { '<li>' . esc($_) . '</li>' } @{ $plan->{verify}{problems} }) . "</ul>\n";
+    }
+    my %seen;
+    for my $v (@{ $plan->{placed} }) {
+        next if $seen{ $v->{part} }++;
+        my $copies = grep { $_->{part} == $v->{part} } @{ $plan->{placed} };
+        $h .= '<div class="part">' . img("$jd/renders/plan_part$v->{part}.png") . '<div><h3>'
+            . esc(sprintf('Part %d%s%s: %s', $v->{part}, (defined $v->{name} ? " ($v->{name})" : ''), ($copies > 1 ? " x$copies" : ''), $v->{label})) . "</h3>\n<ul>"
+            . join('', map { "<li>$_</li>" } expect_items($v, $plan)) . "</ul>"
+            . (@{ $v->{cosmetic} } ? '<p>Kept off the plate as show faces: ' . esc(join(', ', map { ref $_ ? "[@$_]" : $_ } @{ $v->{cosmetic} })) . '.</p>' : '')
+            . "</div></div>\n";
+    }
+    $h .= "</div>\n";
+
+    if (length $plan->{notes}) {
+        $h .= "<h2>Why (the assistant's notes)</h2>\n<div class=\"notes\">" . esc($plan->{notes}) . "</div>\n";
+    }
+    $h .= "<h2>Plate</h2>\n" . plate_svg($plan, $job) . "\n";
+    if (@{ $plan->{verify}{risks} }) {
+        $h .= "<h2>Risks the engine found</h2>\n<ul>" . join('', map { '<li>' . esc($_) . '</li>' } @{ $plan->{verify}{risks} }) . "</ul>\n";
+    }
+    $h .= "<h2>Numbers</h2>\n<table><tr><th>part</th><th>orientation</th><th>score</th><th>height mm</th><th>base mm&sup2;</th><th>peak peel mm&sup2;</th><th>cup mm&sup2;</th><th>overhang reach mm</th><th>trapped ml</th><th>at (x, y) mm</th></tr>\n";
+    for my $v (@{ $plan->{placed} }) {
+        my $m = $v->{metrics};
+        $h .= '<tr>' . join('', map { '<td>' . esc($_) . '</td>' }
+            ("$v->{part}" . ($v->{copy} > 1 ? ".$v->{copy}" : ''), "$v->{orient} [" . join(', ', @{ $v->{rotate} }) . "]", $v->{score},
+             $m->{height_mm}, $m->{base_area_mm2}, $m->{peak_load_mm2}, $m->{max_cup_mm2}, $m->{max_cantilever_mm}, $m->{trapped_ml},
+             sprintf('%.1f, %.1f', @{ $v->{at} }))) . "</tr>\n";
+    }
+    $h .= "</table>\n";
+    $h .= '<footer>' . esc("stl2goo $plan->{engine}. Every number on this page comes from the engine; only the notes are the assistant's words. Supports: $plan->{supports}; hollowing: $plan->{hollow}. Export needs plan_hash $plan->{plan_hash}.") . "</footer>\n</body></html>\n";
+    open my $fh, '>:raw:utf8', "$path.tmp" or die "cannot write $path: $!\n";
+    print $fh $h; close $fh or die "cannot write $path: $!\n";
+    rename "$path.tmp", $path or die "cannot rename $path: $!\n";
+}
+
+1;

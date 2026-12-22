@@ -1,0 +1,265 @@
+package STLSlicer::Job;
+# Job directories for the aicli flow (PLAN.md §3.2, §8.2, M2):
+#
+#   inspect  parts -> <dir>/<name>/job.json, inspect.json, renders/
+#   plan     job + choices -> plan.json (verified), report.html, plan_hash
+#   export   job + plan_hash -> <name>.goo (only for a clean plan)
+#   replay   job -> rebuild the .goo from plan.json and compare hashes
+#
+# Every input and decision is in job.json/plan.json, so a job can be rebuilt
+# byte for byte. Refusals die with { reason, options }.
+use v5.36;
+use JSON::PP ();
+use Digest::SHA ();
+use File::Spec;
+use File::Path qw(make_path);
+use File::Basename qw(basename);
+use POSIX qw(strftime);
+use STLSlicer;
+use STLSlicer::Plate;
+use STLSlicer::Orient;
+
+our $JOB_VERSION = 1;
+my $JSON = JSON::PP->new->canonical->pretty;
+my $CANON = JSON::PP->new->canonical;
+
+sub _refuse ($reason, $options = undef) { die { reason => $reason, (defined $options ? (options => $options) : ()) } }
+
+sub _sha256_file ($path) {
+    open my $fh, '<:raw', $path or _refuse("cannot read '$path': $!");
+    my $d = Digest::SHA->new(256); $d->addfile($fh); return $d->hexdigest;
+}
+sub _write_json ($path, $obj) {
+    open my $fh, '>:raw', "$path.tmp" or die "cannot write $path: $!\n";
+    print $fh $JSON->encode($obj); close $fh or die "cannot write $path: $!\n";
+    rename "$path.tmp", $path or die "cannot rename $path: $!\n";
+}
+sub _read_json ($path) {
+    open my $fh, '<:raw', $path or _refuse("cannot read '$path': $!");
+    local $/; my $j = eval { JSON::PP->new->decode(<$fh>) };
+    _refuse("'$path' is not valid JSON") unless $j;
+    return $j;
+}
+sub _name_ok ($n) { defined $n && $n =~ m/\A[A-Za-z0-9][A-Za-z0-9._-]{0,63}\z/ && $n !~ m/\.\./ }
+sub _default_name ($stl) {
+    my $n = basename($stl) =~ s/\.stl\z//ir;
+    $n =~ s/[^A-Za-z0-9._-]+/_/g; $n =~ s/\A[._-]+//; $n = substr($n, 0, 48);
+    return length $n ? $n : 'job';
+}
+sub _created ($o) {
+    return $o->{created} if defined $o->{created};
+    my $t = defined $ENV{SOURCE_DATE_EPOCH} && $ENV{SOURCE_DATE_EPOCH} =~ m/\A\d+\z/ ? $ENV{SOURCE_DATE_EPOCH} : time;
+    return strftime('%Y-%m-%dT%H:%M:%SZ', gmtime($t));
+}
+sub job_dir ($dir, $name) { File::Spec->catdir($dir, $name) }
+
+# --- inspect --------------------------------------------------------------
+# inspect(parts => [ {stl, copies, name} ], name, dir, printer, resin, layer, params => \%engine_params, top => N)
+sub inspect (%o) {
+    my $parts = $o{parts} or _refuse("no parts given");
+    _refuse("no parts given") unless @$parts;
+    my $name = $o{name} // _default_name($parts->[0]{stl});
+    _refuse("job name '$name' must be 1-64 letters, digits, '.', '_' or '-'") unless _name_ok($name);
+    my $p = $o{params};
+    my $jd = job_dir($o{dir}, $name);
+    make_path("$jd/renders");
+    my (@pj, %seen, @summary);
+    my %allowed = map { $_ => 1 } qw(stl copies name);
+    for my $i (0 .. $#$parts) {
+        my $pt = $parts->[$i];
+        my @bad = grep { !$allowed{$_} } sort keys %$pt;
+        _refuse("part $i: unknown key '$bad[0]' (orientation and placement are chosen in the plan step)", [sort keys %allowed]) if @bad;
+        _refuse("part $i: stl file '" . ($pt->{stl} // '') . "' does not exist or is not readable") unless defined $pt->{stl} && -f $pt->{stl} && -r _;
+        my $copies = $pt->{copies} // 1;
+        _refuse("part $i: copies must be a whole number from 1 to 100") unless $copies =~ m/\A[0-9]+\z/ && $copies >= 1 && $copies <= 100;
+        my $abs = File::Spec->rel2abs($pt->{stl});
+        push @pj, { stl => $abs, sha256 => _sha256_file($abs), copies => 0 + $copies, (defined $pt->{name} ? (name => "$pt->{name}") : ()) };
+    }
+    for my $i (0 .. $#pj) {
+        my $pt = $pj[$i];
+        my $mi = STLSlicer::mesh_info($pt->{stl});
+        my $an = STLSlicer::Orient::analyse($pt->{stl}, $p);
+        my @top = @{ $an->{candidates} }[0 .. ($#{ $an->{candidates} } < ($o{top} // 5) - 1 ? $#{ $an->{candidates} } : ($o{top} // 5) - 1)];
+        # always include the best printable-now candidate and "as given"
+        for my $want (grep { defined } $an->{best_printable_now}, 'c0') {
+            push @top, grep { $_->{id} eq $want } @{ $an->{candidates} } unless grep { $_->{id} eq $want } @top;
+        }
+        my $r = STLSlicer::Orient::renders($pt->{stl}, \@top, "$jd/renders", 320);
+        my %rel = map { $_ => "renders/" . basename($r->{$_}) } keys %$r;
+        rename "$jd/$rel{$_}", "$jd/renders/part${i}_$_.png" or die "rename: $!\n" for sort keys %rel;
+        %rel = map { $_ => "renders/part${i}_$_.png" } keys %rel;
+        push @summary, {
+            part => $i, stl => $pt->{stl}, (defined $pt->{name} ? (name => $pt->{name}) : ()), copies => $pt->{copies},
+            triangles => $mi->{triangles}, size_mm => [map { 0 + sprintf('%.2f', $mi->{max}[$_] - $mi->{min}[$_]) } 0 .. 2],
+            volume_ml => 0 + sprintf('%.2f', $mi->{volume_mm3} / 1000),
+            best => $an->{best}, best_printable_now => $an->{best_printable_now}, cell_mm => 0 + sprintf('%.2f', $an->{cell_mm}),
+            candidates => [map { my $c = $_; {
+                id => $c->{id}, label => $c->{label}, rotate => $c->{rotate}, down => $c->{down}, score => $c->{score},
+                printable_now => $c->{printable_now} ? JSON::PP::true : JSON::PP::false,
+                hours => $c->{hours}, risks => $c->{risks}, render => $rel{ $c->{id} },
+                metrics => $c->{metrics} } } @top],
+        };
+    }
+    my $job = { version => $JOB_VERSION, engine => $STLSlicer::VERSION, name => $name, created => _created(\%o),
+                printer => $o{printer}, resin => $o{resin}, layer_mm => $p->{layer_mm}, parts => \@pj };
+    _write_json("$jd/job.json", $job);
+    my $ins = { job => $name, parts => \@summary };
+    _write_json("$jd/inspect.json", $ins);
+    return { job => $jd, name => $name, parts => \@summary, files => [map { my $s = $_; map { "$jd/$_->{render}" } @{ $s->{candidates} } } @summary] };
+}
+
+sub load_job ($jd) {
+    _refuse("job directory '$jd' does not exist") unless -d $jd;
+    my $job = _read_json("$jd/job.json");
+    _refuse("job.json version $job->{version} is not supported (want $JOB_VERSION)") unless ($job->{version} // 0) == $JOB_VERSION;
+    for my $i (0 .. $#{ $job->{parts} }) {
+        my $pt = $job->{parts}[$i];
+        _refuse("part $i: stl file '$pt->{stl}' is gone; run inspect again") unless -f $pt->{stl};
+        _refuse("part $i: '$pt->{stl}' changed since inspect (sha256 differs); run inspect again") unless _sha256_file($pt->{stl}) eq $pt->{sha256};
+    }
+    return $job;
+}
+
+# --- plan -------------------------------------------------------------------
+# choices: { parts => [ { orient => 'auto'|'cN', cosmetic => [...], at => [x,y] } ],
+#            supports => 'none'|'auto'|'presupported', hollow => 'no'|'auto'|'yes',
+#            gap_mm => N, notes => "model's rationale" }
+my %CHOICE_KEYS = map { $_ => 1 } qw(parts supports hollow gap_mm notes);
+my %PART_CHOICE = map { $_ => 1 } qw(orient cosmetic at);
+
+sub plan_hash ($plan) {
+    my %h = %$plan; delete $h{plan_hash};
+    return substr(Digest::SHA::sha256_hex($CANON->encode(\%h)), 0, 16);
+}
+
+sub plan (%o) {
+    my $jd = $o{job} or _refuse("job is required");
+    my $job = load_job($jd);
+    my $p = $o{params};
+    my $ch = $o{choices} // {};
+    _refuse("choices must be an object") unless ref $ch eq 'HASH';
+    my @bad = grep { !$CHOICE_KEYS{$_} } sort keys %$ch;
+    _refuse("unknown plan key '$bad[0]'", [sort keys %CHOICE_KEYS]) if @bad;
+    my $supports = $ch->{supports} // 'auto';
+    _refuse("supports must be auto, none or presupported", [qw(auto none presupported)]) unless $supports =~ m/\A(?:auto|none|presupported)\z/;
+    my $hollow = $ch->{hollow} // 'auto';
+    _refuse("hollow must be auto, yes or no", [qw(auto yes no)]) unless $hollow =~ m/\A(?:auto|yes|no)\z/;
+    _refuse("hollowing is not built yet (M5); use hollow 'auto' or 'no'", [qw(auto no)]) if $hollow eq 'yes';
+    my $pc = $ch->{parts} // [];
+    _refuse("parts must be a list with one entry per part (" . scalar(@{ $job->{parts} }) . ")") unless ref $pc eq 'ARRAY' && @$pc <= @{ $job->{parts} };
+    my @parts;
+    for my $i (0 .. $#{ $job->{parts} }) {
+        my $c = $pc->[$i] // {};
+        _refuse("part $i: choice must be an object") unless ref $c eq 'HASH';
+        my @b = grep { !$PART_CHOICE{$_} } sort keys %$c;
+        _refuse("part $i: unknown key '$b[0]'", [sort keys %PART_CHOICE]) if @b;
+        my $jp = $job->{parts}[$i];
+        push @parts, { stl => $jp->{stl}, copies => $jp->{copies}, (defined $jp->{name} ? (name => $jp->{name}) : ()),
+                       orient => $c->{orient} // 'auto', (defined $c->{cosmetic} ? (cosmetic => $c->{cosmetic}) : ()),
+                       (defined $c->{at} ? (at => $c->{at}) : ()) };
+    }
+    my %an;
+    my $inst = STLSlicer::Plate::plan($p, \@parts, gap_mm => $ch->{gap_mm},
+        info => sub ($stl, $rot) { STLSlicer::mesh_info($stl, $rot) },
+        orient => sub ($stl, $want, $cosmetic) {
+            my $a = $an{$stl} //= STLSlicer::Orient::analyse($stl, $p);
+            # with presupported models, "auto" may pick a candidate that "needs supports" (they are in the mesh)
+            if ($supports eq 'presupported' && $want eq 'auto') {
+                my $cos = STLSlicer::Orient::cosmetic_dirs($cosmetic);
+                my ($b) = grep { !$_->{flags}{needs_drains} && !STLSlicer::Orient::cosmetic_down($_, $cos) } @{ $a->{candidates} };
+                return $b if $b;
+            }
+            STLSlicer::Orient::pick($a, $want, cosmetic => $cosmetic);
+        });
+
+    # verify: every placed part as oriented
+    my (@vparts, @problems, @risks);
+    my $load = 0;
+    for my $k (0 .. $#$inst) {
+        my $in = $inst->[$k];
+        my $j = $in->{orient};
+        $load += $j->{metrics}{peak_load_mm2};
+        my $need_sup = $j->{flags}{needs_supports} || $j->{flags}{weak_base};
+        if ($need_sup && $supports ne 'presupported') {
+            push @problems, "part $in->{part}" . ($in->{copy} > 1 ? " copy $in->{copy}" : '') . " needs supports in orientation $j->{id}; stl2goo adds none yet (M4)";
+        }
+        if ($j->{flags}{needs_drains}) {
+            push @problems, sprintf("part %d traps %.1f ml of resin in orientation %s; drain holes come with M5", $in->{part}, $j->{metrics}{trapped_ml}, $j->{id});
+        }
+        push @risks, map { "part $in->{part}: $_" } @{ $j->{risks} } unless $in->{copy} > 1;
+        push @vparts, { part => $in->{part}, copy => $in->{copy}, stl => $in->{stl}, (defined $in->{name} ? (name => $in->{name}) : ()),
+                        orient => $j->{id}, label => $j->{label}, rotate => $in->{rotate}, at => [map { 0 + sprintf('%.4f', $_) } @{ $in->{at} }],
+                        z_mm => $in->{z_mm}, size_mm => [map { 0 + sprintf('%.3f', $_) } @{ $in->{size} }],
+                        score => $j->{score}, flags => $j->{flags}, metrics => $j->{metrics},
+                        cosmetic => $parts[$in->{part}]{cosmetic} // [] };
+    }
+    my %u; @problems = grep { !$u{$_}++ } @problems;
+    push @risks, sprintf("plate: up to %.0f mm2 pulled at one peel if the parts' peaks coincide (sum of per-part peaks)", $load) if @$inst > 1;
+    my $plan = {
+        job => $job->{name}, engine => $STLSlicer::VERSION, created => $job->{created},
+        printer => $job->{printer}, resin => $job->{resin}, layer_mm => $job->{layer_mm},
+        inputs => [map { { stl => $_->{stl}, sha256 => $_->{sha256} } } @{ $job->{parts} }],
+        supports => $supports, hollow => $hollow, gap_mm => 0 + ($ch->{gap_mm} // STLSlicer::Plate::default_gap_mm()),
+        placed => \@vparts,
+        verify => { clean => @problems ? JSON::PP::false : JSON::PP::true, problems => \@problems, risks => \@risks },
+        notes => defined $ch->{notes} ? "$ch->{notes}" : '',
+        hours => 0 + sprintf('%.2f', (sort { $b <=> $a } map { $_->{orient}{hours} } @$inst)[0]),
+    };
+    $plan->{plan_hash} = plan_hash($plan);
+    _write_json("$jd/plan.json", $plan);
+    # chosen orientation renders for the report
+    my %done;
+    for my $v (@vparts) {
+        next if $done{ $v->{part} }++;
+        my $rgb = STLSlicer::render_rgb($v->{stl}, STLSlicer::Plate::rotation_matrix($v->{rotate}), 320, 320);
+        STLSlicer::Orient::write_png("$jd/renders/plan_part$v->{part}.png", 320, 320, $rgb);
+    }
+    require STLSlicer::Report;
+    STLSlicer::Report::write("$jd/report.html", $job, $plan, $jd);
+    return { job => $jd, plan_hash => $plan->{plan_hash}, clean => $plan->{verify}{clean}, problems => \@problems, risks => \@risks,
+             placed => \@vparts, report => "$jd/report.html", hours => $plan->{hours} };
+}
+
+# --- export -----------------------------------------------------------------
+sub export (%o) {
+    my $jd = $o{job} or _refuse("job is required");
+    my $job = load_job($jd);
+    my $plan = _read_json("$jd/plan.json");
+    my $want = $o{plan_hash} // _refuse("plan_hash is required (from the plan step)");
+    _refuse("plan.json was changed after planning (its hash does not match); run plan again") unless plan_hash($plan) eq $plan->{plan_hash};
+    _refuse("plan_hash '$want' is not the current plan ($plan->{plan_hash}); review the current report or plan again") unless $want eq $plan->{plan_hash};
+    _refuse("the plan did not verify clean: " . join('; ', @{ $plan->{verify}{problems} }), $plan->{verify}{problems}) unless $plan->{verify}{clean};
+    for my $i (0 .. $#{ $plan->{inputs} }) {
+        _refuse("part $i changed since the plan; plan again") unless $plan->{inputs}[$i]{sha256} eq $job->{parts}[$i]{sha256};
+    }
+    my $p = $o{params};
+    $p->{created} = $plan->{created};
+    my $out = $o{out} // "$jd/$job->{name}.goo";
+    my $st = STLSlicer::_slice_parts($out, $p, [map { { stl => $_->{stl}, place => {
+        at_x => $_->{at}[0], at_y => $_->{at}[1], z_mm => $_->{z_mm},
+        (grep({ $_ != 0 } @{ $_->{rotate} }) ? (rotation => STLSlicer::Plate::rotation_matrix($_->{rotate})) : ()) } } } @{ $plan->{placed} }]);
+    my $sha = _sha256_file($out);
+    my $ml = $st->{volume_mm3} / 1000;
+    my $res = { job => $job->{name}, plan_hash => $plan->{plan_hash}, goo => $out, sha256 => $sha, layers => $st->{layers},
+                print_time_s => int($st->{print_time_s} + 0.5),
+                print_time => sprintf('%dh%02dm', int($st->{print_time_s} / 3600), int($st->{print_time_s} % 3600 / 60)),
+                resin_ml => 0 + sprintf('%.2f', $ml), resin_g => 0 + sprintf('%.1f', $ml * $p->{density_g_ml}),
+                cost => 0 + sprintf('%.2f', $ml / 1000 * $p->{price_per_l}), currency => $p->{currency},
+                file_bytes => int($st->{file_bytes}), slice_seconds => 0 + sprintf('%.2f', $st->{seconds}) };
+    _write_json("$jd/export.json", $res) unless $o{out};
+    return $res;
+}
+
+# rebuild the .goo from plan.json into a temp file and compare with the export
+sub replay (%o) {
+    my $jd = $o{job} or _refuse("job is required");
+    my $ex = _read_json("$jd/export.json");
+    my $plan = _read_json("$jd/plan.json");
+    my $tmp = "$jd/.replay.goo";
+    my $r = export(%o, plan_hash => $plan->{plan_hash}, out => $tmp);
+    unlink $tmp;
+    return { job => $jd, identical => $r->{sha256} eq $ex->{sha256} ? JSON::PP::true : JSON::PP::false,
+             sha256 => $r->{sha256}, exported_sha256 => $ex->{sha256} };
+}
+
+1;

@@ -36,8 +36,9 @@ several STLs (and copies) go on one plate, laid out automatically or at fixed
 positions. **M3 (engine)**: `stl2goo orient` ranks candidate orientations
 by engine numbers (islands, overhang reach, suction cups, trapped resin, peel
 load) and writes renders for a vision model; `slice --orient auto` uses the
-best one that needs no supports. Supports, hollowing and the aicli tools
-come next (PLAN.md §10).
+best one that needs no supports. **M2 (engine)**: job directories for the
+aicli flow (`inspect` → `plan` with a verified `plan_hash` and `report.html`
+→ `export` → `replay`). Supports and hollowing come next (PLAN.md §10).
 
 ## Build and use
 
@@ -49,6 +50,9 @@ bin/stl2goo slice --stl a.stl --stl b.stl --copies 2 --gap 3 --out plate.goo   #
 bin/stl2goo slice --scene plate.json --out plate.goo
 bin/stl2goo orient --stl model.stl --top 5 --renders dir/       # ranked orientations + PNGs
 bin/stl2goo slice --stl model.stl --orient auto --cosmetic +z --out model.goo
+bin/stl2goo inspect --stl a.stl --stl b.stl --name plate --dir slices   # job dir, renders
+bin/stl2goo plan --job slices/plate --orient auto --notes "why"           # plan_hash + report.html
+bin/stl2goo export --job slices/plate --plan-hash HASH                    # slices/plate/plate.goo
 bin/stl2goo info --stl model.stl
 bin/stl2goo decode --goo model.goo [--layers]
 bin/stl2goo profiles [--printer ID | --resin ID]
