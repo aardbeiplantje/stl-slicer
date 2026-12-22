@@ -1,6 +1,6 @@
 # PLAN: unattended STL → GOO toolchain for resin printers
 
-Status: feasibility study / design. Date: 2026-12-22.
+Status: feasibility study / design. Date: 2026-12-22 (rev 2: aicli tool, not standalone MCP).
 
 ## 1. Goal
 
@@ -13,12 +13,13 @@ Constraints from the brief:
 
 | Constraint | Consequence |
 |---|---|
-| Main language Perl | Perl orchestrates, handles I/O, profiles, AI and MCP. Hot loops in XS/C (shipped as part of the Perl dist). Pure-Perl fallback for every kernel, as reference and test oracle. |
-| Raspberry Pi 5 (16 GB) **and** x86_64 | CPU path is the reference and must be fast enough on 4× Cortex-A76. No x86-only deps. |
-| GPU = ROCm/HIP | Optional accelerator on x86 (Strix Halo gfx1151 first), as a separate helper binary that talks over `/dev/shm`, reusing the rocm-hip zero-copy pattern. |
-| AI = llama.cpp-style API | OpenAI-compatible `/v1/chat/completions` (tools, images, JSON schema) over `HTTP::Tiny`. Endpoint, model and temperature come from config. |
-| May be an MCP tool | Same stage functions exposed through the CLI and an MCP stdio server. |
-| Minimal human help | Deterministic pipeline with AI judgement at a few decision points, then one approval gate. |
+| Language: C wherever it helps, Perl where it glues | The engine is a C library (`libstlslice`) with a CLI (`stl2goo`) and a thin XS binding (`STLSlicer`, built with ExtUtils::MakeMaker, so no extra CPAN tooling). Perl holds profiles, job dirs, report HTML and the aicli glue. |
+| Multi-arch (aarch64 and x86_64), any Linux host | Plain C99 + POSIX, no x86 intrinsics in the reference path. The Pi is **not** a target host: it is only a browser client of aicli. |
+| GPU = ROCm/HIP | Optional accelerator, as a separate helper (`stlslice-hip`) that talks over `/dev/shm`, reusing the rocm-hip zero-copy pattern. |
+| Strix Halo 128 GB UMA, **most of it taken by rocm-inference** | The engine streams layer by layer, with a hard memory budget (default 2 GB, `--mem-max`). The GPU path is opt-in, small and short-lived, and falls back to CPU when allocation fails. |
+| Lives in **aicli** as tool calls | The slicer is a set of `job => 1` tools in aicli's tool table. aicli spawns `stl2goo` through `loop::spawn`, and the CLI prints JSON. aicli gets no new CPAN dependency. A standalone MCP server is optional and comes later. |
+| AI = the harness's model | The engine **never calls an LLM**. That fits aicli's rule that tool children get no API key. The chat model (with vision via `image`/`look`) makes the judgement calls between deterministic tool steps, and the tools validate whatever it passes back. |
+| Minimal human help | Deterministic pipeline with AI judgement at a few decision points, then one approval in the chat, backed by an HTML report saved in the project. |
 | Holes designed into a model must work | Topology analysis keeps through-holes and openings. Only *enclosed* cavities get drain/vent holes. |
 | Other slicers "over-support" | Support from a calibrated, per-resin physical model (islands, cantilever length, peel load), not an angle threshold. |
 
@@ -34,14 +35,14 @@ format is publicly documented. Where the risk actually sits:
 |---|---|---|---|
 | STL read (ASCII/binary) | High | Low | `unpack "f<12 S<"` per facet. |
 | Mesh repair (weld, normals, small holes, self-intersections) | High / Medium | Medium | Welding and normals are easy. Self-intersection repair is fiddly: rasterize with the non-zero winding rule so overlapping shells still slice correctly, rather than doing CSG. |
-| Slicing / rasterization to 11520×5120 | High | Low | A scanline span rasterizer in C does a layer in tens of ms on a Pi 5 (§6). |
+| Slicing / rasterization to 11520×5120 | High | Low | A scanline span rasterizer in C does a layer in tens of ms on 4 CPU cores (§6). |
 | GOO encoder | High | Low–Med | Vendor spec is public. Risk is in machine-specific header fields, so we validate against a vendor-sliced reference file (§7). |
 | Orientation | High (good) / Med (optimal) | Medium | Generate candidates and score them in code. The AI only weighs the subjective trade-offs (which face is cosmetic). |
 | Hollowing + drain holes | High | Low–Med | Per-layer 2D distance transform plus Z-erosion. Cavity and suction-cup detection uses 3D connected components on a coarse grid. |
 | Supports, "perfect, not overstated" | Medium | **High** | No published exact model exists. Achievable: *minimal for a calibrated resin model*, with every point justified. Needs a calibration print per resin (§8.4). This is the core R&D. |
 | AI decisions (LLM/VLM) | Medium | Medium | Vision models are decent at "which side is the face of this figurine" and weak at metrology. So the AI only chooses between code-made options, always behind validators. |
-| Pi 5 performance | High | Low | With XS kernels, a typical model is minutes. Pure Perl would be about 100× slower. |
-| MCP server | High | Low | JSON-RPC 2.0 over stdio with `JSON::PP`. |
+| Performance on CPU, next to a busy inference server | High | Low | The C engine does a typical model in about a minute on a few cores (§6). It is niced, with a capped thread count, so it doesn't starve inference. |
+| aicli integration | High | Low | aicli already has async jobs, file offering on the page, vision and an STL generator (`generate_3d` with `hollow_mm`/`drain_mm`). The slicer is the same pattern. |
 
 The biggest unknown is not the code. It is the **resin physics constants**
 (maximum unsupported cantilever, peel strength per contact). The plan handles
@@ -50,74 +51,136 @@ this with a generated calibration print and a photo that the VLM reads (§8.4).
 ## 3. Architecture
 
 ```
-            ┌──────────── stl2goo (CLI) ────────────┐   ┌─── stl2goo-mcp (stdio) ───┐
-            │                                       │   │ tools = same stage funcs  │
-            └───────────────┬───────────────────────┘   └────────────┬──────────────┘
-                            ▼                                        ▼
-                    STLSlicer::Job  (job dir: job.json + blobs, cached per stage)
+ browser (phone, Pi, laptop) ──► aicli web UI ──► session worker (chat loop, holds the API key)
+                                                     │  chat model + vision (rocm-inference)
+                                                     │  decides between steps, explains, asks the user
+                                                     ▼
+                         aicli tools (job => 1): slice_inspect · slice_plan · slice_export · slice_calibrate · slice_profile
+                                                     │  loop::spawn, sandboxed child, no API key
+                                                     ▼
+                         stl2goo <stage> --job <project>/slices/<name>/ ...   → JSON on stdout
+                                                     │
    ┌────────┬─────────┬──────────┬──────────┬──────────┬─────────┬──────────┬────────┐
-   │ Mesh   │ Analyse │ Orient   │ Hollow   │ Support  │ Slice   │ Encode   │ Review │
-   │ io/fix │ topo,   │ cand.gen │ SDF/2D   │ points,  │ raster, │ GOO,     │ report,│
-   │        │ islands │ + score  │ erosion, │ trees,   │ AA,     │ previews │ approve│
-   │        │ cups    │          │ drains   │ raft     │ masks   │          │        │
-   └────────┴─────────┴────┬─────┴──────────┴────┬─────┴────┬────┴──────────┴───┬────┘
-                           │  STLSlicer::AI      │          │                   │
-                           ▼  (OpenAI-compat)    │          ▼                   ▼
-                     llama-server / rocm engine  │   STLSlicer::Kernel ──► XS (C)  |  hip helper
-                                                 │     (pure-Perl ref)          (/dev/shm zero-copy)
-                                         STLSlicer::Render (software rasterizer → PNG for VLM + report)
+   │ Mesh   │ Analyse │ Orient   │ Hollow   │ Support  │ Slice   │ Encode   │ Report │
+   │ io/fix │ topo,   │ cand.gen │ EDT,     │ points,  │ raster, │ GOO,     │ HTML + │
+   │        │ islands │ + score  │ drains   │ trees    │ AA      │ previews │ renders│
+   └────────┴─────────┴──────────┴──────────┴──────────┴─────────┴──────────┴────────┘
+          libstlslice (C, reference CPU path)  ──optional──►  stlslice-hip (/dev/shm zero-copy)
 ```
 
-Each stage is a pure function `job_dir → job_dir'`. Its output is keyed by a
-hash of its inputs, so re-running after a review change only redoes later
-stages. Every AI answer is stored in `job.json`. `--replay` re-runs a job with
-no AI, and that gives us reproducibility and regression tests.
+### 3.1 Division of labour
 
-### Proposed layout
+- **Engine (this repo)**: deterministic and reproducible. It makes candidates,
+  scores, renders, the verify loop, the report and the `.goo`. It never talks
+  to a model.
+- **Harness (aicli)**: the chat model looks at the renders the engine wrote,
+  using aicli's vision path (`image` for a vision chat model, or
+  `look`/`ask_vision` with `AI_VISION_MODEL`). It picks a candidate, names the
+  cosmetic and functional faces, and passes those choices back as tool
+  arguments. The engine checks every argument (the candidate exists and is
+  within X % of the best score, ids are real, values are inside profile limits)
+  and refuses with a reason the model can act on.
+- **User**: one look at `report.html` in the page's file view, then "ok" or an
+  adjustment in plain words.
+
+### 3.2 The tool flow in a chat
+
+1. User: "print `dragon.stl` on the Saturn 4 in Elegoo 8K grey, 0.05 mm."
+   (Or the STL comes straight out of `generate_3d`.)
+2. `slice_inspect` (job) repairs and analyses the mesh, makes orientation
+   candidates and renders `slices/dragon/renders/*.png`. It returns a summary
+   table, the candidate ids, the hole/cavity list and the render names.
+3. The model looks at the renders and calls
+   `slice_plan(job, orientation=C7, cosmetic=[F3], keep_clear=[H1,H2], hollow=auto, wall_mm=2)`.
+   That is hollowing, drain holes, supports, the verify loop and the report.
+   The result has the numbers plus `report.html`, which aicli offers on the page.
+4. The model writes 3 to 5 lines in the chat (what to expect and why) and asks
+   for approval.
+5. The user says "ok" or "no supports on the back". An adjustment is another
+   `slice_plan` with changed constraints, and only the stages after the change
+   re-run (cached by input hash).
+6. `slice_export(job, plan_hash)` encodes `dragon.goo`. It refuses unless that
+   plan exists, verified clean, and is the one in the report. aicli has no
+   confirm step by design, so the approval gate is conversational: the tool
+   description tells the model to export only after the user said yes. A real
+   gate would be a small aicli feature (see §12).
+
+Calls a sub-agent makes go through the same tools, so a batch ("slice all STLs
+in this folder") can run as sub-agents that each stop at the report.
+
+### 3.3 Proposed layout
 
 ```
-bin/stl2goo            CLI: run | stage <name> | review | approve | replay | calibrate
-bin/stl2goo-mcp        MCP stdio server
-lib/STLSlicer/{Mesh,Analyse,Orient,Hollow,Support,Slice,Raster,Goo,Render,AI,Profile,Job,Report,MCP}.pm
-xs/                    C kernels (raster, RLE, EDT, raycast) via ExtUtils::MakeMaker (core)
+src/                   libstlslice: mesh, analyse, orient, hollow, support, raster, rle, goo, render (C99)
+bin/stl2goo            CLI (Perl): inspect | plan | export | calibrate | decode | profile-check | replay  (JSON out)
 hip/                   HIP kernels + stlslice-hip helper (x86 + ROCm only, optional)
-profiles/printers/elegoo-saturn-4.json
+lib/STLSlicer/         Perl: XS binding (STLSlicer.xs), Profile, Job, Report (HTML), CLI commands
+aicli/                 the tool entries/patch for aicli (ai.pm table rows + handlers) and their tests
+profiles/printers/elegoo-saturn-4.json, elegoo-saturn-4-ultra.json
 profiles/resins/*.json
-prompts/               versioned prompt templates (their hash goes in the job log)
-t/  t/data/
+t/  t/data/            prove tests (Perl drives the C via the CLI and XS)
 ```
+
+A job dir lives in the aicli project (`<project>/slices/<name>/`): `job.json`
+(inputs, choices, hashes), per-stage blobs, `renders/`, `report.html` and the
+`.goo`. aicli's Landlock sandbox already allows writes there, since it is the
+workspace. The HIP helper also needs `/dev/kfd` and `/dev/dri` in the
+sandbox's device list.
 
 ## 4. Inputs: printer and resin profiles
 
-Profiles are JSON (`JSON::PP` is core). A resin profile is valid only for one
-printer *family* (light source and pitch) and one layer height. The tool picks
-the matching block or refuses to run.
+Profiles are JSON, read in Perl (`JSON::PP`, core) and handed to the C engine
+as plain structs through XS. `stl2goo profile-check` validates them. A resin profile has one block
+per printer *family* (light source and pitch). The engine picks the matching
+block or refuses.
 
-**Printer profile** (Saturn 4 values to be confirmed against a vendor file):
-`name`, `machine_name_in_goo`, `resolution_px: [11520, 5120]`,
-`pixel_um: [19, 24]` (note: **non-square**), `build_mm: [218.88, 122.88, 220]`,
-`mirror: {x, y}`, `light_pwm_max`, `supports: {tilt_vat, heater, wifi, two_stage_lift}`,
-`z_max_speed_mm_min`, `goo_version: "V3.0"`, preview sizes.
+**Printer profiles**: start with the **Saturn 4**, and keep the **Saturn 4
+Ultra** as a second profile from day one so the differences stay data:
 
-**Resin profile**, per layer height:
+| Field | Saturn 4 | Saturn 4 Ultra |
+|---|---|---|
+| `resolution_px` | 11520 × 5120 | 11520 × 5120 |
+| `pixel_um` (**non-square**) | 19 × 24 | 19 × 24 |
+| `build_mm` | 218.88 × 122.88 × 220 | 218.88 × 122.88 × 220 |
+| `release` | classic peel (FEP) | **tilt vat**, lower peel force |
+| `heater`, `wifi` | to confirm | yes / yes |
+| `machine_name_in_goo`, `goo_version`, preview sizes | from a vendor file | from a vendor file |
+
+Plus `mirror`, `light_pwm_max`, `z_max_speed_mm_min` and `two_stage_lift`.
+The peel model (§5.5) and adaptive lift (below) read `release`, so the Ultra
+gets fewer supports and faster lifts from the same code.
+
+**Resin profile**: a table keyed by layer height, because exposure depends on
+the resin *and* the layer height. Some resins need much more time per layer,
+and more again at thicker layers. Calibrated heights are used as they are.
+Heights in between are interpolated (exposure grows roughly with
+ln(thickness), which the Beer-Lambert cure-depth model `Cd = Dp·ln(E/Ec)`
+predicts), and an interpolated value is marked "uncalibrated" in the report.
 
 | Field | GOO field / use |
 |---|---|
-| `layer_height_mm` | layer thickness |
-| `exposure_s` | common exposure time |
-| `bottom_layers`, `bottom_exposure_s` | bottom layer count / time (plate adhesion) |
-| `transition_layers` | GOO transition layers (exposure ramp from bottom to normal) |
-| `light_off_delay_s`, `wait_before_lift_s`, `wait_after_lift_s`, `wait_after_retract_s` (+ bottom variants) | rest times (viscous resins need longer settle) |
+| `layers[h].exposure_s` | common exposure time at layer height *h* |
+| `dp_mm`, `ec_mj_cm2` (optional) | cure-depth model from the TDS, used for interpolation and sanity checks |
+| `bottom.layers`, `bottom.exposure_s`, `bottom.layer_height_mm` | **base adhesion**: the first layers are cured much longer (often 8–15× normal), and can be **thicker** |
+| `transition_layers` | GOO transition layers (exposure ramps from bottom to normal) |
+| `wait_before_exposure_s`, `wait_before_lift_s`, `wait_after_lift_s`, `wait_after_retract_s` (+ bottom variants) | rest times (viscous resins need longer settle) |
 | `lift_mm`, `lift_speed`, `lift2_mm`, `lift2_speed`, `retract_mm`, `retract_speed`, `retract2_*` (+ bottom) | two-stage motion |
 | `light_pwm`, `bottom_light_pwm` | intensity |
 | `aa_level`, `grey_levels`, `blur` | anti-aliasing |
-| `density_g_ml`, `price_per_kg`, `currency` | volume/weight/cost in header and report |
+| `density_g_ml`, `price_per_kg`, `currency` | volume/weight/cost in the header and report |
 | `viscosity_mpas`, `temp_min_c` | affects wait times and the warm-up warning |
 | `xy_shrink_pct`, `z_shrink_pct` | dimensional compensation |
 | `bottom_xy_comp_mm`, `hole_comp_mm` | elephant foot and small-hole closure compensation |
 | `cantilever_max_mm`, `overhang_min_deg`, `island_min_area_mm2` | **support model**, from calibration |
 | `tip_strength_n_per_mm2`, `peel_stress_kpa` | **support sizing**, from calibration |
 | `post_cure_min`, `wash` | report only (not in GOO) |
+
+Thicker bottom layers: GOO stores an absolute Z per layer, so thicker base
+layers are expressible (Z steps of e.g. 0.1 mm for the base, then the normal
+height). Whether the Saturn 4 firmware honours per-layer Z that differs from
+the global thickness has to be **verified with a test print** before it
+becomes the default. Until then, "thicker" means a thicker raft made of normal
+layers with bottom exposure.
 
 Per-layer overrides: GOO stores exposure and lift values **per layer**. We use
 this for *adaptive lift*. Layers with a large cross-section, or a sudden area
@@ -152,7 +215,7 @@ print time and failures without adding supports.
    convex-hull faces, a Fibonacci sphere (~200 points), then local refinement
    around the best ones.
 2. Score each candidate with code, using a coarse slice (≈0.2 mm layers at
-   1/8 resolution, so it is cheap on a Pi):
+   1/8 resolution, so it is cheap on CPU):
    - support contact area and count on **cosmetic** faces (needs tags, see below)
    - peel load: max cross-section area, and max area change between layers
    - suction cups and trapped resin (§5.4)
@@ -165,9 +228,10 @@ print time and failures without adding supports.
    objective score. The `reason` goes into the report.
 
 ### 5.4 Hollowing, drain holes, suction cups
-- Hollow only when it pays off: solid volume > threshold, and the user or
-  profile allows it. Wall thickness comes from the resin profile (typical
-  1.5–3 mm).
+- Hollowing is **always offered**: every plan is computed solid and hollow,
+  and the report shows both. The default pick is hollow when it saves more
+  than a threshold of resin or peel area. Drain and vent holes come with it.
+  Wall thickness comes from the resin profile (typical 1.5–3 mm).
 - Method: per-layer 2D Euclidean distance transform (EDT) of the cross-section,
   erode by the wall thickness, and intersect with the layers within ±wall/Δz in
   Z. That approximates 3D erosion without a 48-gigavoxel grid. Optional
@@ -237,48 +301,61 @@ See §7. Also generates the two RGB565 previews (116×116 and 290×290) with the
 software renderer, and fills in time, volume, weight and cost estimates.
 
 ### 5.8 Review and approval (the single human check)
-`report/index.html` (and Markdown) contains:
+`<project>/slices/<name>/report.html` is one self-contained file (renders
+inlined as PNG data URIs, no scripts needed), which aicli offers on the page
+like any other file. It contains:
 - renders: chosen orientation, support map coloured by reason (island,
-  cantilever, peel), hollowing cut-away, drain holes
-- the **why**: AI rationale plus the numbers behind it ("rotated 35° about X: 41
-  supports instead of 112, none on the face; cup in the base avoided")
+  cantilever, peel), hollowing cut-away, drain holes, layer-area plot
+- the **why**: the model's rationale (passed in as a `slice_plan` argument)
+  plus the engine's numbers behind it ("rotated 35° about X: 41 supports
+  instead of 112, none on the face; cup in the base avoided")
 - risks: thin walls, holes that may close, max peel layer, model-to-model
-  supports, unit guess
+  supports, unit guess, uncalibrated exposure
 - the expected result: time, resin ml/g/cost, post-cure from the resin profile
-- buttons/commands: `approve`, `reject`, or **adjust in plain language**
-  ("no supports on the top", "add 2 mm drain hole at the back"). The AI turns
-  that into constraints, and the affected stages re-run.
+- the **hollowing offer**: solid vs hollow resin use and time, side by side,
+  with the drain holes that hollowing would add (§5.4)
+- the plan hash that `slice_export` needs
 
-Nothing is written as final `.goo` until it is approved. `--auto-approve` is
-available for trusted, repeat jobs.
+Approve, reject or **adjust in plain language** ("no supports on the top",
+"add a 2 mm drain hole at the back") happens in the chat. The model turns
+that into `slice_plan` constraints, and the affected stages re-run.
+Nothing is written as the final `.goo` until then.
 
 ## 6. Performance estimate
 
 Saturn 4 frame: 11520 × 5120 = 59 MPx. At 0.05 mm, a 60 mm tall model is 1200
 layers (the full 220 mm is 4400).
 
-| Step | Pi 5 (XS, 4 threads) | x86 + gfx1151 (HIP) |
+| Step | CPU, 4 cores (aarch64 A76-class or x86) | x86 + gfx1151 (HIP) |
 |---|---|---|
-| Span raster + RLE per layer (~5k segments, ~20k sub-scanlines) | ~20–60 ms | ~2–5 ms |
-| 1200 layers | ~0.5–1.5 min | ~5–10 s |
+| Span raster + RLE per layer (~5k segments, ~20k sub-scanlines) | ~10–60 ms | ~2–5 ms |
+| 1200 layers | ~0.2–1.5 min | ~5–10 s |
 | Coarse orientation scoring (200 candidates) | ~1–3 min | ~10 s |
-| Hollow (EDT at 1/4 res, 1200 layers) | ~2–5 min | ~10–20 s |
-| Support verify iterations (3–5×) | ~2–5 min | ~20–40 s |
-| Pure-Perl fallback | ~100× slower: tests and tiny models only | — |
-
-Memory: stream layer by layer. Peak is a few full-res frames (≈60 MB each)
-plus the mesh, so it fits easily in 16 GB. Output `.goo` is typically 20–300 MB.
+| Hollow (EDT at 1/4 res, 1200 layers) | ~1–5 min | ~10–20 s |
+| Support verify iterations (3–5×) | ~1–5 min | ~20–40 s |
 
 These are back-of-the-envelope figures, to be measured in M1.
 
-Parallelism on the Pi: fork workers over layer ranges (no threads needed in
-Perl). Each writes RLE blobs to the job dir, and the encoder concatenates them.
+Memory: stream layer by layer, inside a hard budget (default 2 GB). Peak is a
+few full-res frames (≈60 MB each) plus the mesh and a coarse voxel grid. That
+matters on the Strix Halo, where rocm-inference holds most of the 128 GB.
+Output `.goo` is typically 20–300 MB.
+
+Sharing the box with inference:
+- CPU: threads capped (`--threads`, default half the cores), `nice 10`, and
+  per-layer work so a job can be paused or cancelled at once (aicli's job
+  cancel kills the child).
+- GPU: opt-in (`--gpu`). The helper allocates small buffers (one layer batch,
+  ≤256 MB), never pins the whole mesh grid, and exits after the job. If
+  `hipMalloc`/`hipHostRegister` fails, it falls back to CPU and the result says
+  so. Running it next to a model on the same GPU costs inference some
+  throughput, so the CPU path stays the default.
 
 GPU path: `stlslice-hip` reads a `/dev/shm` buffer of triangles and job
 parameters, and writes layer RLE or EDT results to another `/dev/shm` buffer
-(`mmap` + `hipHostRegister`, no `hipMemcpy`, as in rocm-hip). Perl starts it
-and reads the results. No ROCm linkage in the Perl module, so the Pi build stays
-clean. A CPU-vs-GPU equivalence test is required.
+(`mmap` + `hipHostRegister`, no `hipMemcpy`, as in rocm-hip). The CLI starts it
+and reads the results. No ROCm linkage in libstlslice, so builds without ROCm
+stay clean. A CPU-vs-GPU equivalence test is required.
 
 ## 7. GOO format (Elegoo) notes
 
@@ -308,121 +385,166 @@ cross-check only; we write our own code because UVtools is AGPL.
 The exact field order and widths will be copied into `lib/STLSlicer/Goo.pm` as
 one `pack` template table, with offset unit tests.
 
-## 8. AI integration
+## 8. AI integration (through aicli)
 
-### 8.1 Interface
-`STLSlicer::AI` sends `POST {base_url}/v1/chat/completions` with `HTTP::Tiny`
-and `JSON::PP`. It uses `response_format: {type: json_schema}` (llama.cpp turns
-this into a grammar) or `tools`, and images as base64 `image_url` parts.
-Temperature is 0 and the seed is fixed. Every response goes through: JSON
-schema validation, then domain validation (ranges from profiles, ids that exist),
-up to N retries with the error fed back, then a **deterministic fallback**. The
-pipeline never blocks on AI, and `--no-ai` always works.
+### 8.1 Principle
+The engine is deterministic and has no model client. All judgement sits with
+aicli's chat model, which sees the tool results and the renders and passes
+its decisions back as **typed tool arguments**. The engine validates them:
+ids exist, the candidate is within tolerance of the best score, and values are
+within profile limits. A refusal names the reason and the valid options, so
+the model can correct itself in the next call. Each decision is stored in
+`job.json` with the model id, so `stl2goo replay <job>` rebuilds the same
+`.goo` with no AI. Every argument also has a deterministic default, so the
+tools work for a model that decides nothing (and in tests).
 
-### 8.2 Where the AI is used (all four requested roles)
-| Role | Input | Output (validated) |
+### 8.2 The aicli tools
+All are `job => 1`: they answer `job Jn started` at once, aicli delivers the
+result when the child ends, and the files they write are offered on the page.
+
+| Tool | Arguments (typed) | Does | Result |
+|---|---|---|---|
+| `slice_inspect` | `stl`, `printer`, `resin`, `layer_mm`, `name` | repair, analyse, orientation candidates, renders | summary, candidates table, holes/cavities, render file names |
+| `slice_plan` | `job`, `orientation`, `cosmetic[]`, `keep_clear[]`, `hollow` (auto/yes/no), `wall_mm`, `drains[]`, `supports` (auto/none/presupported), `notes` (the model's rationale for the report) | hollow, drains, supports, verify, report | numbers, risks, `report.html`, `plan_hash` |
+| `slice_export` | `job`, `plan_hash` | encode GOO and previews | `name.goo`, size, time, resin |
+| `slice_profile` | `action` (list/show/check/save), `kind`, `json` | profile listing and validation; save only after `check` passes | errors or the stored profile |
+| `slice_calibrate` | `printer`, `resin`, `layer_mm`, or `job` + `survived` (after the photo) | make the calibration plate, or write the measured constants | `calib.goo`, or a profile diff |
+
+Tool code in aicli: table rows plus handlers in `ai.pm` that build an argv
+for `stl2goo` and run it through `tools::_run`/`loop::spawn`. No shell, the
+paths go through `tools::_path()`, and the result is the CLI's JSON turned
+into text. That follows aicli's rules (async, children only through the loop,
+no new CPAN modules, file paths confined to the workspace). It lands as a
+patch to aicli, kept and tested in this repo's `aicli/` folder until it is
+merged.
+
+### 8.3 Where the model's judgement is used (all requested roles)
+| Role | How in aicli | What the engine checks |
 |---|---|---|
-| Orientation and support intent | renders, feature tags, candidate table | cosmetic/functional face ids, chosen candidate, reason |
-| Resin settings from datasheet | TDS text (pdftotext) or bottle/label photo | resin profile JSON, clamped to safe ranges; flagged "needs calibration" |
-| Natural-language front end (MCP/CLI) | "print this hollow, 0.05, grey 8K resin" | job config + constraints |
-| Failure/risk review | layer stats, island/peel plots, cut-away renders | risk list with severity, all tied to measured numbers |
-| (extra) Calibration reading | photo of the calibration print | which cantilevers/pins survived, giving the support constants |
-| (extra) Report prose | all of the above | human-readable "what to expect and why" |
+| Orientation and support intent | looks at `renders/*.png` (`image` or `look`), reads the candidates table | the candidate id is real and within tolerance; face ids exist |
+| Resin settings from a datasheet | reads the TDS (`read`, `fetch`, a PDF via `bash pdftotext`, or a bottle photo), writes profile JSON | `slice_profile check`: schema, safe ranges, Beer-Lambert plausibility; marked "needs calibration" |
+| Natural-language front end | it is the chat itself: "print this hollow at 0.05 in 8K grey" | profile names exist; values in range |
+| Failure/risk review | reads the plan result plus the layer-area plot and cut-away renders, then explains or adjusts | — (advisory) |
+| Calibration reading | looks at the user's photo of the calibration plate | the survived set is consistent (monotonic lengths) |
+| Report prose | `notes` argument of `slice_plan` | length cap; stored as text, escaped in HTML |
 
-### 8.3 MCP server
-`bin/stl2goo-mcp` uses JSON-RPC 2.0 over stdio. Tools: `inspect_model`,
-`list_profiles`, `create_job`, `run_stage`, `get_report`, `adjust` (natural
-language), `approve`, `export_goo`, `calibrate`. Resources: the job report,
-renders and profiles. An outside agent (or this project's own LLM) can drive
-the whole pipeline.
+A **skill or prompt snippet** for aicli tells the model the flow (§3.2): look
+at the renders before planning, never export before the user approves, and
+explain choices with the engine's numbers, not made-up ones.
+
+A standalone **MCP server** (`stl2goo-mcp`, stdio JSON-RPC) with the same
+five tools can be added later for other harnesses. It is a thin wrapper
+around the same CLI.
 
 ### 8.4 Calibration loop (how "perfect supports" becomes measurable)
-`stl2goo calibrate --resin X` generates a test plate. It is printed once per
-resin and layer height, and contains:
+`slice_calibrate` generates a test plate. It is printed once per resin and
+layer height (and once per release type: Saturn 4 peel vs Ultra tilt), and
+contains:
 - cantilevers of increasing length at several overhang angles
 - unsupported islands of increasing area, and pins of decreasing diameter
 - holes and bosses of decreasing diameter (for hole/XY compensation)
-- an exposure ladder (per-region exposure is not possible within one layer, so
-  this uses a separate matrix or a Z-banded exposure test that varies exposure
-  per layer)
+- an exposure matrix: regions with different grey levels in one layer (the
+  effective dose scales with pixel intensity), plus Z bands with different
+  per-layer exposure times, which GOO allows
 
-The user takes one photo. The VLM reads which features survived, the user
-confirms with one click, and the constants are written into the resin profile.
-This turns "the slicer guesses" into "the slicer knows your resin".
+The user uploads one photo. The model reads which features survived, the user
+confirms in one sentence, and `slice_calibrate` writes the constants into the
+resin profile. This turns "the slicer guesses" into "the slicer knows your
+resin".
 
 ### 8.5 Suggested models for rocm-inference
+The slicer adds **no model of its own**. It needs the chat model that aicli
+already uses to be good at tool calling **and** at reading pictures. With
+rocm-inference holding most of the 128 GB, pick one main model plus at most
+a small vision helper.
 
-Engine features needed: OpenAI-compatible chat, **vision input** (mmproj-style
-encoder), **JSON-schema/grammar constrained decoding**, tool calls,
-deterministic seed, ≥32k context, and optionally `/v1/embeddings`.
+What rocm-inference needs for this: OpenAI-style chat with **native tool
+calls** (grammar-constrained tool arguments make them much more reliable),
+**image parts** (a vision encoder/mmproj), streaming, ≥32k context, a fixed
+seed, and a model list that reports the `vision` capability (aicli reads it).
 
-| Use | x86 Strix Halo (gfx1151) | RPi 5 16 GB (CPU) |
+| Role | Suggestion | Why |
 |---|---|---|
-| Vision (orientation, cosmetic faces, calibration photo, risk review) | **Qwen3-VL-30B-A3B-Instruct** (MoE, 3B active, fast on APU bandwidth); Qwen3-VL-8B as the dense alternative; Gemma 3 27B | Qwen3-VL-4B or 2B (Q4), Gemma 3n E4B |
-| Reasoning, tool calling, NL front end | **gpt-oss-120b / gpt-oss-20b** (native MXFP4, which matches your FP4 work); Qwen3-30B-A3B-Instruct-2507; GLM-4.5-Air | Qwen3-4B-Instruct-2507, gpt-oss-20b only if slow is acceptable |
-| Datasheet/PDF reading | Qwen3-VL (OCR) or granite-docling-258M | granite-docling-258M |
-| Embeddings (optional resin DB lookup) | Qwen3-Embedding-0.6B | same |
+| Main chat model with vision (one model does it all) | **Qwen3-VL-30B-A3B-Instruct** (or Thinking) | MoE with 3B active: fast on UMA bandwidth, strong tool calling, good at renders and photos, ~18–20 GB at Q4 |
+| Bigger vision option | **GLM-4.5V** (106B-A12B) | better visual reasoning, ~65 GB at Q4; fits next to little else |
+| Text main model, if you prefer one | **gpt-oss-120b** (native MXFP4, which matches your FP4 work) | strong tool use and reasoning, no vision, so pair it with a vision helper |
+| Vision helper (`AI_VISION_MODEL`, for a chat model without vision) | **Qwen3-VL-8B-Instruct**, or Qwen3-VL-4B | small, good OCR (datasheets, bottle labels) |
+| Document parsing (optional) | granite-docling-258M | tiny, turns TDS PDFs into clean tables |
 
-Recommendation: **one VLM, Qwen3-VL-30B-A3B, can cover every role** on Strix
-Halo. Add gpt-oss-20b as a second, faster text/tool model. On the Pi, default to
-calling the x86 box over the LAN, and use Qwen3-VL-4B locally only as an offline
-fallback. Research 3D-native LLMs (PointLLM, ShapeLLM and similar) are not worth
-adding yet. The renders-plus-tags approach works with general VLMs.
+Recommendation: run **Qwen3-VL-30B-A3B** as the single model for this
+workflow. Add gpt-oss-120b + Qwen3-VL-8B only if you want stronger text
+reasoning in other aicli work. Research 3D-native LLMs (PointLLM, ShapeLLM and
+similar) are not worth adding yet. Renders plus engine-computed tags work with
+general VLMs.
 
 ## 9. Testing strategy
-- Unit: STL parse, weld, genus, RLE round-trip, GOO header offsets, profile validation.
+- Unit (C, plus prove through the CLI and XS): STL parse, weld, genus, RLE
+  round-trip, GOO header offsets, profile validation.
 - Golden: tiny meshes in `t/data` (cube, cube with a through-hole, hollow
   sphere, cup, overhang ladder) → expected layer PNG hashes and stats.
 - Vendor parity: the same cube sliced by the vendor slicer vs ours, comparing
   header fields and layer pixels within the AA tolerance.
-- AI: recorded responses (`--replay`) so CI has no model dependency, plus a
-  nightly run against the live endpoint.
+- Architectures: the same goldens on aarch64 and x86_64, byte-identical
+  (no `-ffast-math`, fixed-point where order of operations matters).
+- aicli tools: tests in aicli's style (`t/lib/TestAI.pm` with a scripted
+  model) that drive inspect → plan → export with fake model decisions, and
+  check that refusals are actionable.
 - Physical: calibration plate, then a set of reference prints, with failures
   logged against their job dirs.
 
 ## 10. Milestones
-1. **M0 – skeleton**: layout, profiles (Saturn 4 plus one resin), job dir, CLI, tests.
-2. **M1 – presupported STL → GOO**: STL io, slicing, AA, RLE, GOO writer and
-   decoder, previews. Validated against a vendor file and a real print.
-   *First useful result.*
-3. **M2 – analysis + report**: repair, topology/holes, islands, peel stats,
-   renders, review report and approve gate, adaptive lift.
-4. **M3 – orientation** (deterministic scoring), then the AI pick.
+1. **M0 – skeleton**: layout, Saturn 4 + Saturn 4 Ultra profiles, one resin,
+   job dir, CLI with JSON output, tests.
+2. **M1 – presupported STL → GOO** (`stl2goo export` directly): STL io,
+   slicing, AA, RLE, GOO writer and decoder, previews. Validated against a
+   vendor file and a real print on the Saturn 4. *First useful result.*
+3. **M2 – aicli tools v0**: `slice_inspect`/`slice_plan`/`slice_export` with
+   only repair + analysis + report. The chat flow works end to end on
+   presupported models.
+4. **M3 – orientation** (deterministic scoring, renders), with the model
+   picking in aicli.
 5. **M4 – supports**: island and cantilever model, routing, raft, verify loop.
-6. **M5 – hollowing, drain holes, cup detection.**
-7. **M6 – AI everywhere**: NL front end, datasheet → profile, risk review, MCP server.
+6. **M5 – hollowing (always offered), drain holes, cup detection.**
+7. **M6 – profiles from datasheets** (`slice_profile`), thicker bottom layers
+   after the firmware test, adaptive lift.
 8. **M7 – calibration loop**: generated plate, photo reading, profile update.
-9. **M8 – XS optimisation and HIP helper**, CPU/GPU equivalence, Pi benchmarks.
-10. **M9 – more printers**: profile format for other GOO machines, then other
-    encoders (CTB etc.) behind the same interface.
+9. **M8 – HIP helper**, memory budget next to inference, CPU/GPU equivalence.
+10. **M9 – more printers** (other GOO machines as profiles, then other
+    encoders such as CTB behind the same interface), optional MCP wrapper,
+    upload to the printer.
 
 ## 11. Risks and mitigations
 | Risk | Mitigation |
 |---|---|
 | Firmware rejects our GOO (header strings, version) | Copy the exact strings from a vendor file, and test-print a cube early (M1). |
 | Under-support causes failed prints | Calibrated constants, safety factor in the profile, verify loop, and the report lists marginal regions. |
-| AI hallucination or a bad pick | Pick-from-candidates, schema and domain validation, deterministic fallback, human gate. |
-| Pi too slow | XS kernels, coarse analysis grids, fork parallelism, offload to the x86 box. |
+| Model makes a bad pick or invents numbers | Pick-from-candidates, typed and validated arguments, deterministic defaults, report numbers come from the engine only, human approval. |
+| Model exports without approval (aicli has no confirm step) | Tool description and skill say so. `plan_hash` must match the report. Long term, a small aicli confirm feature. |
+| Slicer starves inference (CPU, RAM, GPU) | Memory budget, thread cap, nice, CPU default, small GPU buffers, CPU fallback. |
 | Broken or non-manifold STLs | Non-zero winding raster tolerates overlaps. Unrepairable meshes fail loudly in the report. |
-| Licensing | Write our own code from the spec. UVtools (AGPL) and other slicers are oracles only. |
+| Licensing | Write our own code from the spec. UVtools (AGPL) and other slicers are oracles only. Licence of this repo to be decided together with rocm-inference/aicli. |
 
-## 12. Open questions (need answers from you)
-1. **Saturn 4 or Saturn 4 Ultra?** (Ultra has the tilt vat, heater and Wi-Fi,
-   which changes the peel model and upload options.) Firmware version?
-2. **A vendor-sliced `.goo` for your printer** (any small model, from CHITUBOX
-   or VoxelDance Tango) so we can copy machine-specific header fields. Plus the
-   `.stl` it came from.
-3. **Your resin(s)**: brand and type, and the settings you use today (or the TDS).
-4. What does **"long duration cure"** mean for you? Long bottom exposure, a
-   long rest/wait before exposure for viscous resin, or post-cure time? (All
-   three have a place in the profile, but I want the right defaults.)
-5. Is **XS/C for hot loops** acceptable, with pure Perl as the fallback? Or
-   must it be 100 % Perl, which means slow on the Pi?
-6. Strix Halo **memory size** (64 / 96 / 128 GB) and the API base URL/port the
-   rocm-inference server will expose. Does it already do vision and
-   `response_format` JSON schema?
-7. On the Pi: local model fallback, or always use the x86 box over the LAN?
-8. Default for **hollowing**: always offer it, or only above a volume threshold?
-9. Should the review report be HTML in the job dir, or also something
-   phone-friendly (served by a small HTTP endpoint on the Pi)?
-10. Licence for this repo?
+## 12. Open questions
+Answered (rev 2): Saturn 4 first and Saturn 4 Ultra as a profile; bottom
+layers longer and thicker, per-resin and per-layer-height exposure; C is fine;
+128 GB UMA, mostly for inference; any host, with the Pi as a browser client;
+always offer hollowing; HTML report in the project dir; licence later; aicli
+tool calls instead of a standalone MCP.
+
+Still open:
+1. **A vendor-sliced `.goo` for your Saturn 4** (any small model, from
+   CHITUBOX or VoxelDance Tango), plus the `.stl` it came from, to copy the
+   machine-specific header fields. Also your firmware version.
+2. **Your resin(s)**: brand and type, the settings you use today (or the TDS).
+   That becomes the first resin profile.
+3. **Does the Saturn 4 firmware honour per-layer Z** (thicker bottom layers)?
+   We can find out with a test file once M1 works. Do you agree to that test?
+4. **Where should the aicli patch live** while it is developed: in this
+   repo's `aicli/` folder (my proposal), or straight on aicli `main`? Note that
+   this session can read aicli but not push to it.
+5. **Approval gate**: is a conversational "ok" enough, or do you want a small
+   aicli feature (for example, a tool that must be answered by the user on the
+   page) before `slice_export` can run?
+6. Which **main model** do you run in rocm-inference today, and does it list
+   the `vision` capability? That decides whether the flow uses `image`
+   directly or `look` with `AI_VISION_MODEL`.
