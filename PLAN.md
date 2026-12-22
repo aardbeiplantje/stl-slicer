@@ -12,7 +12,7 @@ Status: M1 done (STL → GOO works, not yet test-printed). Date: 2026-12-22.
 | 2026-12-22 | Resin profile `default` = SUNLU ABS-Like Grey (confirmed), density 1.10 g/ml from the TDS. The ARM (aarch64) build is deferred to M10. |
 | 2026-12-22 | Pushed to GitHub (`aardbeiplantje/stl-slicer`, branch `main`), MIT licence. |
 | 2026-12-22 | Test run from a clean build: 52 tests pass. Whistle sliced in 22 s with 21 MB RSS; byte-identical on re-run; all 1963 layers decode and checksum; pixel volume 38177 mm³ vs Lychee 38213 (−0.1 %); per-layer settings identical; mean IoU 0.998. Refusals return exit 2. `goo-dump` no longer reports undecoded (sampled) layers as bad. Not yet test-printed. |
-| 2026-12-22 | Second reference job: Lina Maze (obj_2, 172k tris) and Maze Cover (obj_1, 18.5k tris), sliced together by Lychee as `kerst_puzzle_dooske.goo` (3169 layers, raft + supports, binary pixels although the header says aa 8). stl2goo slices each part alone in 29 s / 37 s, valid and byte-identical on re-run. The maze stands upright on the plate in Lychee's job; our slice at the same spot matches it with mean IoU 0.995 over 3120 layers (min 0.985, edge pixels only). Cup prototype on Lychee's job: the upright maze holds a plate-sealed cup of ~707 mm² over its whole height; the tilted cover adds up to ~1670 mm² (z 2–67 mm), so peak FEP load ≈ 3100 mm² (about twice the whistle). The cover's inner pin tip floats free for 2 layers at z 89.4 mm. Gaps shown: one STL per job (no scenes), no supports/raft (M4). Print running, result pending. |
+| 2026-12-22 | Second reference job: Lina Maze (obj_2, 172k tris) and Maze Cover (obj_1, 18.5k tris), sliced together by Lychee as `kerst_puzzle_dooske.goo` (3169 layers, raft + supports, binary pixels although the header says aa 8). stl2goo slices each part alone in 29 s / 37 s, valid and byte-identical on re-run. The maze stands upright on the plate in Lychee's job; our slice at the same spot matches it with mean IoU 0.995 over 3120 layers (min 0.985, edge pixels only). Cup prototype on Lychee's job: the upright maze holds a plate-sealed cup of ~707 mm² over its whole height; the tilted cover adds up to ~1670 mm² (z 2–67 mm), so peak FEP load ≈ 3100 mm² (about twice the whistle). The cover's inner pin tip floats free for 2 layers at z 89.4 mm. Gaps shown: one STL per job (now planned as M1b, §5.9), no supports/raft (M4). Print running, result pending. |
 | 2026-12-22 | aicli `main` (c53174a) now has per-tool job timeouts (`timeout =>`, `AI_<TOOL>_TIMEOUT`) and several offered files per result (`[aicli file]` lines), §8.2 items 1–2. Still open there: live progress lines, GPU devices in compose. |
 
 Next: a test print of the re-sliced whistle (same settings as the Lychee
@@ -345,6 +345,45 @@ Approve, reject or **adjust in plain language** ("no supports on the top",
 that into `slice_plan` constraints, and the affected stages re-run.
 Nothing is written as the final `.goo` until then.
 
+### 5.9 Multi-part plates (several STLs, one print)
+One print pass often holds several parts: the two halves of a puzzle box, a
+part and its lid, or several copies. Lychee did this for the maze puzzle
+(`kerst_puzzle_dooske.goo`: the maze upright on the plate, the cover tilted
+about 40° on supports). One `.goo` holds one print, so all parts go into one job.
+
+- **Input**: a list of parts, each an STL with `copies` (default 1) and an
+  optional fixed `rotation` and `at` (X,Y). The CLI takes repeated
+  `--stl A --stl B` or `--scene scene.json`. `job.json` records the list, and
+  the order in the list is the processing order, so the output is deterministic.
+- **Per part, not per plate**: repair, analysis, orientation, hollowing,
+  drains, supports, raft, cup and island checks all run on each part on its
+  own. Each part keeps its own holes (hard rule 5) and its own support reasons
+  (hard rule 6).
+- **Layout**: deterministic 2D packing of each placed part's footprint, which
+  includes supports, raft and any overhang a tilted part has beyond its base.
+  Keep a minimum gap (default 3 mm, in the profile) and a margin from the
+  plate edges. A 3D collision check runs on a coarse voxel grid, because tilted
+  parts lean over their footprint. Manual `at` positions are checked the same
+  way; an overlap is refused with the reason and a suggested position.
+- **One set of layer settings**: GOO has one exposure, lift and wait per
+  layer, so every part uses the same resin and layer height. Bottom layers
+  apply to whatever touches the plate (a part's own base or its raft). The
+  layer count is set by the tallest part.
+- **Load is summed**: the verify pass checks the plate's total peel load per
+  layer (solid area plus suction-cup area of every part). If the parts' peaks
+  coincide, it can choose another candidate orientation for one part.
+  (Maze job: about 700 mm² from the upright maze plus up to 1670 mm² from the
+  tilted cover, so about 3100 mm² at its peak.)
+- **Slicing**: the rasterizer already rasterizes the union of all triangles
+  with the non-zero winding rule (tested with overlapping boxes), so the
+  placed parts and their supports are sliced as one triangle set. No new
+  raster code is needed.
+- **Report**: one section per part (orientation, supports, risks, resin and
+  cost) plus a combined plate view, total resin and print time.
+- **Parity test**: slice the maze and the cover at Lychee's placements and
+  compare per part with `kerst_puzzle_dooske.goo` (the upright maze is already
+  at IoU 0.995 from a one-part slice).
+
 ## 6. Performance estimate
 
 Saturn 4 frame: 11520 × 5120 = 59 MPx. At 0.05 mm, a 60 mm tall model is 1200
@@ -431,8 +470,8 @@ result when the child ends, and the files they write are offered on the page.
 
 | Tool | Arguments (typed) | Does | Result |
 |---|---|---|---|
-| `slice_inspect` | `stl`, `printer`, `resin`, `layer_mm`, `name` | repair, analyse, orientation candidates, renders | summary, candidates table, holes/cavities, render file names |
-| `slice_plan` | `job`, `orientation`, `cosmetic[]`, `keep_clear[]`, `hollow` (auto/yes/no), `wall_mm`, `drains[]`, `supports` (auto/none/presupported), `notes` (the model's rationale for the report) | hollow, drains, supports, verify, report | numbers, risks, `report.html`, `plan_hash` |
+| `slice_inspect` | `stl` (one path, or a list of parts with `copies`, §5.9), `printer`, `resin`, `layer_mm`, `name` | repair, analyse, orientation candidates, renders | summary, candidates table, holes/cavities, render file names |
+| `slice_plan` | `job`, per part: `orientation`, `cosmetic[]`, `keep_clear[]`, `hollow` (auto/yes/no), `wall_mm`, `drains[]`, `supports` (auto/none/presupported), `notes` (the model's rationale for the report); plate: `layout` (auto, or `at` per part) | hollow, drains, supports, verify, report | numbers, risks, `report.html`, `plan_hash` |
 | `slice_export` | `job`, `plan_hash` | encode GOO and previews | `name.goo`, size, time, resin |
 | `slice_profile` | `action` (list/show/check/save), `kind`, `json` | profile listing and validation; save only after `check` passes | errors or the stored profile |
 | `slice_calibrate` | `printer`, `resin`, `layer_mm`, or `job` + `survived` (after the photo) | make the calibration plate, or write the measured constants | `calib.goo`, or a profile diff |
@@ -569,6 +608,11 @@ general VLMs.
    per-layer settings identical to the Lychee whistle file, pixels at IoU
    0.995–0.999, 52 tests. Single-threaded, about 22 s for the whistle on x86.
    Still open: a test print on the Saturn 4, and slicing layers in parallel.
+3. **M1b – multi-part plates** (§5.9): several STLs and copies in one job,
+   deterministic layout with gap and collision checks, `--stl` repeated or
+   `--scene`, summed per-layer load in the report. At first for parts placed
+   as given (presupported or flat on the plate); the per-part orientation and
+   supports come with M3/M4. Test against the maze job.
 3. **M2 – aicli tools v0**: `slice_inspect`/`slice_plan`/`slice_export` with
    only repair + analysis + report. The chat flow works end to end on
    presupported models.
