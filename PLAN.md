@@ -630,7 +630,24 @@ gradient-boosted trees over engine features, a few kB, evaluated in C) could
 tune the margins. It would be trained on our own prints, not downloaded, and
 is not needed for M4.
 
-Recommendation: run **Qwen3-VL-30B-A3B** as the single model for this
+**What rocm-inference serves with vision (2026-12-22)** and the role for each:
+
+| Role | Model | Why |
+|---|---|---|
+| Main chat + vision: orientation pick, cosmetic sides, datasheets, report, failure photos | **qwen4-35b-a3b** | newest MoE with ~3B active: fast on UMA bandwidth, leaves memory for the rest |
+| Fallback main (same class) | Qwen3.6-35B-A3B-ROCMFP4 | known-good older MoE if qwen4 misbehaves on tool calls |
+| Second opinion on hard calls (failure review, ambiguous cosmetics) | Qwen3.8-27B-Q4_0_ROCMFP4_FAST or gemma-4-26B-A4B-it | a dense 27B is slower but stronger per token; gemma is a different family, so its errors are less correlated |
+| Vision helper (`AI_VISION_MODEL`) for a non-vision chat model | Qwen3.5-4B-ROCMFP4 | small and quick for `look` |
+| Not for this work | Qwen3.5-0.8B (too small for judgement), medgemma (medical) | |
+| Unknown | Qwen3.8-Flash-Next | try as a faster main once tested |
+
+These are picks by size and family, not measured. Before relying on one, run a
+small eval: the candidate renders of the reference parts with known answers
+(the cover's spider relief on +z is cosmetic, the maze stands as given, the
+whistle stands as given). The models answer `cosmetic` and `pick`, and the
+engine scores them. That eval belongs with the M2 tool tests.
+
+Recommendation (original, before the model list): run **Qwen3-VL-30B-A3B** as the single model for this
 workflow. Add gpt-oss-120b + Qwen3-VL-8B only if you want stronger text
 reasoning in other aicli work. Research 3D-native LLMs (PointLLM, ShapeLLM and
 similar) are not worth adding yet. Renders plus engine-computed tags work with
