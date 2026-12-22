@@ -62,6 +62,15 @@ Speeds are mm/min. The order in the motion block is lift, retract, 2nd lift,
 lift is slow (3 mm at 60) and the second is fast (4 mm at 180). The retract
 is fast first (4 mm at 180), then slow for the last 3 mm (at 60).
 
+Print time: the header's printing time is reproduced when `lift2_mm` is the
+**total** lift (the fast stage covers lift2 − lift = 1 mm) and `retract_mm` is
+the **total** retract (fast stage retract − retract2 = 1 mm, then 3 mm slow).
+Per normal layer that is 2.6 s exposure + 2 s waits + (3 + 0.33 + 0.33 + 3) s
+motion = 11.27 s. Including the bottom layers and the ramp, both Lychee files
+match within 8 s (whistle 22 396 s, maze job 35 984 s). Adding all four
+distances as separate moves overestimates by ~18 %. Whether the printer moves
+like this is not verified: compare with the time the printer reports.
+
 Volume: Lychee writes the binary lit-pixel volume in **mm³** in the field the
 spec calls ml (38 212.5 = sum of lit pixels × 0.019 × 0.024 × 0.03 mm³; the
 STL is 37 942 mm³). Weight equals volume, which suggests density 1 or that

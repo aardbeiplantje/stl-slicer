@@ -50,11 +50,18 @@ static void w_str(wr_t *w, const char *s, size_t width) {
 }
 static void w_crlf(wr_t *w) { w_bytes(w, "\r\n", 2); }
 
+/* Two-stage motion: lift_mm is the slow first stage and lift2_mm the total lift
+ * height (the fast second stage covers lift2_mm - lift_mm); retract_mm is the
+ * total retract and retract2_mm its slow last stage. This reproduces Lychee's
+ * estimate for both reference jobs to within 0.01 s per layer (docs/goo-format.md). */
 static double motion_time(const ss_motion *m) {
     double t = m->before_lift_s + m->after_lift_s + m->after_retract_s;
+    double up2 = m->lift2_mm - m->lift_mm, down1 = m->retract_mm - m->retract2_mm;
+    if (up2 < 0) up2 = 0;
+    if (down1 < 0) down1 = 0;
     if (m->lift_speed > 0) t += m->lift_mm / m->lift_speed * 60;
-    if (m->lift2_speed > 0) t += m->lift2_mm / m->lift2_speed * 60;
-    if (m->retract_speed > 0) t += m->retract_mm / m->retract_speed * 60;
+    if (m->lift2_speed > 0) t += up2 / m->lift2_speed * 60;
+    if (m->retract_speed > 0) t += down1 / m->retract_speed * 60;
     if (m->retract2_speed > 0) t += m->retract2_mm / m->retract2_speed * 60;
     return t;
 }
