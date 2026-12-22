@@ -238,11 +238,16 @@ print time and failures without adding supports.
   erode by the wall thickness, and intersect with the layers within ±wall/Δz in
   Z. That approximates 3D erosion without a 48-gigavoxel grid. Optional
   internal lattice for large flat roofs.
-- **Cavity and cup detection**: 3D connected components of *air* on a coarse
-  voxel grid (0.2–0.5 mm) in the print orientation. An air region that is not
-  connected to the outside, or only at the top of the print as it hangs upside
-  down, traps resin or creates suction against the FEP. Fix it by reorienting
-  (fed back to §5.3) or adding a drain/vent hole.
+- **Cavity and cup detection** (prototype: `proto/goo-cups.c`): air on a
+  coarse voxel grid (≈0.15 × 0.19 × 0.12 mm) in print order. At each layer *n*,
+  flood air from the outside through layers ≤ *n* only. Air in layer *n* that is
+  not reached is a **suction cup**: a cavity sealed toward the plate, open only
+  toward the FEP. Its area adds to the peel load at every lift, and its resin
+  does not exchange with the vat. **The build plate counts as a wall**, so a
+  hollow part standing open-side down on the plate is a cup until something
+  vents it. Air never reached by the end is trapped resin. Fixes, cheapest
+  first: lift the part off the plate on a few supports so the opening faces
+  the vat, reorient (fed back to §5.3), or add a vent hole.
 - Drain holes: at the lowest point of each cavity relative to the plate (where
   resin drains when the part is removed) plus a vent, Ø ≥ 2–3 mm. They are
   placed on non-cosmetic faces, outside support contact zones. **Existing
@@ -359,33 +364,36 @@ parameters, and writes layer RLE or EDT results to another `/dev/shm` buffer
 and reads the results. No ROCm linkage in libstlslice, so builds without ROCm
 stay clean. A CPU-vs-GPU equivalence test is required.
 
-## 7. GOO format (Elegoo) notes
+## 7. GOO format (Elegoo)
 
-Source: Elegoo's published GOO specification. UVtools' open implementation is a
-cross-check only; we write our own code because UVtools is AGPL.
+**Verified** against a real Saturn 4 file (Lychee 8.0.3, 1963 layers, printed
+fine). The full field table with offsets is in
+[docs/goo-format.md](docs/goo-format.md). `tools/goo-dump.pl` decodes a file,
+checks every checksum and pixel count, and is the oracle for our encoder.
+UVtools (AGPL) is not needed as a reference any more.
 
-- **Big-endian**. Header: version `"V3.0"`, magic `07 00 00 00 44 4C 50 00`,
-  fixed-width strings (software, version, timestamp, printer name, printer type,
-  profile), AA/grey/blur, small preview 116² RGB565 + `0D 0A`, big preview 290²
-  RGB565 + `0D 0A`, then the global print parameters (layer count, resolution,
-  mirror, platform size, thickness, exposures, bottom parameters, two-stage
-  lift/retract per bottom and normal, PWM, advance mode, time, volume, weight,
-  price, layer-content offset, grey-scale level, transition layers).
-- Layer definition: pause flag and Z, layer Z, exposure, off-time,
-  lift/retract parameters, PWM, `0D 0A`, data size, data starting with `0x55`,
-  RLE stream, 1-byte checksum (inverted sum of the encoded bytes), `0D 0A`.
-- RLE: the top 2 bits of the first byte choose the run type (all-0x00,
-  grey value, delta from the previous value, all-0xFF). The next 2 bits say how
-  many extra bytes hold the run length.
-- Footer `00 00 00 07 00 00 00 44 4C 50 00`.
-- **Validation plan**: (1) our own decoder, with encode→decode round-trip on
-  random and structured images; (2) decode a vendor-sliced `.goo` for the
-  Saturn 4 and match every header field and string (some firmwares are picky
-  about the machine name and resolution); (3) optionally `UVtoolsCmd` on x86
-  CI as an external parser; (4) a physical test print.
+What reading the real file changed or added:
+- RLE run length is `(extra bytes) << 4 | low nibble`. The nibble holds the
+  *low* bits, not the high bits as I first wrote.
+- Delta chunks (`10`): bit 5 = subtract, bit 4 = one length byte follows,
+  low nibble = delta. Anti-aliased edges are mostly delta chunks.
+- Checksum = `~sum(RLE bytes) & 0xFF`, confirmed on all layers.
+- Saturn 4: **y mirror = 1**, x mirror = 0. Printer name and type are both
+  `Elegoo Saturn 4`.
+- Transition layers ramp exposure linearly: step = (bottom − normal) /
+  (transition + 1).
+- Every layer carries its own exposure, waits and motion, so adaptive lift
+  (§4) needs no format tricks.
+- Lychee writes the volume field in mm³ (lit pixels × voxel volume), not ml.
+- The header is a fixed 195 477 bytes for V3.0. The layer content offset
+  field points right after it.
 
-The exact field order and widths will be copied into `lib/STLSlicer/Goo.pm` as
-one `pack` template table, with offset unit tests.
+Still to verify on the printer: per-layer Z steps that differ from the header
+thickness (thicker bottom layers), and how strict the firmware is about the
+name strings. We will write our own software name.
+
+The encoder keeps one field table (C struct plus a Perl `pack` table for the
+tests), with offset unit tests generated from docs/goo-format.md.
 
 ## 8. AI integration (through aicli)
 
@@ -569,11 +577,12 @@ tool calls instead of a standalone MCP. aicli facts checked with the aicli
 session (§8.2).
 
 Still open:
-1. **A vendor-sliced `.goo` for your Saturn 4** (any small model, from
-   CHITUBOX or VoxelDance Tango), plus the `.stl` it came from, to copy the
-   machine-specific header fields. Also your firmware version.
-2. **Your resin(s)**: brand and type, the settings you use today (or the TDS).
-   That becomes the first resin profile.
+1. ~~A sliced `.goo` for the Saturn 4~~: done (Lychee whistle file, §13).
+   Nice to have: one from Elegoo's own slicer (CHITUBOX/VoxelDance Tango) to
+   compare the strings and the volume unit. Also your firmware version.
+2. **The resin**: the GOO says Lychee profile "SUNLU ABS-Like Grey 30um
+   (Test…)". Is that the resin actually in the vat ("default resin")? Its
+   density, for the weight in the header?
 3. **Does the Saturn 4 firmware honour per-layer Z** (thicker bottom layers)?
    We can find out with a test file once M1 works. Do you agree to that test?
 4. **Where should the aicli patch live** while it is developed: in this
@@ -587,3 +596,41 @@ Still open:
    `/v1/models` list `vision`? That decides `image` vs `look` +
    `AI_VISION_MODEL`. Also: would you add schema-constrained tool arguments
    to rocm-inference? aicli does not ask for them.
+
+## 13. First real case: the Aztec death whistle (2026-10 print)
+
+Input: `Aztec Death Whistle.stl` and the `.goo` you printed from Lychee
+without supports, flat neck on the plate, 0.03 mm, "default resin"
+(`profiles/resins/default.json`). It worked, but it was hard to remove from
+the plate. Kept outside git (`*.stl`, `*.goo` and `*.lys` are ignored). The
+`.lys` scene data is a proprietary, obfuscated format; we don't read it.
+
+What the engine's analysis says (`tools/goo-dump.pl`, `proto/goo-cups.c`,
+STL check in the scratchpad):
+
+| Check | Result | Meaning |
+|---|---|---|
+| Mesh | 53 754 faces, 63.5 × 56.2 × 58.9 mm, 37.9 ml, one shell, **472 non-manifold edges, 20 degenerate faces** | typical real-world mesh. It slices fine with winding rules, but genus counting (§5.2) needs repair first |
+| Islands | **0** | no layer needed support. Your "print as-is" call was right, and supports "everywhere" were over-support |
+| Plate contact | **1245 mm²** at 40 s × 5 bottom layers | a large flat base, so stuck-on-plate is expected |
+| Peel area | solid 640–1310 mm² per layer | on a non-tilting Saturn 4 |
+| **Suction cup** | the skull is hollow and open at the neck. Standing on the plate, the **plate seals the opening**: from 0.1 to ~37 mm the inside is a cup open only toward the FEP, **430–840 mm²** of extra suction per lift. It is vented when the dome closes to the mouthpiece bore and side opening (≈37–39 mm) | effective peel area about doubles for 37 mm of print. The resin inside could not refresh each layer, and the sealed volume also holds the part to the plate when you remove it |
+| Trapped resin | ~13 mm³ fully enclosed (small pockets, may be mesh artefacts) | negligible |
+
+What this toolchain would have proposed:
+1. **Same orientation** (mouthpiece up, nothing on the face), but **lifted
+   ~3–5 mm on 8–12 small supports under the neck rim**, no raft under the
+   opening. The neck then faces the vat, so the cavity is vented from the
+   first layer, resin flows in and out every lift, the peel load drops to the
+   solid area only, and removal means snapping a few tips instead of prying a
+   1245 mm² base. No supports inside the dome: it self-supported.
+2. Alternative: a slight tilt (10–20°) still on supports. It only helps if
+   the part is off the plate. Tilting alone, standing on the plate, keeps the
+   cup.
+3. Report risks to flag: the windway slit (the sound depends on its width:
+   check against `hole_comp_mm` once calibrated), elephant foot if it stays
+   on the plate, and the uncalibrated support constants.
+
+So Lychee was partly right: getting the part off the plate was worth a few
+supports. But it was right for the vent and the removal, not for the
+overhangs it supported.

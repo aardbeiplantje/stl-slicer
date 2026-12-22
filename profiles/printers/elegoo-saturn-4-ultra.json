@@ -1,0 +1,21 @@
+{
+  "id": "elegoo-saturn-4-ultra",
+  "name": "Elegoo Saturn 4 Ultra",
+  "source": "assumed same panel as the Saturn 4; GOO strings must be taken from a vendor file for this printer",
+  "goo": {
+    "version": "V3.0",
+    "printer_name": null,
+    "printer_type": null,
+    "small_preview_px": [116, 116],
+    "big_preview_px": [290, 290]
+  },
+  "resolution_px": [11520, 5120],
+  "build_mm": [218.88, 122.88, 220],
+  "pixel_um": [19, 24],
+  "mirror": { "x": false, "y": true },
+  "light_pwm_max": 255,
+  "release": "tilt",
+  "two_stage_motion": true,
+  "z_speed_mm_min_max": null,
+  "unconfirmed": ["goo.printer_name", "goo.printer_type", "mirror", "z_speed_mm_min_max", "firmware_version"]
+}

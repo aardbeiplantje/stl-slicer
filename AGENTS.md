@@ -55,7 +55,10 @@ those steps.
   `reason` and `options`, and exit code 2.
 - Layout: `src/` (C), `lib/STLSlicer/` (Perl + XS), `bin/`, `hip/`,
   `aicli/` (the aicli tool patch and its tests), `profiles/printers`,
-  `profiles/resins`, `t/` (`prove -lr t`), `t/data/` (tiny fixtures only).
+  `profiles/resins`, `t/` (`prove -lr t`), `t/data/` (tiny fixtures only),
+  `docs/` (verified formats: `docs/goo-format.md` is the GOO reference),
+  `tools/` (dev tools, e.g. `goo-dump.pl`), `proto/` (throw-away prototypes,
+  not part of the engine).
 - Units: millimetres, seconds, mm/min for speeds (as GOO stores them), µm
   only for the pixel pitch. Name variables with the unit when it is not mm
   (`_s`, `_um`).

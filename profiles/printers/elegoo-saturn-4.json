@@ -1,0 +1,21 @@
+{
+  "id": "elegoo-saturn-4",
+  "name": "Elegoo Saturn 4",
+  "source": "header of a Lychee Slicer 8.0.3 GOO that printed on the user's Saturn 4 (2026-10-23)",
+  "goo": {
+    "version": "V3.0",
+    "printer_name": "Elegoo Saturn 4",
+    "printer_type": "Elegoo Saturn 4",
+    "small_preview_px": [116, 116],
+    "big_preview_px": [290, 290]
+  },
+  "resolution_px": [11520, 5120],
+  "build_mm": [218.88, 122.88, 220],
+  "pixel_um": [19, 24],
+  "mirror": { "x": false, "y": true },
+  "light_pwm_max": 255,
+  "release": "peel",
+  "two_stage_motion": true,
+  "z_speed_mm_min_max": null,
+  "unconfirmed": ["z_speed_mm_min_max", "heater", "wifi", "firmware_version"]
+}

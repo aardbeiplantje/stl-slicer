@@ -1,0 +1,40 @@
+{
+  "id": "default",
+  "name": "default resin",
+  "source": "Lychee profile 'SUNLU ABS-Like Grey 30um (Test...' as stored in the GOO of the whistle print (Saturn 4, worked)",
+  "density_g_ml": null,
+  "price_per_l": 25.0,
+  "currency": "EUR",
+  "families": {
+    "elegoo-saturn-4": {
+      "layers": {
+        "0.03": { "exposure_s": 2.6, "calibrated": "printed ok (whistle, 2026-10)" }
+      },
+      "bottom": { "layers": 5, "exposure_s": 40, "layer_height_mm": 0.03 },
+      "transition": { "layers": 5, "shape": "linear" },
+      "exposure_delay_mode": true,
+      "light_off_s": 0,
+      "waits_s": {
+        "bottom": { "before_lift": 1, "after_lift": 0, "after_retract": 3 },
+        "normal": { "before_lift": 1, "after_lift": 0, "after_retract": 1 }
+      },
+      "motion_mm_and_mm_min": {
+        "bottom": { "lift": [3, 60], "lift2": [4, 180], "retract": [4, 180], "retract2": [3, 60] },
+        "normal": { "lift": [3, 60], "lift2": [4, 180], "retract": [4, 180], "retract2": [3, 60] }
+      },
+      "light_pwm": 255,
+      "bottom_light_pwm": 255,
+      "aa_level": 8,
+      "grey_level": 1,
+      "blur_level": 1
+    }
+  },
+  "support_model": {
+    "cantilever_max_mm": null,
+    "overhang_min_deg": null,
+    "tip_strength_n_per_mm2": null,
+    "peel_stress_kpa": null,
+    "note": "not calibrated yet; see PLAN.md 8.4"
+  },
+  "unconfirmed": ["density_g_ml", "price_per_l (derived: header price 0.955 EUR for 38.2 ml)", "actual resin brand"]
+}
