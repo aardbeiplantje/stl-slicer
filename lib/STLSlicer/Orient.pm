@@ -17,7 +17,7 @@ use JSON::PP ();
 # by the calibration loop (PLAN.md §8.4). Units are in the names.
 our %W = (
     per_hour            => 10,     # print time
-    supports_base       => 40,     # any support at all (removal marks, M4 needed)
+    supports_base       => 40,     # any support at all (removal marks, resin, time)
     per_island_mm2      => 0.2,
     per_overhang_mm2    => 0.05,   # only when supports are needed
     per_trapped_ml      => 20,     # resin with no way out (needs drains, M5)
@@ -184,8 +184,9 @@ sub analyse ($stl, $params, %o) {
              best_printable_now => $now ? $now->{id} : undef, weights => {%W}, thresholds => {%T} };
 }
 
-# pick a candidate: 'auto' = best printable without supports or drains (M3,
-# until M4/M5 exist); 'cN' = that candidate. Dies with { reason, options }.
+# pick a candidate: 'auto' = best printable without supports or drains; with
+# supports => 1 and none such, the best that needs supports (see the code);
+# 'cN' = that candidate. Dies with { reason, options }.
 our %SIDES = ('+x' => [1, 0, 0], '-x' => [-1, 0, 0], '+y' => [0, 1, 0], '-y' => [0, -1, 0], '+z' => [0, 0, 1], '-z' => [0, 0, -1]);
 our $COSMETIC_DEG = 60;   # a cosmetic side may not face within this angle of straight down
 
@@ -223,7 +224,12 @@ sub pick ($an, $want, %o) {
     if ($want eq 'auto') {
         my ($b) = grep { $_->{printable_now} } @c;
         return $b if $b;
-        die { reason => "no orientation of '$an->{stl}'" . (@$cos ? ' that keeps the cosmetic sides up' : '') . " prints without supports or drain holes (they come with M4/M5); pick one explicitly to slice it anyway",
+        # with supports (M4): the best one that needs no drain holes, else the best one (a raft may vent it)
+        if ($o{supports}) {
+            ($b) = grep { !$_->{flags}{needs_drains} } @c;
+            return $b // $c[0];
+        }
+        die { reason => "no orientation of '$an->{stl}'" . (@$cos ? ' that keeps the cosmetic sides up' : '') . " prints without supports or drain holes; plan with supports 'auto' adds supports, or pick one explicitly",
               options => \@opts };
     }
     my ($b) = grep { $_->{id} eq $want } @c;

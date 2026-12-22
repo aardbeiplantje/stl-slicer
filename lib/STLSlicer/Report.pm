@@ -14,7 +14,10 @@ sub side_name ($d) {
     my $len = sqrt($d->[0] ** 2 + $d->[1] ** 2 + $d->[2] ** 2) || 1;
     my $max = (sort { $b <=> $a } map { abs($_) / $len } @$d)[0];
     return $SIDE{$k} if $max > 0.9998 && $SIDE{$k};
-    return sprintf('[%.2f, %.2f, %.2f]', @$d);
+    # between sides: the axes that make up more than a quarter of it
+    my @ax = grep { abs($d->[$_]) / $len > 0.25 } 0 .. 2;
+    my @n = map { ($d->[$_] > 0 ? '+' : '-') . (qw(x y z))[$_] } sort { abs($d->[$b]) <=> abs($d->[$a]) || $a <=> $b } @ax;
+    return @n > 1 ? join(' / ', @n) . sprintf(' (between those sides: [%.2f, %.2f, %.2f])', @$d) : sprintf('[%.2f, %.2f, %.2f]', @$d);
 }
 
 sub img ($path) {
@@ -26,14 +29,33 @@ sub img ($path) {
 sub expect_items ($v, $plan) {
     my ($m, $f) = ($v->{metrics}, $v->{flags});
     my @e;
-    my $down = STLSlicer::Orient::down_of(STLSlicer::Plate::rotation_matrix($v->{rotate}));
-    if (grep { $_ != 0 } @{ $v->{rotate} }) {
+    my $rot = $v->{rotate_source} // $v->{rotate};          # a supported part is sliced from its turned copy
+    my $down = STLSlicer::Orient::down_of(STLSlicer::Plate::rotation_matrix($rot));
+    my $sp = ($v->{supports} && $v->{supports}{clean}) ? $v->{supports} : undef;
+    if ($sp && $sp->{lift_mm} > 0) {
+        push @e, sprintf("%s the model's <b>%s</b> side faces down, toward the raft.", (grep({ $_ != 0 } @$rot) ? "It is turned from the file's orientation:" : "It prints as it stands in the file:"), esc(side_name($down)));
+    } elsif (grep { $_ != 0 } @$rot) {
         push @e, sprintf("It is turned from the file's orientation: the model's <b>%s</b> side faces the plate. That face comes out flat and slightly enlarged by the first layers, and it holds hard to the plate.", esc(side_name($down)));
     } else {
         push @e, "It prints as it stands in the file: the model's <b>-z</b> side faces the plate. That face comes out flat and slightly enlarged by the first layers, and it holds hard to the plate.";
     }
     push @e, sprintf("It stands directly on the plate on %.0f mm&sup2;. No supports are added, so nothing has to be cut off, but loosen it with a scraper held flat.", $m->{base_area_mm2})
-        if $plan->{supports} ne 'presupported' && !$f->{needs_supports};
+        if $plan->{supports} ne 'presupported' && !$f->{needs_supports} && !$sp;
+    if ($sp) {
+        my $r = $sp->{by_reason};
+        my @why = grep { defined } (
+            $r->{island}     ? "$r->{island} under parts that would start in mid-air" : undef,
+            $r->{cantilever} ? "$r->{cantilever} under overhangs that reach more than 3 mm past the layer below" : undef,
+            $r->{shallow}    ? "$r->{shallow} under long shallow overhangs" : undef,
+            $r->{base}       ? "$r->{base} under its lowest points" : undef,
+            $r->{peel}       ? "$r->{peel} more spread under it to carry the peel load" : undef);
+        push @e, sprintf("It gets <b>%d supports</b>: %s. Nothing else is supported; every other overhang holds itself.", $sp->{points}, join('; ', @why));
+        push @e, $sp->{lift_mm} > 0
+            ? sprintf("It is lifted %.1f mm off the plate on a raft of %.0f mm&sup2;, so the raft holds the plate, not the part. Take the raft off the plate, then snap or clip the supports off the part; the tips are %.1f mm and leave small dots on the side that faces down.", $sp->{lift_mm}, $sp->{raft_mm2}, 0.4)
+            : sprintf("It still stands on the plate on its own base (%.0f mm&sup2;); the supports stand on the plate next to it. Clip them off after washing; the tips leave small dots.", $m->{base_area_mm2});
+        push @e, sprintf("<b>%d support(s) stand on the part itself</b> (no straight way down to the plate); they leave marks on the surface below them too.", $sp->{on_part}) if $sp->{on_part};
+        push @e, sprintf("The supports and raft use about %.1f ml of resin.", $sp->{support_ml});
+    }
     push @e, "The model carries its own supports (presupported); they are sliced as they are." if $plan->{supports} eq 'presupported';
     push @e, sprintf("Its inside is open toward the vat (a suction cup of up to %.0f mm&sup2; between z %.1f and %.1f mm). Each peel pulls on it, which is why it sticks harder than its contact area suggests. Expect resin in the cavity when it comes up: let it drain, or tilt the plate, before taking it off.",
         $m->{max_cup_mm2}, @{ $m->{cup_z_mm} }) if $f->{suction};
@@ -41,7 +63,7 @@ sub expect_items ($v, $plan) {
         if $m->{base_pocket_mm2} >= 10;
     push @e, sprintf("%.0f mm&sup2; of near-flat ceilings print over open space; those undersides may come out rough or sag a little.", $m->{ceiling_mm2}) if $f->{large_ceiling};
     push @e, sprintf("%.2f ml of resin stays trapped inside (below the 1 ml limit for drain holes).", $m->{trapped_ml}) if $m->{trapped_ml} >= 0.05 && !$f->{needs_drains};
-    push @e, sprintf("Overhangs reach at most %.1f mm past the layer below (the limit is 3 mm).", $m->{max_cantilever_mm}) if $m->{max_cantilever_mm} > 1.5 && !$f->{needs_supports};
+    push @e, sprintf("Overhangs reach at most %.1f mm past the layer below (the limit is 3 mm).", $m->{max_cantilever_mm}) if $m->{max_cantilever_mm} > 1.5 && !$f->{needs_supports} && !$sp;
     return @e;
 }
 
@@ -83,7 +105,9 @@ CSS
 
     $h .= '<div class="check' . ($clean ? '' : ' bad') . '"><h2 style="margin-top:0">' . ($clean ? 'One check before printing' : 'Not ready to print') . "</h2>\n";
     if ($clean) {
-        $h .= "<p>Look at how each part will stand on the plate. <b>Approve if no show face (a face that must look good) is on the plate.</b> If one is, say which side, and the plan is made again with that side kept up.</p>\n";
+        my $any_sup = grep { $_->{supports} && $_->{supports}{clean} } @{ $plan->{placed} };
+        $h .= "<p>Look at how each part will stand on the plate. <b>Approve if no show face (a face that must look good) is on the plate"
+            . ($any_sup ? " or under the supports" : '') . ".</b> If one is, say which side, and the plan is made again with that side kept up.</p>\n";
     } else {
         $h .= "<p>The plan did not verify, so it cannot be exported:</p><ul>" . join('', map { '<li>' . esc($_) . '</li>' } @{ $plan->{verify}{problems} }) . "</ul>\n";
     }
@@ -106,12 +130,13 @@ CSS
     if (@{ $plan->{verify}{risks} }) {
         $h .= "<h2>Risks the engine found</h2>\n<ul>" . join('', map { '<li>' . esc($_) . '</li>' } @{ $plan->{verify}{risks} }) . "</ul>\n";
     }
-    $h .= "<h2>Numbers</h2>\n<table><tr><th>part</th><th>orientation</th><th>score</th><th>height mm</th><th>base mm&sup2;</th><th>peak peel mm&sup2;</th><th>cup mm&sup2;</th><th>overhang reach mm</th><th>trapped ml</th><th>at (x, y) mm</th></tr>\n";
+    $h .= "<h2>Numbers</h2>\n<table><tr><th>part</th><th>orientation</th><th>score</th><th>height mm</th><th>base mm&sup2;</th><th>peak peel mm&sup2;</th><th>cup mm&sup2;</th><th>overhang reach mm</th><th>trapped ml</th><th>supports</th><th>lift mm</th><th>at (x, y) mm</th></tr>\n";
     for my $v (@{ $plan->{placed} }) {
         my $m = $v->{metrics};
         $h .= '<tr>' . join('', map { '<td>' . esc($_) . '</td>' }
-            ("$v->{part}" . ($v->{copy} > 1 ? ".$v->{copy}" : ''), "$v->{orient} [" . join(', ', @{ $v->{rotate} }) . "]", $v->{score},
+            ("$v->{part}" . ($v->{copy} > 1 ? ".$v->{copy}" : ''), "$v->{orient} [" . join(', ', @{ $v->{rotate_source} // $v->{rotate} }) . "]", $v->{score},
              $m->{height_mm}, $m->{base_area_mm2}, $m->{peak_load_mm2}, $m->{max_cup_mm2}, $m->{max_cantilever_mm}, $m->{trapped_ml},
+             ($v->{supports} && $v->{supports}{clean} ? ($v->{supports}{points}, $v->{supports}{lift_mm}) : (0, 0)),
              sprintf('%.1f, %.1f', @{ $v->{at} }))) . "</tr>\n";
     }
     $h .= "</table>\n";

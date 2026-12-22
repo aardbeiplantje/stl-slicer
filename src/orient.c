@@ -17,6 +17,7 @@
  * Everything is deterministic: fixed cell size from the mesh's diagonal, fixed
  * scan orders, no threads. */
 #include "stlslice.h"
+#include "internal.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -33,6 +34,7 @@ void ss_orient_opts_default(ss_orient_opts *o) {
     o->base_zone_mm = 1.0;
     o->slope_deg = 25;
     o->slope_window_mm = 2.0;
+    o->use_origin = 0; o->origin_x = o->origin_y = 0;
 }
 
 /* cell size from the mesh diagonal, so every rotation of a mesh uses the same grid pitch */
@@ -55,7 +57,7 @@ static void tri_normal(const double *t, double n[3], double *area) {
 }
 
 /* decode a binary raster layer (types 0 and 3 only; 1 = grey, treated by >= 128) into g */
-static int decode_rle(const uint8_t *rle, size_t len, uint8_t *g, size_t npx) {
+int ss_decode_binary(const uint8_t *rle, size_t len, uint8_t *g, size_t npx) {
     size_t q = 0, px = 0;
     while (q < len) {
         uint8_t b0 = rle[q++]; int t = b0 >> 6, val;
@@ -72,7 +74,7 @@ static int decode_rle(const uint8_t *rle, size_t len, uint8_t *g, size_t npx) {
 }
 
 /* 3-4 chamfer distance (straight line) from every cell to the nearest seed; INF if none */
-static int chamfer(int32_t *dist, int gw, int gh) {
+int ss_chamfer(int32_t *dist, int gw, int gh) {
     const int32_t INF = INT32_MAX / 2;
     int any = 0;
     for (size_t q = 0; q < (size_t)gw * gh; q++) if (!dist[q]) { any = 1; break; }
@@ -108,8 +110,13 @@ int ss_orient_eval(const ss_mesh *m0, const double rot[9], const ss_orient_opts 
     ss_mesh m; memset(&m, 0, sizeof m);
     if (ss_mesh_append(&m, m0, err)) return -1;
     if (rot) ss_mesh_rotate(&m, rot);
-    /* one cell of air around in x/y; z from 0 */
-    ss_mesh_translate(&m, cell - m.min[0], cell - m.min[1], -m.min[2]);
+    /* one cell of air around in x/y (or the grid given), z from 0 */
+    if (o->use_origin) {
+        if (o->origin_x > m.min[0] - cell * 0.5 || o->origin_y > m.min[1] - cell * 0.5) {
+            ss_mesh_free(&m); snprintf(err, SS_ERRLEN, "orientation grid origin is not outside the mesh"); return -1;
+        }
+        ss_mesh_translate(&m, -o->origin_x, -o->origin_y, -m.min[2]);
+    } else ss_mesh_translate(&m, cell - m.min[0], cell - m.min[1], -m.min[2]);
     double H = m.max[2];
     int gw = (int)ceil((m.max[0] + cell) / cell), gh = (int)ceil((m.max[1] + cell) / cell);
     int nz = (int)ceil(H / cell); if (nz < 1) nz = 1;
@@ -151,7 +158,7 @@ int ss_orient_eval(const ss_mesh *m0, const double rot[9], const ss_orient_opts 
     for (int z = 0; z < nz; z++) {
         const uint8_t *rle; size_t len;
         if (ss_raster_layer(r, (z + 1) * cell, &rle, &len, NULL, err)) goto fail;
-        if (decode_rle(rle, len, g + (size_t)z * plane, plane)) { snprintf(err, SS_ERRLEN, "orientation: bad raster layer %d", z); goto fail; }
+        if (ss_decode_binary(rle, len, g + (size_t)z * plane, plane)) { snprintf(err, SS_ERRLEN, "orientation: bad raster layer %d", z); goto fail; }
     }
     ss_raster_free(r); r = NULL;
 
@@ -198,7 +205,7 @@ int ss_orient_eval(const ss_mesh *m0, const double rot[9], const ss_orient_opts 
             const uint8_t *B = g + (size_t)(n - 1) * plane;
             const int32_t INF = INT32_MAX / 2;
             for (size_t q = 0; q < plane; q++) dist[q] = (L[q] && B[q]) ? 0 : INF;
-            if (chamfer(dist, gw, gh)) {
+            if (ss_chamfer(dist, gw, gh)) {
                 double lim = o->cantilever_mm / cell * 3;
                 for (size_t q = 0; q < plane; q++) {
                     if (!L[q] || B[q] || dist[q] >= INF) continue;
@@ -220,7 +227,7 @@ int ss_orient_eval(const ss_mesh *m0, const double rot[9], const ss_orient_opts 
             const uint8_t *B = g + (size_t)nb * plane;
             const int32_t INF = INT32_MAX / 2;
             for (size_t q = 0; q < plane; q++) dist[q] = (L[q] && B[q]) ? 0 : INF;
-            if (chamfer(dist, gw, gh)) {
+            if (ss_chamfer(dist, gw, gh)) {
                 double lim_mm = (n - nb) * cell / tan(o->slope_deg * M_PI / 180);
                 double lim = lim_mm / cell * 3;
                 for (size_t q = 0; q < plane; q++) {

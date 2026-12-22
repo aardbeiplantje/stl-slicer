@@ -26,6 +26,8 @@ void ss_mesh_rotate(ss_mesh *m, const double r[9]);
 int  ss_mesh_append(ss_mesh *dst, const ss_mesh *src, char *err);
 /* signed volume (mm^3) */
 double ss_mesh_volume(const ss_mesh *m);
+/* write a binary STL (float32, little-endian, zero normals) */
+int  ss_mesh_save_stl(const ss_mesh *m, const char *path, char *err);
 
 /* ---- print parameters ---- */
 typedef struct {
@@ -112,6 +114,8 @@ typedef struct {
     double base_zone_mm;    /* below this height, such solid is a pocket roof at the plate (reported apart) */
     double slope_deg;       /* overhangs shallower than this (from horizontal) ... */
     double slope_window_mm; /* ... over this height need supports */
+    int    use_origin;      /* 1: grid cell (0,0) starts at origin_x/y (no rounding of the mesh's own bounds), */
+    double origin_x, origin_y; /* so a supported part is checked on the grid its supports were planned on */
 } ss_orient_opts;
 typedef struct { double z_mm, area_mm2, x_mm, y_mm; } ss_island;
 typedef struct {
@@ -137,5 +141,55 @@ int    ss_orient_eval(const ss_mesh *m, const double rot[9], const ss_orient_opt
  * vectors pointing out of the face, i.e. the direction to turn down), with
  * their contact areas, largest first */
 int    ss_mesh_flat_faces(const ss_mesh *m, int k, double *dirs, double *contact, int *found, char *err);
+
+/* ---- supports (support.c, PLAN.md §5.5, M4) ----
+ * Plan on a voxel grid of the part (in its print orientation, standing on z = 0
+ * in its own frame): layer by layer, solid further than cantilever_mm from
+ * what holds it (solid below, or a support tip) gets a tip; so does an
+ * overhang shallower than slope_deg over slope_window_mm. Islands are the
+ * case with nothing below. Then build the supports as closed meshes (base cone,
+ * shaft, tip cone into the part) and, when the part is lifted, a raft: they
+ * union with the part under the non-zero winding rule, so no CSG. */
+enum { SS_SUP_ISLAND = 1, SS_SUP_CANTILEVER = 2, SS_SUP_SHALLOW = 3, SS_SUP_BASE = 4, SS_SUP_PEEL = 5 };
+typedef struct {
+    double cell_mm;         /* planning grid; 0 = max(0.5, the orientation cell) */
+    size_t max_cells;
+    double cantilever_mm, slope_deg, slope_window_mm, base_zone_mm;
+    double lift_mm;         /* part bottom above the plate; 0 = on the plate (supports only where needed) */
+    double raft_mm;         /* raft thickness when lifted (0 = none) */
+    double raft_margin_mm;  /* raft past the base cones */
+    double tip_d_mm, tip_len_mm, tip_depth_mm;  /* contact diameter, cone length, depth into the part */
+    double shaft_d_mm;
+    double base_d_mm, base_len_mm;
+    int    max_points;
+    int    min_tips;        /* lifted: at least this many tips standing on the raft (peel load); */
+                            /* more are spread over the part's underside (farthest first) */
+} ss_support_opts;
+typedef struct {
+    double x, y;            /* part frame, mm */
+    double z_top;           /* contact (underside of the part), part frame (part bottom = 0) */
+    double z_base;          /* foot: plate or raft top (negative when lifted), or the part's surface below */
+    int    reason;          /* SS_SUP_* */
+    int    on_part;         /* 1: the foot stands on the part (marks a surface) */
+} ss_support_pt;
+typedef struct {
+    double cell_mm, origin_x, origin_y;   /* the planning grid (for a check on the same grid) */
+    size_t npts;
+    int    by_reason[6];
+    int    on_part;
+    double raft_mm2;
+} ss_support_info;
+void ss_support_opts_default(ss_support_opts *o);
+/* plan for m (already rotated; any position: the frame is m's own, shifted so
+ * its bottom is z = 0). *pts is malloc'd, free it. */
+int  ss_support_plan(const ss_mesh *m, const ss_support_opts *o, ss_support_pt **pts,
+                     ss_support_info *info, char *err);
+/* append to out: the part (lifted by lift_mm, bottom at lift_mm), the
+ * supports and the raft; z = 0 is the plate */
+int  ss_support_build(const ss_mesh *m, const ss_support_pt *pts, size_t n,
+                      const ss_support_opts *o, ss_mesh *out, ss_support_info *info, char *err);
+/* the orientation measures of a supported part, on the grid its supports were planned on */
+int  ss_support_check(const ss_mesh *m, const ss_support_info *info, const ss_orient_opts *base,
+                      ss_orient_metrics *out, char *err);
 
 #endif

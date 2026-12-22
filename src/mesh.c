@@ -124,3 +124,27 @@ int ss_mesh_append(ss_mesh *dst, const ss_mesh *src, char *err) {
     ss_mesh_bounds(dst);
     return 0;
 }
+
+static void put_le32(unsigned char *b, uint32_t u) { b[0] = u & 255; b[1] = u >> 8 & 255; b[2] = u >> 16 & 255; b[3] = u >> 24 & 255; }
+
+int ss_mesh_save_stl(const ss_mesh *m, const char *path, char *err) {
+    if (m->ntri > UINT32_MAX) { snprintf(err, SS_ERRLEN, "too many triangles for STL"); return -1; }
+    FILE *f = fopen(path, "wb");
+    if (!f) { snprintf(err, SS_ERRLEN, "cannot write %s: %s", path, strerror(errno)); return -1; }
+    unsigned char hdr[84]; memset(hdr, 0, sizeof hdr);
+    memcpy(hdr, "stl2goo supported part", 22);
+    put_le32(hdr + 80, (uint32_t)m->ntri);
+    int bad = fwrite(hdr, 1, 84, f) != 84;
+    unsigned char rec[50];
+    for (size_t i = 0; i < m->ntri && !bad; i++) {
+        memset(rec, 0, sizeof rec);
+        for (int k = 0; k < 9; k++) {
+            float fv = (float)m->v[i * 9 + k]; uint32_t u; memcpy(&u, &fv, 4);
+            put_le32(rec + 12 + 4 * k, u);
+        }
+        bad = fwrite(rec, 1, 50, f) != 50;
+    }
+    if (fclose(f) != 0) bad = 1;
+    if (bad) { snprintf(err, SS_ERRLEN, "write failed: %s", path); remove(path); return -1; }
+    return 0;
+}

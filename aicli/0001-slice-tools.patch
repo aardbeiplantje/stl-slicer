@@ -1,4 +1,4 @@
-From 412a51712cf815092b85a5226f869e17d6bc8979 Mon Sep 17 00:00:00 2001
+From 98ae807821d63e17f3b6a75fa9f684f2361af3b8 Mon Sep 17 00:00:00 2001
 From: Tim Aerts <aardbeiplantje@gmail.com>
 Date: Tue, 22 Dec 2026 21:38:36 +0100
 Subject: [PATCH] slice tools: slice_inspect, slice_plan, slice_export run
@@ -95,7 +95,7 @@ index 50e01bf..4628cfb 100644
  
  Use the raw F</v1/completions> endpoint with a prompt formatted here (for
 diff --git a/ai.pm b/ai.pm
-index 4954b9c..484ff3e 100644
+index 4954b9c..49d80b2 100644
 --- a/ai.pm
 +++ b/ai.pm
 @@ -6688,6 +6688,51 @@ EOb
@@ -105,7 +105,7 @@ index 4954b9c..484ff3e 100644
 +    slice_inspect => {
 +        job => 1, # stl2goo runs in the background (package jobs)
 +        timeout => 900, # seconds for stl2goo's child (AI_SLICE_INSPECT_TIMEOUT)
-+        description => "first step of making a resin print (.goo for an Elegoo Saturn 4) from .stl files of the workspace: stl2goo makes a job folder slices/NAME with the orientations it can print each part in, scored (lower is better), with numbers it measured (supports needed, trapped resin, suction cups, base contact, hours) and a picture per orientation. Look at the pictures (the image tool) and the numbers, then call slice_plan with your choice; the engine adds no supports and no drain holes yet, so prefer an orientation that is printable_now. A part's holes are never closed",
++        description => "first step of making a resin print (.goo for an Elegoo Saturn 4) from .stl files of the workspace: stl2goo makes a job folder slices/NAME with the orientations it can print each part in, scored (lower is better), with numbers it measured (supports needed, trapped resin, suction cups, base contact, hours) and a picture per orientation. Look at the pictures (the image tool) and the numbers, then call slice_plan with your choice. Prefer an orientation that is printable_now (no supports); slice_plan adds supports (only where the part would fail) to one that needs them, and can lift a part on a raft. Drain holes are not made yet. A part's holes are never closed",
 +        syntax => "///SLICE_INSPECT_7a3e+EO_41c9+EO_8d2b+EO_c5f0+EO_19e7+EO_b2a4+EO_6e3d\n{{stl}}\nEO_41c9[LENGTH({{stl}})]\n{{scene}}\nEO_8d2b[LENGTH({{scene}})]\n{{name}}\nEO_c5f0[LENGTH({{name}})]\n{{printer}}\nEO_19e7[LENGTH({{printer}})]\n{{resin}}\nEO_b2a4[LENGTH({{resin}})]\n{{layer}}\nEO_6e3d[LENGTH({{layer}})]\nSLICE_INSPECT_7a3e",
 +        properties  => {
 +            "stl"     => {type => "string", description => "The .stl file of the part; several parts on one plate: one file per line"},
@@ -121,7 +121,7 @@ index 4954b9c..484ff3e 100644
 +    slice_plan => {
 +        job => 1,
 +        timeout => 900, # AI_SLICE_PLAN_TIMEOUT
-+        description => "second step of a resin print: the choices for a job of slice_inspect. stl2goo places the parts, checks the plan and writes slices/NAME/report.html, which tells the user the one thing to check and why. A clean plan has a plan_hash for slice_export; a plan with problems names them: choose again. Show the user the report and export only when they agree",
++        description => "second step of a resin print: the choices for a job of slice_inspect. stl2goo adds the supports an orientation needs (supports auto), places the parts, checks the plan and writes slices/NAME/report.html, which tells the user the one thing to check and why. A clean plan has a plan_hash for slice_export; a plan with problems names them: choose again. Show the user the report and export only when they agree",
 +        syntax => "///SLICE_PLAN_2c8f+EO_a71d+EO_5b3e+EO_e90c+EO_37f4+EO_c4a2+EO_8f61+EO_0d5b\n{{job}}\nEO_a71d[LENGTH({{job}})]\n{{orient}}\nEO_5b3e[LENGTH({{orient}})]\n{{cosmetic}}\nEO_e90c[LENGTH({{cosmetic}})]\n{{supports}}\nEO_37f4[LENGTH({{supports}})]\n{{hollow}}\nEO_c4a2[LENGTH({{hollow}})]\n{{notes}}\nEO_8f61[LENGTH({{notes}})]\n{{choices}}\nEO_0d5b[LENGTH({{choices}})]\nSLICE_PLAN_2c8f",
 +        properties  => {
 +            "job"      => {type => "string", description => "The job: its name (a folder in slices/) or its folder"},

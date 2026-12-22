@@ -137,7 +137,7 @@ sub cmd_slice (@args) {
         push @warn, "part $in->{part}: $_" for @{ $in->{judged}{risks} };
     }
     my @need = grep { !$_->{judged}{printable_now} } @$inst;
-    push @warn, sprintf("part(s) %s need supports or drain holes in this orientation; stl2goo adds none yet (M4/M5), so they may fail (try --orient auto)",
+    push @warn, sprintf("part(s) %s need supports or drain holes in this orientation; slice adds none (the inspect/plan flow adds supports; drain holes come with M5), so they may fail (try --orient auto)",
         join(', ', do { my %u; grep { !$u{$_}++ } map { $_->{part} } @need })) if @need;
     my @parts_out = map {
         my $in = $inst->[$_]; my $pb = $st->{parts}[$_];
@@ -200,7 +200,7 @@ sub cmd_orient (@args) {
     out({ ok => JSON::PP::true, stl => File::Spec->rel2abs($o{stl}), printer => $o{printer}, resin => $o{resin}, layer_mm => $p->{layer_mm},
           cell_mm => 0 + sprintf('%.2f', $an->{cell_mm}), best => $an->{best}, best_printable_now => $an->{best_printable_now},
           candidates_total => scalar @{ $an->{candidates} }, candidates => \@c,
-          note => 'scores: lower is better; printable_now = no supports or drain holes needed (stl2goo adds neither yet). Pick with slice --orient ID or scene "orient".' });
+          note => 'scores: lower is better; printable_now = no supports or drain holes needed. plan (supports auto) adds supports where a pick needs them; drain holes come with M5. Pick with slice --orient ID, scene "orient" or plan.' });
 }
 
 sub _job_params ($job) {
@@ -250,7 +250,7 @@ sub cmd_plan (@args) {
     my $p = _job_params($job);
     my $r = with_refusal(sub { STLSlicer::Job::plan(job => $o{job}, params => $p, choices => $ch) });
     out({ ok => JSON::PP::true, %$r, files => [$r->{report}],
-          next => $r->{clean} ? 'show the report to the user; export with this plan_hash only after they approve' : 'fix the problems (another orientation, presupported, or wait for M4/M5), then plan again' });
+          next => $r->{clean} ? 'show the report to the user; export with this plan_hash only after they approve' : 'fix the problems (another orientation, supports auto, or presupported), then plan again' });
 }
 
 sub cmd_export (@args) {

@@ -5,7 +5,7 @@ package STLSlicer::Plate;
 #
 # M1b checks collisions with the placed bounding boxes plus the gap, which is
 # conservative (shapes that nest are kept apart). An exact footprint check
-# comes with the raft footprints of M4.
+# could come later; supported parts are laid out by their raft's bounding box.
 use v5.36;
 use JSON::PP ();
 use File::Basename qw(dirname);

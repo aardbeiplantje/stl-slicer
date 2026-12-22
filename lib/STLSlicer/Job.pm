@@ -158,40 +158,72 @@ sub plan (%o) {
                        orient => $c->{orient} // 'auto', (defined $c->{cosmetic} ? (cosmetic => $c->{cosmetic}) : ()),
                        (defined $c->{at} ? (at => $c->{at}) : ()) };
     }
-    my %an;
+    # orientation per part first, then supports where it needs them (M4), then the plate
+    my (%an, @chosen, @sup);
+    for my $i (0 .. $#parts) {
+        my $pt = $parts[$i];
+        my $a = $an{ $pt->{stl} } //= STLSlicer::Orient::analyse($pt->{stl}, $p);
+        my $want = delete $pt->{orient};
+        my $cos = delete $pt->{cosmetic};
+        my $j;
+        # with presupported models, "auto" may pick a candidate that "needs supports" (they are in the mesh)
+        if ($supports eq 'presupported' && $want eq 'auto') {
+            my $cd = eval { STLSlicer::Orient::cosmetic_dirs($cos) } // [];
+            ($j) = grep { !$_->{flags}{needs_drains} && !STLSlicer::Orient::cosmetic_down($_, $cd) } @{ $a->{candidates} };
+        }
+        $j //= eval { STLSlicer::Orient::pick($a, $want, cosmetic => $cos, supports => $supports eq 'auto') };
+        if (!$j) { my $e = $@; die(ref $e ? { %$e, reason => "part $i: $e->{reason}" } : $e) }
+        $chosen[$i] = $j;
+        $parts[$i]{cosmetic_sides} = $cos if defined $cos;
+        if ($supports eq 'auto' && ($j->{flags}{needs_supports} || $j->{flags}{weak_base} || $j->{flags}{needs_drains})) {
+            require STLSlicer::Support;
+            my $out = "$jd/supported_part$i.stl";
+            my $s = STLSlicer::Support::for_part($pt->{stl}, $j, $p, $out);
+            $s->{stl_sha256} = _sha256_file($out);
+            $sup[$i] = $s;
+            if ($s->{clean}) { $pt->{stl} = $out; $pt->{rotate} = [0, 0, 0]; next }
+        }
+        $pt->{rotate} = $j->{rotate};
+    }
+    my @cos_sides = map { delete $_->{cosmetic_sides} } @parts;
     my $inst = STLSlicer::Plate::plan($p, \@parts, gap_mm => $ch->{gap_mm},
-        info => sub ($stl, $rot) { STLSlicer::mesh_info($stl, $rot) },
-        orient => sub ($stl, $want, $cosmetic) {
-            my $a = $an{$stl} //= STLSlicer::Orient::analyse($stl, $p);
-            # with presupported models, "auto" may pick a candidate that "needs supports" (they are in the mesh)
-            if ($supports eq 'presupported' && $want eq 'auto') {
-                my $cos = STLSlicer::Orient::cosmetic_dirs($cosmetic);
-                my ($b) = grep { !$_->{flags}{needs_drains} && !STLSlicer::Orient::cosmetic_down($_, $cos) } @{ $a->{candidates} };
-                return $b if $b;
-            }
-            STLSlicer::Orient::pick($a, $want, cosmetic => $cosmetic);
-        });
+        info => sub ($stl, $rot) { STLSlicer::mesh_info($stl, $rot) });
 
-    # verify: every placed part as oriented
+    # verify: every placed part as oriented (and supported)
     my (@vparts, @problems, @risks);
     my $load = 0;
+    my $hours = 0;
     for my $k (0 .. $#$inst) {
         my $in = $inst->[$k];
-        my $j = $in->{orient};
-        $load += $j->{metrics}{peak_load_mm2};
-        my $need_sup = $j->{flags}{needs_supports} || $j->{flags}{weak_base};
-        if ($need_sup && $supports ne 'presupported') {
-            push @problems, "part $in->{part}" . ($in->{copy} > 1 ? " copy $in->{copy}" : '') . " needs supports in orientation $j->{id}; stl2goo adds none yet (M4)";
+        my $i = $in->{part};
+        my $j = $chosen[$i];
+        my $s = $sup[$i];
+        my $label = "part $i" . ($in->{copy} > 1 ? " copy $in->{copy}" : '');
+        my $use = ($s && $s->{clean}) ? $s->{check} : $j;     # flags, risks and hours of what is printed
+        $load += $use->{metrics}{peak_load_mm2};
+        $hours = $use->{hours} if $use->{hours} > $hours;
+        if ($s && !$s->{clean}) {
+            my @left = grep { $s->{check}{flags}{$_} } qw(needs_supports needs_drains weak_base);
+            push @problems, "$label: supports in orientation $j->{id} did not fix it (" . join(', ', map { s/_/ /gr } @left) . "); choose another orientation";
+        } elsif (!$s) {
+            if (($j->{flags}{needs_supports} || $j->{flags}{weak_base}) && $supports eq 'none') {
+                push @problems, "$label needs supports in orientation $j->{id}; supports 'none' was chosen";
+            }
+            if ($j->{flags}{needs_drains}) {
+                push @problems, sprintf("%s traps %.1f ml of resin in orientation %s; drain holes come with M5 (or let supports lift it: supports 'auto')", $label, $j->{metrics}{trapped_ml}, $j->{id});
+            }
         }
-        if ($j->{flags}{needs_drains}) {
-            push @problems, sprintf("part %d traps %.1f ml of resin in orientation %s; drain holes come with M5", $in->{part}, $j->{metrics}{trapped_ml}, $j->{id});
+        unless ($in->{copy} > 1) {
+            push @risks, map { "part $i: $_" } @{ $use->{risks} };
+            push @risks, sprintf("part %d: %d support(s) stand on the part itself and leave marks there", $i, $s->{on_part}) if $s && $s->{clean} && $s->{on_part};
         }
-        push @risks, map { "part $in->{part}: $_" } @{ $j->{risks} } unless $in->{copy} > 1;
-        push @vparts, { part => $in->{part}, copy => $in->{copy}, stl => $in->{stl}, (defined $in->{name} ? (name => $in->{name}) : ()),
+        push @vparts, { part => $i, copy => $in->{copy}, stl => $in->{stl}, (defined $in->{name} ? (name => $in->{name}) : ()),
                         orient => $j->{id}, label => $j->{label}, rotate => $in->{rotate}, at => [map { 0 + sprintf('%.4f', $_) } @{ $in->{at} }],
                         z_mm => $in->{z_mm}, size_mm => [map { 0 + sprintf('%.3f', $_) } @{ $in->{size} }],
                         score => $j->{score}, flags => $j->{flags}, metrics => $j->{metrics},
-                        cosmetic => $parts[$in->{part}]{cosmetic} // [] };
+                        cosmetic => $cos_sides[$i] // [],
+                        ($s ? (supports => { map { ($_ => $s->{$_}) } qw(clean lift_mm points by_reason on_part raft_mm2 support_ml cell_mm stl_sha256 tried check) },
+                               ($s->{clean} ? (rotate_source => $j->{rotate}, source_stl => $job->{parts}[$i]{stl}) : ())) : ()) };
     }
     my %u; @problems = grep { !$u{$_}++ } @problems;
     push @risks, sprintf("plate: up to %.0f mm2 pulled at one peel if the parts' peaks coincide (sum of per-part peaks)", $load) if @$inst > 1;
@@ -203,7 +235,7 @@ sub plan (%o) {
         placed => \@vparts,
         verify => { clean => @problems ? JSON::PP::false : JSON::PP::true, problems => \@problems, risks => \@risks },
         notes => defined $ch->{notes} ? "$ch->{notes}" : '',
-        hours => 0 + sprintf('%.2f', (sort { $b <=> $a } map { $_->{orient}{hours} } @$inst)[0]),
+        hours => 0 + sprintf('%.2f', $hours),
     };
     $plan->{plan_hash} = plan_hash($plan);
     _write_json("$jd/plan.json", $plan);
@@ -211,7 +243,7 @@ sub plan (%o) {
     my %done;
     for my $v (@vparts) {
         next if $done{ $v->{part} }++;
-        my $rgb = STLSlicer::render_rgb($v->{stl}, STLSlicer::Plate::rotation_matrix($v->{rotate}), 320, 320);
+        my $rgb = STLSlicer::render_rgb($v->{stl}, (grep({ $_ != 0 } @{ $v->{rotate} }) ? STLSlicer::Plate::rotation_matrix($v->{rotate}) : undef), 320, 320);
         STLSlicer::Orient::write_png("$jd/renders/plan_part$v->{part}.png", 320, 320, $rgb);
     }
     require STLSlicer::Report;
@@ -231,6 +263,11 @@ sub export (%o) {
     _refuse("the plan did not verify clean: " . join('; ', @{ $plan->{verify}{problems} }), $plan->{verify}{problems}) unless $plan->{verify}{clean};
     for my $i (0 .. $#{ $plan->{inputs} }) {
         _refuse("part $i changed since the plan; plan again") unless $plan->{inputs}[$i]{sha256} eq $job->{parts}[$i]{sha256};
+    }
+    for my $v (@{ $plan->{placed} }) {
+        next unless $v->{supports} && $v->{supports}{clean};
+        _refuse("part $v->{part}: the supported part file '$v->{stl}' is gone or changed since the plan; plan again")
+            unless -f $v->{stl} && _sha256_file($v->{stl}) eq $v->{supports}{stl_sha256};
     }
     my $p = $o{params};
     $p->{created} = $plan->{created};

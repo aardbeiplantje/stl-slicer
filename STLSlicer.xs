@@ -123,6 +123,41 @@ static HV *stats_hv(pTHX_ const ss_stats *st, const ss_mesh *m) {
     return r;
 }
 
+static HV *metrics_hv(pTHX_ const ss_orient_metrics *xp) {
+    const ss_orient_metrics x = *xp;
+    HV *h = newHV();
+#define PUTN(k) hv_stores(h, #k, newSVnv(x.k))
+    PUTN(cell_mm); PUTN(height_mm); PUTN(size_x); PUTN(size_y);
+    PUTN(base_area_mm2); PUTN(max_solid_mm2); PUTN(overhang_mm2); PUTN(ceiling_mm2);
+    PUTN(island_mm2); PUTN(max_cup_mm2); PUTN(max_cup_z_mm); PUTN(cup_z0_mm); PUTN(cup_z1_mm);
+    PUTN(cup_mm3); PUTN(peak_load_mm2); PUTN(peak_load_z_mm); PUTN(trapped_mm3);
+    PUTN(unsupported_mm2); PUTN(max_cantilever_mm); PUTN(base_pocket_mm2); PUTN(shallow_mm2);
+#undef PUTN
+    hv_stores(h, "islands", newSViv(x.islands));
+    AV *il = newAV();
+    for (int k = 0; k < x.islands && k < SS_ORIENT_MAX_ISLANDS; k++) {
+        HV *ih = newHV();
+        hv_stores(ih, "z_mm", newSVnv(x.island[k].z_mm));
+        hv_stores(ih, "area_mm2", newSVnv(x.island[k].area_mm2));
+        hv_stores(ih, "x_mm", newSVnv(x.island[k].x_mm));
+        hv_stores(ih, "y_mm", newSVnv(x.island[k].y_mm));
+        av_push(il, newRV_noinc((SV *)ih));
+    }
+    hv_stores(h, "island_list", newRV_noinc((SV *)il));
+    return h;
+}
+
+static void orient_opts_hv(pTHX_ HV *opts, ss_orient_opts *o) {
+    o->cell_mm = h_num(aTHX_ opts, "cell_mm", o->cell_mm);
+    o->max_cells = (size_t)h_num(aTHX_ opts, "max_cells", (double)o->max_cells);
+    o->overhang_deg = h_num(aTHX_ opts, "overhang_deg", o->overhang_deg);
+    o->ceiling_deg = h_num(aTHX_ opts, "ceiling_deg", o->ceiling_deg);
+    o->cantilever_mm = h_num(aTHX_ opts, "cantilever_mm", o->cantilever_mm);
+    o->base_zone_mm = h_num(aTHX_ opts, "base_zone_mm", o->base_zone_mm);
+    o->slope_deg = h_num(aTHX_ opts, "slope_deg", o->slope_deg);
+    o->slope_window_mm = h_num(aTHX_ opts, "slope_window_mm", o->slope_window_mm);
+}
+
 MODULE = STLSlicer    PACKAGE = STLSlicer
 
 PROTOTYPES: DISABLE
@@ -218,14 +253,7 @@ _orient(stl, rotations, opts)
     /* evaluate each rotation (9 numbers, or undef = as is); returns [ \%metrics, ... ] */
     char err[SS_ERRLEN]; ss_mesh m; ss_orient_opts o;
     ss_orient_opts_default(&o);
-    o.cell_mm = h_num(aTHX_ opts, "cell_mm", o.cell_mm);
-    o.max_cells = (size_t)h_num(aTHX_ opts, "max_cells", (double)o.max_cells);
-    o.overhang_deg = h_num(aTHX_ opts, "overhang_deg", o.overhang_deg);
-    o.ceiling_deg = h_num(aTHX_ opts, "ceiling_deg", o.ceiling_deg);
-    o.cantilever_mm = h_num(aTHX_ opts, "cantilever_mm", o.cantilever_mm);
-    o.base_zone_mm = h_num(aTHX_ opts, "base_zone_mm", o.base_zone_mm);
-    o.slope_deg = h_num(aTHX_ opts, "slope_deg", o.slope_deg);
-    o.slope_window_mm = h_num(aTHX_ opts, "slope_window_mm", o.slope_window_mm);
+    orient_opts_hv(aTHX_ opts, &o);
     if (ss_mesh_load(&m, stl, err)) croak("%s\n", err);
     AV *res = newAV();
     SSize_t n = av_len(rotations) + 1;
@@ -235,28 +263,75 @@ _orient(stl, rotations, opts)
         if (rc < 0) { ss_mesh_free(&m); SvREFCNT_dec((SV *)res); croak("rotation %ld must have 9 numbers\n", (long)i); }
         ss_orient_metrics x;
         if (ss_orient_eval(&m, rc > 0 ? r : NULL, &o, &x, err)) { ss_mesh_free(&m); SvREFCNT_dec((SV *)res); croak("%s\n", err); }
-        HV *h = newHV();
-#define PUTN(k) hv_stores(h, #k, newSVnv(x.k))
-        PUTN(cell_mm); PUTN(height_mm); PUTN(size_x); PUTN(size_y);
-        PUTN(base_area_mm2); PUTN(max_solid_mm2); PUTN(overhang_mm2); PUTN(ceiling_mm2);
-        PUTN(island_mm2); PUTN(max_cup_mm2); PUTN(max_cup_z_mm); PUTN(cup_z0_mm); PUTN(cup_z1_mm);
-        PUTN(cup_mm3); PUTN(peak_load_mm2); PUTN(peak_load_z_mm); PUTN(trapped_mm3);
-        PUTN(unsupported_mm2); PUTN(max_cantilever_mm); PUTN(base_pocket_mm2); PUTN(shallow_mm2);
-#undef PUTN
-        hv_stores(h, "islands", newSViv(x.islands));
-        AV *il = newAV();
-        for (int k = 0; k < x.islands && k < SS_ORIENT_MAX_ISLANDS; k++) {
-            HV *ih = newHV();
-            hv_stores(ih, "z_mm", newSVnv(x.island[k].z_mm));
-            hv_stores(ih, "area_mm2", newSVnv(x.island[k].area_mm2));
-            hv_stores(ih, "x_mm", newSVnv(x.island[k].x_mm));
-            hv_stores(ih, "y_mm", newSVnv(x.island[k].y_mm));
-            av_push(il, newRV_noinc((SV *)ih));
-        }
-        hv_stores(h, "island_list", newRV_noinc((SV *)il));
+        HV *h = metrics_hv(aTHX_ &x);
         av_push(res, newRV_noinc((SV *)h));
     }
     ss_mesh_free(&m);
+    RETVAL = newRV_noinc((SV *)res);
+  OUTPUT:
+    RETVAL
+
+SV *
+_supports(stl, rotation, sopts, oopts, out_stl)
+    const char *stl
+    SV *rotation
+    HV *sopts
+    HV *oopts
+    SV *out_stl
+  CODE:
+    /* plan and build supports for the rotated part; write the supported part
+     * (plate frame: z = 0 is the plate) to out_stl when given; check it.
+     * Returns { points => [...], info => {...}, check => \%metrics } */
+    char err[SS_ERRLEN]; ss_mesh m, all; double r[9];
+    ss_support_opts so; ss_orient_opts oo;
+    ss_support_opts_default(&so); ss_orient_opts_default(&oo);
+#define SN(k) so.k = h_num(aTHX_ sopts, #k, so.k)
+    SN(cell_mm); SN(cantilever_mm); SN(slope_deg); SN(slope_window_mm); SN(base_zone_mm);
+    SN(lift_mm); SN(raft_mm); SN(raft_margin_mm); SN(tip_d_mm); SN(tip_len_mm); SN(tip_depth_mm);
+    SN(shaft_d_mm); SN(base_d_mm); SN(base_len_mm);
+#undef SN
+    so.max_cells = (size_t)h_num(aTHX_ sopts, "max_cells", (double)so.max_cells);
+    so.max_points = (int)h_num(aTHX_ sopts, "max_points", so.max_points);
+    so.min_tips = (int)h_num(aTHX_ sopts, "min_tips", so.min_tips);
+    orient_opts_hv(aTHX_ oopts, &oo);
+    int rc = get_rot(aTHX_ rotation, r);
+    if (rc < 0) croak("rotation must have 9 numbers\n");
+    if (ss_mesh_load(&m, stl, err)) croak("%s\n", err);
+    if (rc > 0) ss_mesh_rotate(&m, r);
+    ss_mesh_bounds(&m);
+    ss_support_pt *pts = NULL; ss_support_info info;
+    if (ss_support_plan(&m, &so, &pts, &info, err)) { ss_mesh_free(&m); croak("%s\n", err); }
+    memset(&all, 0, sizeof all);
+    if (ss_support_build(&m, pts, info.npts, &so, &all, &info, err)) { free(pts); ss_mesh_free(&m); croak("%s\n", err); }
+    ss_mesh_free(&m);
+    if (SvOK(out_stl) && ss_mesh_save_stl(&all, SvPV_nolen(out_stl), err)) { free(pts); ss_mesh_free(&all); croak("%s\n", err); }
+    ss_orient_metrics x;
+    if (ss_support_check(&all, &info, &oo, &x, err)) { free(pts); ss_mesh_free(&all); croak("%s\n", err); }
+    HV *res = newHV(), *ih = newHV();
+    AV *pa = newAV();
+    static const char *reasons[6] = {"", "island", "cantilever", "shallow", "base", "peel"};
+    for (size_t i = 0; i < info.npts; i++) {
+        HV *ph = newHV();
+        hv_stores(ph, "x", newSVnv(pts[i].x)); hv_stores(ph, "y", newSVnv(pts[i].y));
+        hv_stores(ph, "z_top", newSVnv(pts[i].z_top)); hv_stores(ph, "z_base", newSVnv(pts[i].z_base));
+        hv_stores(ph, "reason", newSVpv(reasons[pts[i].reason], 0));
+        hv_stores(ph, "on_part", newSViv(pts[i].on_part));
+        av_push(pa, newRV_noinc((SV *)ph));
+    }
+    hv_stores(ih, "cell_mm", newSVnv(info.cell_mm));
+    hv_stores(ih, "points", newSViv((IV)info.npts));
+    hv_stores(ih, "island", newSViv(info.by_reason[1])); hv_stores(ih, "cantilever", newSViv(info.by_reason[2]));
+    hv_stores(ih, "shallow", newSViv(info.by_reason[3])); hv_stores(ih, "base", newSViv(info.by_reason[4]));
+    hv_stores(ih, "peel", newSViv(info.by_reason[5]));
+    hv_stores(ih, "on_part", newSViv(info.on_part));
+    hv_stores(ih, "raft_mm2", newSVnv(info.raft_mm2));
+    hv_stores(ih, "lift_mm", newSVnv(so.lift_mm > 0 ? ceil(so.lift_mm / info.cell_mm - 1e-9) * info.cell_mm : 0));
+    hv_stores(ih, "volume_mm3", newSVnv(ss_mesh_volume(&all)));
+    hv_stores(ih, "size", vec3(aTHX_ (double[3]){all.max[0] - all.min[0], all.max[1] - all.min[1], all.max[2] - all.min[2]}));
+    hv_stores(res, "points", newRV_noinc((SV *)pa));
+    hv_stores(res, "info", newRV_noinc((SV *)ih));
+    hv_stores(res, "check", newRV_noinc((SV *)metrics_hv(aTHX_ &x)));
+    free(pts); ss_mesh_free(&all);
     RETVAL = newRV_noinc((SV *)res);
   OUTPUT:
     RETVAL

@@ -18,10 +18,11 @@ Status: M1 done (STL → GOO works, not yet test-printed). Date: 2026-12-22.
 | 2026-12-22 | **M2 engine side**: job dirs with `stl2goo inspect` (parts, hashes, ranked orientations, renders), `plan` (choices JSON: per-part orient/cosmetic/at, supports, hollow, gap, notes → layout, verify, `plan.json`, `plan_hash`, `report.html` with the single human check written from engine flags), `export` (only with the current hash of a clean plan, inputs unchanged), `replay` (byte-identical rebuild). **Slicer ~2.6× faster**, byte-identical output: runs between span edges instead of per pixel, edge table kept in x order (whistle 22 → 9 s, maze plate 88 → 31 s). 176 tests. |
 | 2026-12-22 | aicli `main` (c53174a) now has per-tool job timeouts (`timeout =>`, `AI_<TOOL>_TIMEOUT`) and several offered files per result (`[aicli file]` lines), §8.2 items 1–2. Still open there: live progress lines, GPU devices in compose. |
 | 2026-12-22 | **M2 aicli patch** (`aicli/0001-slice-tools.patch` against aicli fbf20e7, `git am`): job tools `slice_inspect`, `slice_plan`, `slice_export` run `stl2goo` through `tools::_run`, paths through `_path`, refusals back with their options, renders/report/.goo offered as `[aicli file]` lines. Offered only when stl2goo is found (`AI_STL2GOO` or PATH). aicli test `t/206_slice_tools.t`: 62 tests (stand-in program, plus a cube through all three steps with the real engine). aicli's own suite: no new failures. Not applied to aicli `main` yet. |
+| 2026-12-22 | **M4 v0 (supports)** (§5.5): `src/support.c` plans tips layer by layer on a voxel grid (islands, cantilever beyond 3 mm, shallow overhangs over the flag limit, peel load of a lifted part) with a greedy cover, builds base cone + shaft + tip cone (12-sided, literal corner table) and a convex-hull raft as closed meshes that union with the part under the non-zero rule, and checks the supported part with the orientation measures on the same grid. `plan` (supports auto) tries the part on the plate first, then lifted 5 mm on a raft; the supported part is a binary STL in the job dir, its sha256 in the plan, checked by export. `auto` orientation falls back to the best candidate that needs supports. Report: how many supports and why, lift/raft, marks, resin. The maze cover with its relief kept up (+z cosmetic): tilted 45°, 8 supports, raft 680 mm², 0.8 ml, check clean, 3358 layers in 10 s, replay identical. The whistle as given: 0 supports. Whistle slice byte-identical to before. 221 tests. |
 
 Next: apply the aicli patch and run the model eval (§8.5) on the user's
-machine; a test print of the re-sliced whistle; M4 (supports) and M5
-(hollowing, drains) in the engine.
+machine; a test print of the re-sliced whistle and of a supported part; M5
+(hollowing, drain holes) in the engine.
 
 ## 1. Goal
 
@@ -305,6 +306,33 @@ preference, support contact on cosmetic faces (M4).
   mesh. That avoids mesh CSG.
 
 ### 5.5 Supports (the core R&D item)
+**Built (M4 v0, 2026-12-22)**: `src/support.c`, `lib/STLSlicer/Support.pm`,
+`plan` with `supports: auto`.
+
+- Planning grid: cell max(0.5 mm, diagonal / cbrt(8M)), the part in its print
+  orientation. Per layer, what holds a cell is solid or a support column in
+  the layer below; cells further than 3 mm from that (3-4 chamfer) get tips,
+  islands being the case with nothing in reach. Long shallow overhangs (< 25°
+  over 2 mm) get tips only when the part is over the 1000 mm² flag. Greedy
+  cover: at the first uncovered cell in scan order, the tip goes to the cell
+  within 0.7 × reach that covers most uncovered cells; it touches the
+  underside of its solid run, and its foot is the plate/raft or, when the part
+  is below, the part (flagged in the report: it marks that surface).
+- Lift: on the plate first (only roofs within 1 mm of the plate are left as
+  pockets); if the check is not clean (weak base, trapped resin, still
+  unsupported), lifted 5 mm (whole cells) on a raft, with the whole bottom
+  layer on tips and at least `peak load × 0.002 / tip area` tips on the raft
+  (more spread farthest-first over the underside). Lifting also vents a
+  cavity that the plate would seal.
+- Geometry: base cone Ø3 → shaft Ø1 → tip cone Ø0.4, 0.2 mm into the part;
+  a smaller foot on the part; raft 1 mm, the convex hull of the bases + 2 mm.
+  Closed 12-sided shells in the part's winding, unioned by the rasterizer.
+- Verify: the orientation measures of part + supports on the planning grid
+  (`ss_support_check`); the plan is clean only with no islands, nothing
+  unsupported, no trapped resin and no weak base.
+
+The design below is the full target; what v0 leaves out is listed under M4 in §10.
+
 Principle: **support what would actually fail, and nothing else.** Analysis
 works layer by layer on the final raster, not on face angles:
 
@@ -696,6 +724,11 @@ general VLMs.
    score, `orient` command with renders, `--orient auto`, `cosmetic`. The
    model's pick arrives with M2.
 5. **M4 – supports**: island and cantilever model, routing, raft, verify loop.
+   **v0 done 2026-12-22** (§5.5 as built). Open: routing around the part
+   instead of standing on it, branching, avoiding cosmetic faces for tips,
+   tip size from the load, raft chamfer, exact footprints in the layout, a
+   full-resolution check of each tip's contact, and calibrating
+   `tip_area_per_load` and the cantilever limit from prints (§8.4).
 6. **M5 – hollowing (always offered), drain holes, cup detection.**
 7. **M6 – profiles from datasheets** (`slice_profile`), thicker bottom layers
    after the firmware test, adaptive lift.

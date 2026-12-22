@@ -54,9 +54,32 @@ is_deeply $j->{files}, [$j->{goo}], 'the goo is listed as a file to offer';
 is $rc, 0, 'replay';
 ok $j->{identical}, 'replay rebuilds the same bytes';
 
-# a plan that does not verify cannot be exported
+# supports (M4): the mushroom as given gets supports under its cap, and exports
 ($rc, $j) = run_cli('plan', '--job', $J, '--choices', '{"parts":[{"orient":"c0"},{"orient":"c0"}],"supports":"auto"}');
-is $rc, 0, 'plan with the mushroom as given';
+is $rc, 0, 'plan with the mushroom as given, supports auto';
+ok $j->{clean}, '... verifies clean with supports' or diag explain $j->{problems};
+my $sp = $j->{placed}[1]{supports};
+ok $sp && $sp->{points} > 0, "... $sp->{points} support points" or diag explain $j->{placed}[1];
+is $sp->{lift_mm}, 0, '... standing on its stem (no raft)';
+is $sp->{by_reason}{base}, 0, '... no base supports when on the plate';
+ok !$j->{placed}[0]{supports}, '... the cup gets none';
+like $j->{placed}[1]{stl}, qr/supported_part1\.stl\z/, '... sliced from the supported part file';
+ok !grep({ /needs supports/ } @{ $j->{risks} }), '... no "needs supports" risk left';
+my $h2 = $j->{plan_hash};
+($rc, my $j3) = run_cli('plan', '--job', $J, '--choices', '{"parts":[{"orient":"c0"},{"orient":"c0"}],"supports":"auto"}');
+is $j3->{plan_hash}, $h2, '... the same plan hash again (deterministic supports)';
+($rc, $j3) = run_cli('export', '--job', $J, '--plan-hash', $h2);
+is $rc, 0, '... exports' or diag explain $j3;
+($rc, $j3) = run_cli('replay', '--job', $J);
+ok $j3->{identical}, '... replay identical';
+{ open my $fh, '>>:raw', "$J/supported_part1.stl"; print $fh "x"; close $fh }
+($rc, $j3) = run_cli('export', '--job', $J, '--plan-hash', $h2);
+is $rc, 2, 'a changed supported part file is refused';
+like $j3->{error}{reason}, qr/changed since the plan/, '... saying why';
+
+# a plan that does not verify cannot be exported
+($rc, $j) = run_cli('plan', '--job', $J, '--choices', '{"parts":[{"orient":"c0"},{"orient":"c0"}],"supports":"none"}');
+is $rc, 0, 'plan with the mushroom as given, no supports';
 ok !$j->{clean}, '... does not verify';
 like join(' ', @{ $j->{problems} }), qr/part 1 needs supports/, '... the mushroom needs supports';
 ($rc, $j) = run_cli('export', '--job', $J, '--plan-hash', $j->{plan_hash});

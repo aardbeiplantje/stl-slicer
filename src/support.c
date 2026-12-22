@@ -1,0 +1,452 @@
+/* Supports (PLAN.md §5.5, M4 v0): plan support points on a voxel grid of the
+ * part, then build them as closed meshes.
+ *
+ * Planning, layer by layer from the bottom (the part in its print orientation):
+ *   - what holds layer n: solid of layer n-1 and support columns;
+ *   - a solid cell further than cantilever_mm from that (3-4 chamfer, through
+ *     air) needs a tip; an island is the case with nothing in reach;
+ *   - with slope_deg > 0, a cell further than window * cot(slope) from what was
+ *     there slope_window_mm lower needs one too (a long shallow overhang);
+ *   - greedy: at the first uncovered cell in scan order, the tip goes to the
+ *     cell near it (within 0.7 x reach) that covers most uncovered cells; every
+ *     cell within reach of a tip is covered. The tip touches the underside of
+ *     the solid run it is in; its foot is the plate (or raft), or the part
+ *     below (flagged: it marks that surface).
+ * Lifted (lift_mm > 0), the whole bottom layer is held by tips on a raft, and
+ * the whole peel load goes through the tips: with min_tips, more tips are
+ * added on the part's underside (cells with open space down to the raft),
+ * each at the cell farthest (in x/y) from every tip so far.
+ * On the plate (lift_mm = 0), roofs within base_zone_mm of the plate are left
+ * alone (pockets, as in orient.c) and only islands there get tips.
+ *
+ * Building: each support is a base cone, a shaft and a tip cone that goes
+ * tip_depth_mm into the part; 12-sided, with the corner table as literals so
+ * the output does not depend on libm. The raft is the convex hull of the base
+ * cones plus a margin, extruded. The shells overlap the part and each other,
+ * and the rasterizer's non-zero winding rule unions them.
+ * No threads, fixed scan orders: deterministic. */
+#include "stlslice.h"
+#include "internal.h"
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+
+void ss_support_opts_default(ss_support_opts *o) {
+    o->cell_mm = 0;
+    o->max_cells = 8000000;
+    o->cantilever_mm = 3.0;
+    o->slope_deg = 25;
+    o->slope_window_mm = 2.0;
+    o->base_zone_mm = 1.0;
+    o->lift_mm = 0;
+    o->raft_mm = 1.0;
+    o->raft_margin_mm = 2.0;
+    o->tip_d_mm = 0.4;
+    o->tip_len_mm = 2.0;
+    o->tip_depth_mm = 0.2;
+    o->shaft_d_mm = 1.0;
+    o->base_d_mm = 3.0;
+    o->base_len_mm = 1.0;
+    o->max_points = 5000;
+    o->min_tips = 0;
+}
+
+static double plan_cell(const ss_mesh *m, const ss_support_opts *o) {
+    if (o->cell_mm > 0) return o->cell_mm;
+    double dx = m->max[0] - m->min[0], dy = m->max[1] - m->min[1], dz = m->max[2] - m->min[2];
+    double c = sqrt(dx * dx + dy * dy + dz * dz) / cbrt((double)o->max_cells);
+    c = ceil(c * 100) / 100;
+    return c < 0.5 ? 0.5 : c;
+}
+
+static int push_pt(ss_support_pt **pts, size_t *n, size_t *cap, ss_support_pt p, char *err) {
+    if (*n == *cap) {
+        size_t nc = *cap ? *cap * 2 : 64;
+        ss_support_pt *np = realloc(*pts, nc * sizeof *np);
+        if (!np) { snprintf(err, SS_ERRLEN, "out of memory (support points)"); return -1; }
+        *pts = np; *cap = nc;
+    }
+    (*pts)[(*n)++] = p;
+    return 0;
+}
+
+int ss_support_plan(const ss_mesh *m0, const ss_support_opts *o, ss_support_pt **pts_out,
+                    ss_support_info *info, char *err) {
+    memset(info, 0, sizeof *info);
+    *pts_out = NULL;
+    double c = plan_cell(m0, o);
+    double lift = o->lift_mm > 0 ? ceil(o->lift_mm / c - 1e-9) * c : 0;   /* whole cells: the check samples the same layers */
+    double ox = m0->min[0] - 2 * c, oy = m0->min[1] - 2 * c;
+    int gw = (int)ceil((m0->max[0] - ox) / c) + 2, gh = (int)ceil((m0->max[1] - oy) / c) + 2;
+    double H = m0->max[2] - m0->min[2];
+    int nz = (int)ceil(H / c); if (nz < 1) nz = 1;
+    size_t plane = (size_t)gw * gh, N = plane * nz;
+    info->cell_mm = c; info->origin_x = ox; info->origin_y = oy;
+    if (N > o->max_cells * 2 + plane * 4) { snprintf(err, SS_ERRLEN, "support grid too large (%zu cells)", N); return -1; }
+
+    ss_mesh m; memset(&m, 0, sizeof m);
+    if (ss_mesh_append(&m, m0, err)) return -1;
+    ss_mesh_translate(&m, -ox, -oy, -m0->min[2]);
+    uint8_t *g = calloc(N, 1), *S = calloc(N, 1), *cand = calloc(plane, 1), *cov = calloc(plane, 1), *lab = calloc(plane, 1);
+    int32_t *dist = malloc(plane * sizeof *dist), *dist2 = malloc(plane * sizeof *dist2), *stack = malloc(plane * sizeof *stack);
+    ss_support_pt *pts = NULL; size_t np = 0, cap = 0;
+    ss_raster *r = NULL;
+    int rc = -1;
+    if (!g || !S || !cand || !cov || !lab || !dist || !dist2 || !stack) { snprintf(err, SS_ERRLEN, "out of memory (support grid)"); goto done; }
+    {
+        ss_params p; ss_params_default_saturn4(&p);
+        p.res_x = gw; p.res_y = gh; p.size_x = gw * c; p.size_y = gh * c;
+        p.flip_rows = p.flip_cols = 0; p.aa_level = 1; p.layer_mm = c;
+        r = ss_raster_new(&m, &p, err);
+        if (!r) goto done;
+        for (int z = 0; z < nz; z++) {
+            const uint8_t *rle; size_t len;
+            if (ss_raster_layer(r, (z + 1) * c, &rle, &len, NULL, err)) goto done;
+            if (ss_decode_binary(rle, len, g + (size_t)z * plane, plane)) { snprintf(err, SS_ERRLEN, "support: bad raster layer %d", z); goto done; }
+        }
+        ss_raster_free(r); r = NULL;
+    }
+
+    const int32_t INF = INT32_MAX / 2;
+    double reach = o->cantilever_mm / c;                    /* cells */
+    int32_t R3 = (int32_t)floor(reach * 3);                 /* chamfer units */
+    int rr = (int)floor(reach), rw = (int)floor(reach * 0.7);
+    if (rw < 1) rw = 1;
+    int32_t reach2 = (int32_t)floor(reach * reach);
+    int k_win = (int)ceil(o->slope_window_mm / c - 1e-9); if (k_win < 1) k_win = 1;
+    double foot_raft = lift > 0 ? (o->raft_mm > 0 ? o->raft_mm : 0) - lift : 0;
+    int foot_r = (int)floor(o->base_d_mm / 2 / c);           /* cells around the foot checked for the part below */
+
+    for (int n = 0; n < nz; n++) {
+        const uint8_t *L = g + (size_t)n * plane;
+        if (n == 0 && lift <= 0) continue;                  /* on the plate */
+        int base_zone = lift <= 0 && n * c < o->base_zone_mm;
+        memset(cand, 0, plane); memset(cov, 0, plane);
+        /* what holds layer n: solid or a support column in layer n-1 */
+        for (size_t q = 0; q < plane; q++) {
+            int below = n > 0 && (g[(size_t)(n - 1) * plane + q] || S[(size_t)(n - 1) * plane + q]);
+            dist[q] = (L[q] && below) ? 0 : INF;
+        }
+        ss_chamfer(dist, gw, gh);
+        /* islands: 8-connected components with nothing below */
+        memset(lab, 0, plane);
+        for (size_t q = 0; q < plane; q++) {
+            if (!L[q] || lab[q]) continue;
+            int sp = 0, held = 0; size_t first = q;
+            lab[q] = 1; stack[sp++] = (int32_t)q;
+            /* first pass: is any cell held? */
+            size_t cnt = 0;
+            while (sp) {
+                size_t j = (size_t)stack[--sp]; int y = (int)(j / gw), x = (int)(j % gw);
+                cnt++;
+                if (dist[j] == 0) held = 1;
+                for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {
+                    int X = x + dx, Y = y + dy;
+                    if (X < 0 || Y < 0 || X >= gw || Y >= gh) continue;
+                    size_t k = (size_t)Y * gw + X;
+                    if (L[k] && !lab[k]) { lab[k] = 1; stack[sp++] = (int32_t)k; }
+                }
+            }
+            if (held) continue;
+            /* second pass: mark the island's cells */
+            sp = 0; lab[first] = 2; stack[sp++] = (int32_t)first;
+            while (sp) {
+                size_t j = (size_t)stack[--sp]; int y = (int)(j / gw), x = (int)(j % gw);
+                cand[j] = n == 0 ? SS_SUP_BASE : SS_SUP_ISLAND;
+                for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {
+                    int X = x + dx, Y = y + dy;
+                    if (X < 0 || Y < 0 || X >= gw || Y >= gh) continue;
+                    size_t k = (size_t)Y * gw + X;
+                    if (L[k] && lab[k] == 1) { lab[k] = 2; stack[sp++] = (int32_t)k; }
+                }
+            }
+            (void)cnt;
+        }
+        /* cantilever beyond reach (not in the base zone: pocket roofs at the plate) */
+        if (!base_zone)
+            for (size_t q = 0; q < plane; q++)
+                if (L[q] && !cand[q] && dist[q] > R3) cand[q] = SS_SUP_CANTILEVER;
+        /* shallow overhangs over the window */
+        if (o->slope_deg > 0 && n > 0 && !base_zone) {
+            int nb = n - k_win < 0 ? 0 : n - k_win;
+            for (size_t q = 0; q < plane; q++) {
+                int below = g[(size_t)nb * plane + q] || S[(size_t)nb * plane + q];
+                dist2[q] = (L[q] && below) ? 0 : INF;
+            }
+            if (ss_chamfer(dist2, gw, gh)) {
+                double lim = (n - nb) * c / tan(o->slope_deg * M_PI / 180) / c * 3;
+                for (size_t q = 0; q < plane; q++)
+                    if (L[q] && !cand[q] && dist2[q] < INF && dist2[q] > lim) cand[q] = SS_SUP_SHALLOW;
+            }
+        }
+        /* greedy tips */
+        for (size_t q = 0; q < plane; q++) {
+            if (!cand[q] || cov[q]) continue;
+            int qy = (int)(q / gw), qx = (int)(q % gw);
+            int reason = cand[q];
+            /* the tip's cell: in layer n's solid; for holding layer n (island, cantilever, base) one with nothing below */
+            long best = -1; size_t bp = q;
+            for (int y = qy - rw; y <= qy + rw; y++) for (int x = qx - rw; x <= qx + rw; x++) {
+                if (x < 0 || y < 0 || x >= gw || y >= gh) continue;
+                if ((x - qx) * (x - qx) + (y - qy) * (y - qy) > rw * rw) continue;
+                size_t pq = (size_t)y * gw + x;
+                if (!L[pq]) continue;
+                if (reason != SS_SUP_SHALLOW && dist[pq] == 0) continue;
+                long cnt = 0;
+                for (int v = y - rr; v <= y + rr; v++) for (int u = x - rr; u <= x + rr; u++) {
+                    if (u < 0 || v < 0 || u >= gw || v >= gh) continue;
+                    if ((u - x) * (u - x) + (v - y) * (v - y) > reach2) continue;
+                    size_t k = (size_t)v * gw + u;
+                    if (cand[k] && !cov[k]) cnt++;
+                }
+                if (cnt > best) { best = cnt; bp = pq; }
+            }
+            int px = (int)(bp % gw), py = (int)(bp / gw);
+            for (int v = py - rr; v <= py + rr; v++) for (int u = px - rr; u <= px + rr; u++) {
+                if (u < 0 || v < 0 || u >= gw || v >= gh) continue;
+                if ((u - px) * (u - px) + (v - py) * (v - py) > reach2) continue;
+                cov[(size_t)v * gw + u] = 1;
+            }
+            cov[q] = 1;
+            /* contact: the underside of the solid run at (bp, n) */
+            int k = n;
+            while (k > 0 && g[(size_t)(k - 1) * plane + bp]) k--;
+            if (k == 0 && lift <= 0) continue;              /* stands on the plate already */
+            /* foot: the part below (any cell within the base radius), else the plate / raft */
+            int foot = -1;
+            for (int z = k - 1; z >= 0 && foot < 0; z--) {
+                for (int v = py - foot_r; v <= py + foot_r && foot < 0; v++) for (int u = px - foot_r; u <= px + foot_r; u++) {
+                    if (u < 0 || v < 0 || u >= gw || v >= gh) continue;
+                    if ((u - px) * (u - px) + (v - py) * (v - py) > foot_r * foot_r) continue;
+                    if (g[(size_t)z * plane + (size_t)v * gw + u]) { foot = z; break; }
+                }
+            }
+            ss_support_pt sp;
+            sp.x = ox + (px + 0.5) * c; sp.y = oy + (py + 0.5) * c;
+            sp.z_top = k * c;
+            sp.reason = reason;
+            sp.on_part = foot >= 0;
+            sp.z_base = foot >= 0 ? (foot + 1) * c : foot_raft;
+            if (sp.on_part && sp.z_top - sp.z_base < c * 0.5) continue;   /* a gap of less than a cell: holds itself */
+            if ((int)np >= o->max_points) {
+                snprintf(err, SS_ERRLEN, "more than %d support points: choose another orientation", o->max_points);
+                goto done;
+            }
+            if (push_pt(&pts, &np, &cap, sp, err)) goto done;
+            for (int z = foot >= 0 ? foot + 1 : 0; z < k; z++) S[(size_t)z * plane + bp] = 1;
+            info->by_reason[reason]++;
+            if (sp.on_part) info->on_part++;
+            /* a tip in this layer holds layer n where it touches */
+            if (k == n) dist[bp] = 0;
+        }
+    }
+    /* peel load: enough tips on the raft for a lifted part */
+    if (lift > 0 && o->min_tips > 0) {
+        size_t held = 0;
+        for (size_t i = 0; i < np; i++) if (!pts[i].on_part) held++;
+        if (held < (size_t)o->min_tips) {
+            /* the underside: solid cells with air below all the way down (the lowest solid cell of each column) */
+            int32_t *low = malloc(plane * sizeof *low);
+            double *md = malloc(plane * sizeof *md);
+            if (!low || !md) { free(low); free(md); snprintf(err, SS_ERRLEN, "out of memory (support grid)"); goto done; }
+            for (size_t q = 0; q < plane; q++) {
+                low[q] = -1;
+                for (int z = 0; z < nz; z++) if (g[(size_t)z * plane + q]) { low[q] = z; break; }
+                md[q] = INFINITY;
+            }
+            for (size_t i = 0; i < np; i++) {
+                if (pts[i].on_part) continue;
+                double tx = (pts[i].x - ox) / c - 0.5, ty = (pts[i].y - oy) / c - 0.5;
+                for (size_t q = 0; q < plane; q++) {
+                    if (low[q] < 0) continue;
+                    double dx = (double)(q % gw) - tx, dy = (double)(q / gw) - ty, d = dx * dx + dy * dy;
+                    if (d < md[q]) md[q] = d;
+                }
+            }
+            int bad = 0;
+            while (held < (size_t)o->min_tips && !bad) {
+                size_t bq = 0; double bd = -1;
+                for (size_t q = 0; q < plane; q++) if (low[q] >= 0 && md[q] > bd) { bd = md[q]; bq = q; }
+                if (bd < 1) break;                           /* every underside cell has a tip next to it */
+                int px = (int)(bq % gw), py = (int)(bq / gw);
+                ss_support_pt sp;
+                sp.x = ox + (px + 0.5) * c; sp.y = oy + (py + 0.5) * c;
+                sp.z_top = low[bq] * c; sp.z_base = foot_raft; sp.reason = SS_SUP_PEEL; sp.on_part = 0;
+                if ((int)np >= o->max_points) { snprintf(err, SS_ERRLEN, "more than %d support points: choose another orientation", o->max_points); bad = 1; break; }
+                if (push_pt(&pts, &np, &cap, sp, err)) { bad = 1; break; }
+                info->by_reason[SS_SUP_PEEL]++; held++;
+                for (size_t q = 0; q < plane; q++) {
+                    if (low[q] < 0) continue;
+                    double dx = (double)((int)(q % gw) - px), dy = (double)((int)(q / gw) - py), d = dx * dx + dy * dy;
+                    if (d < md[q]) md[q] = d;
+                }
+            }
+            free(low); free(md);
+            if (bad) goto done;
+        }
+    }
+    info->npts = np;
+    *pts_out = pts; pts = NULL;
+    rc = 0;
+done:
+    if (r) ss_raster_free(r);
+    free(pts); free(g); free(S); free(cand); free(cov); free(lab); free(dist); free(dist2); free(stack);
+    ss_mesh_free(&m);
+    return rc;
+}
+
+/* ---- building ---- */
+
+/* corners of a 12-gon, counter-clockwise from +x: literals, so no libm in the output */
+static const double C12[12][2] = {
+    {1, 0}, {0.8660254037844387, 0.5}, {0.5, 0.8660254037844387}, {0, 1},
+    {-0.5, 0.8660254037844387}, {-0.8660254037844387, 0.5}, {-1, 0}, {-0.8660254037844387, -0.5},
+    {-0.5, -0.8660254037844387}, {0, -1}, {0.5, -0.8660254037844387}, {0.8660254037844387, -0.5},
+};
+
+typedef struct { double *v; size_t n, cap; int flip; } tribuf;
+
+static int tri(tribuf *b, const double a[3], const double p[3], const double q[3]) {
+    if (b->n == b->cap) {
+        size_t nc = b->cap ? b->cap * 2 : 1024;
+        double *nv = realloc(b->v, nc * 9 * sizeof *nv);
+        if (!nv) return -1;
+        b->v = nv; b->cap = nc;
+    }
+    double *t = b->v + b->n * 9;
+    const double *B = b->flip ? q : p, *C = b->flip ? p : q;
+    memcpy(t, a, 3 * sizeof *t); memcpy(t + 3, B, 3 * sizeof *t); memcpy(t + 6, C, 3 * sizeof *t);
+    b->n++;
+    return 0;
+}
+
+/* a closed prism between two convex rings (same count, counter-clockwise from above) */
+static int prism(tribuf *b, const double (*bot)[3], const double (*top)[3], int k) {
+    double cb[3] = {0, 0, bot[0][2]}, ct[3] = {0, 0, top[0][2]};
+    for (int i = 0; i < k; i++) { cb[0] += bot[i][0] / k; cb[1] += bot[i][1] / k; ct[0] += top[i][0] / k; ct[1] += top[i][1] / k; }
+    for (int i = 0; i < k; i++) {
+        int j = (i + 1) % k;
+        if (tri(b, cb, bot[j], bot[i]) || tri(b, ct, top[i], top[j]) ||
+            tri(b, bot[i], bot[j], top[j]) || tri(b, bot[i], top[j], top[i])) return -1;
+    }
+    return 0;
+}
+
+static int frustum(tribuf *b, double x, double y, double z0, double r0, double z1, double r1) {
+    double bot[12][3], top[12][3];
+    for (int i = 0; i < 12; i++) {
+        bot[i][0] = x + r0 * C12[i][0]; bot[i][1] = y + r0 * C12[i][1]; bot[i][2] = z0;
+        top[i][0] = x + r1 * C12[i][0]; top[i][1] = y + r1 * C12[i][1]; top[i][2] = z1;
+    }
+    return prism(b, (const double (*)[3])bot, (const double (*)[3])top, 12);
+}
+
+static double cross2(const double *o, const double *a, const double *b) {
+    return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+}
+static int cmp_xy(const void *pa, const void *pb) {
+    const double *a = pa, *b = pb;
+    if (a[0] != b[0]) return a[0] < b[0] ? -1 : 1;
+    if (a[1] != b[1]) return a[1] < b[1] ? -1 : 1;
+    return 0;
+}
+
+/* convex hull (Andrew), counter-clockwise; pts is n x 2, sorted in place; hull gets at most n+1 points */
+static int hull2(double *pts, int n, double *hull) {
+    qsort(pts, (size_t)n, 2 * sizeof *pts, cmp_xy);
+    int k = 0;
+    for (int i = 0; i < n; i++) {
+        while (k >= 2 && cross2(hull + 2 * (k - 2), hull + 2 * (k - 1), pts + 2 * i) <= 0) k--;
+        hull[2 * k] = pts[2 * i]; hull[2 * k + 1] = pts[2 * i + 1]; k++;
+    }
+    for (int i = n - 2, t = k + 1; i >= 0; i--) {
+        while (k >= t && cross2(hull + 2 * (k - 2), hull + 2 * (k - 1), pts + 2 * i) <= 0) k--;
+        hull[2 * k] = pts[2 * i]; hull[2 * k + 1] = pts[2 * i + 1]; k++;
+    }
+    return k > 1 ? k - 1 : k;
+}
+
+int ss_support_build(const ss_mesh *m0, const ss_support_pt *pts, size_t n,
+                     const ss_support_opts *o, ss_mesh *out, ss_support_info *info, char *err) {
+    double c = info->cell_mm > 0 ? info->cell_mm : plan_cell(m0, o);
+    double lift = o->lift_mm > 0 ? ceil(o->lift_mm / c - 1e-9) * c : 0;
+    ss_mesh part; memset(&part, 0, sizeof part);
+    if (ss_mesh_append(&part, m0, err)) return -1;
+    ss_mesh_translate(&part, 0, 0, lift - m0->min[2]);
+    tribuf b = {NULL, 0, 0, ss_mesh_volume(&part) < 0};    /* same winding as the part, so the shells add up */
+    int raft = lift > 0 && o->raft_mm > 0 && n > 0;
+    double rt = o->tip_d_mm / 2, rs = o->shaft_d_mm / 2, rb = o->base_d_mm / 2;
+    double *hp = NULL, *hull = NULL;
+    for (size_t i = 0; i < n; i++) {
+        const ss_support_pt *s = &pts[i];
+        double zt = s->z_top + lift + o->tip_depth_mm;     /* into the part */
+        double zb = s->z_base + lift;
+        if (s->on_part) zb -= o->tip_depth_mm;              /* into the part below */
+        else if (raft) zb -= 0.2;                            /* into the raft */
+        else zb = 0;                                         /* on the plate */
+        double h = zt - zb;
+        if (h <= 0) continue;
+        int bad;
+        double rfoot = s->on_part ? rs * 1.5 : rb;          /* a smaller foot on the part */
+        if (h < o->base_len_mm + o->tip_len_mm) {
+            bad = frustum(&b, s->x, s->y, zb, rfoot, zt, rt);
+        } else {
+            double z1 = zb + o->base_len_mm, z2 = zt - o->tip_len_mm;
+            bad = frustum(&b, s->x, s->y, zb, rfoot, z1, rs) ||
+                  frustum(&b, s->x, s->y, z1 - 0.01, rs, z2 + 0.01, rs) ||
+                  frustum(&b, s->x, s->y, z2, rs, zt, rt);
+        }
+        if (bad) { snprintf(err, SS_ERRLEN, "out of memory (support mesh)"); goto fail; }
+    }
+    info->raft_mm2 = 0;
+    if (raft) {
+        size_t nfoot = 0;
+        for (size_t i = 0; i < n; i++) if (!pts[i].on_part) nfoot++;
+        if (nfoot) {
+            hp = malloc(nfoot * 12 * 2 * sizeof *hp); hull = malloc((nfoot * 12 + 2) * 2 * sizeof *hull);
+            if (!hp || !hull) { snprintf(err, SS_ERRLEN, "out of memory (raft)"); goto fail; }
+            int k = 0; double rr = rb + o->raft_margin_mm;
+            for (size_t i = 0; i < n; i++) {
+                if (pts[i].on_part) continue;
+                for (int j = 0; j < 12; j++) { hp[2 * k] = pts[i].x + rr * C12[j][0]; hp[2 * k + 1] = pts[i].y + rr * C12[j][1]; k++; }
+            }
+            int nh = hull2(hp, k, hull);
+            double (*bot)[3] = malloc((size_t)nh * sizeof *bot), (*top)[3] = malloc((size_t)nh * sizeof *top);
+            if (!bot || !top) { free(bot); free(top); snprintf(err, SS_ERRLEN, "out of memory (raft)"); goto fail; }
+            for (int j = 0; j < nh; j++) {
+                bot[j][0] = top[j][0] = hull[2 * j]; bot[j][1] = top[j][1] = hull[2 * j + 1];
+                bot[j][2] = 0; top[j][2] = o->raft_mm;
+                int jn = (j + 1) % nh;
+                info->raft_mm2 += (hull[2 * j] * hull[2 * jn + 1] - hull[2 * jn] * hull[2 * j + 1]) / 2;
+            }
+            int bad = prism(&b, (const double (*)[3])bot, (const double (*)[3])top, nh);
+            free(bot); free(top);
+            if (bad) { snprintf(err, SS_ERRLEN, "out of memory (raft)"); goto fail; }
+        }
+    }
+    {
+        ss_mesh sup = {b.v, b.n, {0, 0, 0}, {0, 0, 0}};
+        ss_mesh_bounds(&sup);
+        if (ss_mesh_append(out, &part, err) || ss_mesh_append(out, &sup, err)) goto fail;
+    }
+    free(b.v); free(hp); free(hull); ss_mesh_free(&part);
+    return 0;
+fail:
+    free(b.v); free(hp); free(hull); ss_mesh_free(&part);
+    return -1;
+}
+
+/* check a supported part (from ss_support_build) on the grid its supports were planned on */
+int ss_support_check(const ss_mesh *m, const ss_support_info *info, const ss_orient_opts *base,
+                     ss_orient_metrics *out, char *err) {
+    ss_orient_opts o = *base;
+    double c = info->cell_mm;
+    o.cell_mm = c; o.use_origin = 1;
+    double kx = ceil((info->origin_x - (m->min[0] - c)) / c - 1e-9), ky = ceil((info->origin_y - (m->min[1] - c)) / c - 1e-9);
+    if (kx < 0) kx = 0;
+    if (ky < 0) ky = 0;
+    o.origin_x = info->origin_x - kx * c; o.origin_y = info->origin_y - ky * c;
+    return ss_orient_eval(m, NULL, &o, out, err);
+}

@@ -1,0 +1,87 @@
+use v5.36;
+use Test::More;
+use lib 'blib/lib', 'blib/arch', 'lib', 't/lib';
+use File::Path qw(make_path remove_tree);
+use Digest::SHA;
+use STLSlicer;
+use STLSlicer::Orient;
+use STLSlicer::Support;
+use TestSTL qw(box_tris write_stl);
+
+# supports (M4 v0): the planner, the built meshes, the check on the same grid
+my $T = 't/tmp6'; remove_tree($T); make_path($T);
+my $p = { layer_mm => 0.05, exposure_s => 2.6, normal => {} };
+sub sha ($f) { Digest::SHA->new(256)->addfile($f, 'b')->hexdigest }
+sub sup ($stl, %o) { STLSlicer::_supports($stl, undef, { %o }, {}, $o{out}) }
+
+# a cube on the plate: nothing to support
+write_stl("$T/cube.stl", box_tris(0, 0, 0, 10, 10, 10));
+my $r = sup("$T/cube.stl");
+is $r->{info}{points}, 0, 'a cube on the plate gets no supports';
+is $r->{check}{islands}, 0, '... and has no islands';
+
+# a mushroom (8 mm cap edge reach): cantilever supports under the cap, standing on the plate
+write_stl("$T/mush.stl", box_tris(8, 8, 0, 12, 12, 8), box_tris(0, 0, 8, 20, 20, 10));
+$r = sup("$T/mush.stl", out => "$T/mush_sup.stl");
+ok $r->{info}{points} > 0, "mushroom: $r->{info}{points} supports";
+is $r->{info}{cantilever}, $r->{info}{points}, '... all for the cantilever';
+is $r->{info}{on_part}, 0, '... all on the plate';
+ok !grep({ $_->{z_top} != 8 } @{ $r->{points} }), '... all touching the cap underside (z 8)';
+is $r->{check}{unsupported_mm2}, 0, '... nothing unsupported after';
+is $r->{check}{islands}, 0, '... no islands after';
+ok -s "$T/mush_sup.stl" > 84, '... the supported part is written';
+my $h1 = sha("$T/mush_sup.stl");
+sup("$T/mush.stl", out => "$T/mush_sup2.stl");
+is sha("$T/mush_sup2.stl"), $h1, '... byte-identical on a second run';
+my $before = STLSlicer::Orient::evaluate("$T/mush.stl", undef, $p);
+ok $before->{flags}{needs_supports}, '... which needed supports before';
+my $after = STLSlicer::Orient::judge($r->{check}, $p);
+ok !$after->{flags}{needs_supports}, '... and does not after';
+
+# a floating block above a base: island supports standing on the part below
+write_stl("$T/float.stl", box_tris(0, 0, 0, 20, 20, 2), box_tris(5, 5, 6, 9, 9, 8));
+$r = sup("$T/float.stl");
+ok $r->{info}{island} >= 1, 'floating block: island supports';
+is $r->{info}{on_part}, $r->{info}{points}, '... standing on the base below (marks it)';
+is $r->{check}{islands}, 0, '... the island is held';
+is $r->{points}[0]{z_base}, 2, '... the foot on the base top (z 2)';
+
+# lifted on a raft: tips under the whole bottom, the raft is the base
+$r = sup("$T/cube.stl", lift_mm => 5, out => "$T/cube_raft.stl");
+ok $r->{info}{base} > 0, "lifted cube: $r->{info}{base} base supports";
+ok $r->{info}{raft_mm2} > 100, '... on a raft';
+is $r->{info}{lift_mm}, 5, '... lifted 5 mm';
+is $r->{check}{islands}, 0, '... no islands';
+ok $r->{check}{base_area_mm2} > 100, '... the raft is the base';
+my $mi = STLSlicer::mesh_info("$T/cube_raft.stl");
+is sprintf('%.2f', $mi->{min}[2]), '0.00', '... the raft on the plate';
+cmp_ok $mi->{max}[2], '>', 14.99, '... the part above it';
+
+# peel load: more tips on the raft when asked
+my $few = $r->{info}{points};
+$r = sup("$T/cube.stl", lift_mm => 5, min_tips => $few + 5);
+is $r->{info}{peel}, 5, 'min_tips adds peel supports to reach the count';
+
+# the cup as given (open top, sealed bottom) traps nothing; turned over it does; lifted it drains
+write_stl("$T/cup.stl",
+    box_tris(0, 0, 0, 20, 20, 2), box_tris(0, 0, 0, 2, 20, 12), box_tris(18, 0, 0, 20, 20, 12),
+    box_tris(0, 0, 0, 20, 2, 12), box_tris(0, 18, 0, 20, 20, 12));
+my $flip = [1, 0, 0, 0, -1, 0, 0, 0, -1];
+$r = STLSlicer::_supports("$T/cup.stl", $flip, {}, {}, undef);
+cmp_ok $r->{check}{trapped_mm3}, '>', 1000, 'cup upside down on the plate traps resin';
+$r = STLSlicer::_supports("$T/cup.stl", $flip, { lift_mm => 5 }, {}, undef);
+cmp_ok $r->{check}{trapped_mm3}, '<', 100, '... lifted on supports it drains';
+is $r->{check}{islands}, 0, '... and is held';
+
+# for_part: on the plate first, lifted when that is not clean
+my $an = STLSlicer::Orient::analyse("$T/cup.stl", $p);
+my ($down) = grep { $_->{flags}{needs_drains} } @{ $an->{candidates} };
+ok $down, "a cup candidate that traps resin ($down->{id})";
+my $s = STLSlicer::Support::for_part("$T/cup.stl", $down, $p, "$T/cup_sup.stl");
+ok $s->{clean}, '... supports make it clean';
+cmp_ok $s->{lift_mm}, '>', 0, '... by lifting it';
+is scalar @{ $s->{tried} }, 2, '... after trying it on the plate';
+ok !$s->{tried}[0]{clean}, '... which was not clean';
+
+remove_tree($T);
+done_testing;
