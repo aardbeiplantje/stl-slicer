@@ -82,23 +82,69 @@ static SV *vec3(pTHX_ const double *v) {
     return newRV_noinc((SV *)a);
 }
 
+/* read an optional row-major 3x3 rotation; returns 1 if present, -1 if malformed */
+static int get_rot(pTHX_ SV *sv, double r[9]) {
+    if (!sv || !SvOK(sv)) return 0;
+    if (!SvROK(sv) || SvTYPE(SvRV(sv)) != SVt_PVAV) return -1;
+    AV *a = (AV *)SvRV(sv);
+    if (av_len(a) != 8) return -1;
+    for (int k = 0; k < 9; k++) { SV **e = av_fetch(a, k, 0); r[k] = e ? SvNV(*e) : 0; }
+    return 1;
+}
+
+/* load an STL and place it: rotation (about the origin), then the bbox centre at
+ * (at_x, at_y) (default plate centre) and z min at z_mm (default 0). */
+static int load_placed(pTHX_ const char *stl, HV *place, const ss_params *p, ss_mesh *m, char *err) {
+    if (ss_mesh_load(m, stl, err)) return -1;
+    double r[9];
+    SV **rs = place ? hv_fetchs(place, "rotation", 0) : NULL;
+    int rc = get_rot(aTHX_ rs ? *rs : NULL, r);
+    if (rc < 0) { ss_mesh_free(m); snprintf(err, SS_ERRLEN, "rotation must have 9 numbers"); return -1; }
+    if (rc > 0) ss_mesh_rotate(m, r);
+    double at_x = place ? h_num(aTHX_ place, "at_x", p->size_x / 2) : p->size_x / 2;
+    double at_y = place ? h_num(aTHX_ place, "at_y", p->size_y / 2) : p->size_y / 2;
+    double lift = place ? h_num(aTHX_ place, "z_mm", 0) : 0;
+    ss_mesh_translate(m, at_x - (m->min[0] + m->max[0]) / 2, at_y - (m->min[1] + m->max[1]) / 2, lift - m->min[2]);
+    return 0;
+}
+
+static HV *stats_hv(pTHX_ const ss_stats *st, const ss_mesh *m) {
+    HV *r = newHV();
+    hv_stores(r, "layers", newSVuv(st->layers));
+    hv_stores(r, "volume_mm3", newSVnv(st->volume_mm3));
+    hv_stores(r, "base_area_mm2", newSVnv(st->base_area_mm2));
+    hv_stores(r, "max_area_mm2", newSVnv(st->max_area_mm2));
+    hv_stores(r, "max_area_layer", newSVuv(st->max_area_layer));
+    hv_stores(r, "print_time_s", newSVnv(st->print_time_s));
+    hv_stores(r, "file_bytes", newSVnv((NV)st->file_bytes));
+    hv_stores(r, "seconds", newSVnv(st->seconds));
+    hv_stores(r, "min", vec3(aTHX_ m->min));
+    hv_stores(r, "max", vec3(aTHX_ m->max));
+    return r;
+}
+
 MODULE = STLSlicer    PACKAGE = STLSlicer
 
 PROTOTYPES: DISABLE
 
 SV *
-mesh_info(path)
+mesh_info(path, rotation = NULL)
     const char *path
+    SV *rotation
   CODE:
-    char err[SS_ERRLEN]; ss_mesh m;
+    char err[SS_ERRLEN]; ss_mesh m; double r[9];
+    int rc = get_rot(aTHX_ rotation, r);
+    if (rc < 0) croak("rotation must have 9 numbers\n");
     if (ss_mesh_load(&m, path, err)) croak("%s\n", err);
-    HV *r = newHV();
-    hv_stores(r, "triangles", newSVuv(m.ntri));
-    hv_stores(r, "min", vec3(aTHX_ m.min));
-    hv_stores(r, "max", vec3(aTHX_ m.max));
-    hv_stores(r, "volume_mm3", newSVnv(ss_mesh_volume(&m)));
+    double vol = ss_mesh_volume(&m);
+    if (rc > 0) ss_mesh_rotate(&m, r);
+    HV *h = newHV();
+    hv_stores(h, "triangles", newSVuv(m.ntri));
+    hv_stores(h, "min", vec3(aTHX_ m.min));
+    hv_stores(h, "max", vec3(aTHX_ m.max));
+    hv_stores(h, "volume_mm3", newSVnv(vol));
     ss_mesh_free(&m);
-    RETVAL = newRV_noinc((SV *)r);
+    RETVAL = newRV_noinc((SV *)h);
   OUTPUT:
     RETVAL
 
@@ -111,34 +157,54 @@ _slice_goo(stl, out, params, place)
   CODE:
     char err[SS_ERRLEN]; ss_mesh m; ss_params p; ss_stats st;
     to_params(aTHX_ params, &p);
-    if (ss_mesh_load(&m, stl, err)) croak("%s\n", err);
-    /* rotation (row-major 3x3) about the mesh center, then put the bbox center at (at_x, at_y) and z min on the plate */
-    SV **rot = hv_fetchs(place, "rotation", 0);
-    if (rot && SvROK(*rot) && SvTYPE(SvRV(*rot)) == SVt_PVAV) {
-        AV *a = (AV *)SvRV(*rot); double r[9];
-        if (av_len(a) != 8) { ss_mesh_free(&m); croak("rotation must have 9 numbers\n"); }
-        for (int k = 0; k < 9; k++) { SV **e = av_fetch(a, k, 0); r[k] = e ? SvNV(*e) : 0; }
-        ss_mesh_rotate(&m, r);
-    }
-    double at_x = h_num(aTHX_ place, "at_x", p.size_x / 2), at_y = h_num(aTHX_ place, "at_y", p.size_y / 2);
-    double lift = h_num(aTHX_ place, "z_mm", 0);
-    ss_mesh_translate(&m, at_x - (m.min[0] + m.max[0]) / 2, at_y - (m.min[1] + m.max[1]) / 2, lift - m.min[2]);
+    if (load_placed(aTHX_ stl, place, &p, &m, err)) croak("%s\n", err);
     int rc = ss_slice_goo(&m, &p, out, &st, err);
-    HV *r = newHV();
-    if (rc == 0) {
-        hv_stores(r, "layers", newSVuv(st.layers));
-        hv_stores(r, "volume_mm3", newSVnv(st.volume_mm3));
-        hv_stores(r, "base_area_mm2", newSVnv(st.base_area_mm2));
-        hv_stores(r, "max_area_mm2", newSVnv(st.max_area_mm2));
-        hv_stores(r, "max_area_layer", newSVuv(st.max_area_layer));
-        hv_stores(r, "print_time_s", newSVnv(st.print_time_s));
-        hv_stores(r, "file_bytes", newSVnv((NV)st.file_bytes));
-        hv_stores(r, "seconds", newSVnv(st.seconds));
-        hv_stores(r, "min", vec3(aTHX_ m.min));
-        hv_stores(r, "max", vec3(aTHX_ m.max));
-    }
+    HV *r = rc == 0 ? stats_hv(aTHX_ &st, &m) : NULL;
     ss_mesh_free(&m);
-    if (rc) { SvREFCNT_dec((SV *)r); croak("%s\n", err); }
+    if (rc) croak("%s\n", err);
+    RETVAL = newRV_noinc((SV *)r);
+  OUTPUT:
+    RETVAL
+
+SV *
+_slice_parts(out, params, parts)
+    const char *out
+    HV *params
+    AV *parts
+  CODE:
+    /* parts: [ { stl => PATH, place => { rotation, at_x, at_y, z_mm } }, ... ]
+     * Each part is loaded and placed on its own, then all triangles are sliced
+     * as one set (non-zero winding = union). Returns the stats plus per-part
+     * placed bounds in "parts". */
+    char err[SS_ERRLEN]; ss_params p; ss_stats st; ss_mesh all;
+    memset(&all, 0, sizeof all);
+    to_params(aTHX_ params, &p);
+    SSize_t n = av_len(parts) + 1;
+    if (n < 1) croak("no parts\n");
+    AV *pb = newAV();
+    for (SSize_t i = 0; i < n; i++) {
+        SV **e = av_fetch(parts, i, 0);
+        if (!e || !SvROK(*e) || SvTYPE(SvRV(*e)) != SVt_PVHV) { ss_mesh_free(&all); SvREFCNT_dec((SV *)pb); croak("part %ld is not a hash\n", (long)i); }
+        HV *ph = (HV *)SvRV(*e);
+        SV **stl = hv_fetchs(ph, "stl", 0);
+        if (!stl || !SvOK(*stl)) { ss_mesh_free(&all); SvREFCNT_dec((SV *)pb); croak("part %ld has no stl\n", (long)i); }
+        ss_mesh m;
+        if (load_placed(aTHX_ SvPV_nolen(*stl), h_hash(aTHX_ ph, "place"), &p, &m, err)
+            || ss_mesh_append(&all, &m, err)) {
+            if (m.v) ss_mesh_free(&m);
+            ss_mesh_free(&all); SvREFCNT_dec((SV *)pb); croak("%s\n", err);
+        }
+        HV *b = newHV();
+        hv_stores(b, "min", vec3(aTHX_ m.min));
+        hv_stores(b, "max", vec3(aTHX_ m.max));
+        av_push(pb, newRV_noinc((SV *)b));
+        ss_mesh_free(&m);
+    }
+    int rc = ss_slice_goo(&all, &p, out, &st, err);
+    HV *r = rc == 0 ? stats_hv(aTHX_ &st, &all) : NULL;
+    ss_mesh_free(&all);
+    if (rc) { SvREFCNT_dec((SV *)pb); croak("%s\n", err); }
+    hv_stores(r, "parts", newRV_noinc((SV *)pb));
     RETVAL = newRV_noinc((SV *)r);
   OUTPUT:
     RETVAL

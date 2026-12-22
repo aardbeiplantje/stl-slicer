@@ -109,3 +109,18 @@ double ss_mesh_volume(const ss_mesh *m) {
     }
     return vol / 6;
 }
+
+int ss_mesh_append(ss_mesh *dst, const ss_mesh *src, char *err) {
+    if (src->ntri == 0) return 0;
+    if (src->ntri > (SIZE_MAX / (9 * sizeof(double))) - dst->ntri) {
+        snprintf(err, SS_ERRLEN, "mesh too large to append");
+        return -1;
+    }
+    size_t n = dst->ntri + src->ntri;
+    double *v = realloc(dst->v, n * 9 * sizeof *v);
+    if (!v) { snprintf(err, SS_ERRLEN, "out of memory appending %zu triangles", src->ntri); return -1; }
+    memcpy(v + dst->ntri * 9, src->v, src->ntri * 9 * sizeof *v);
+    dst->v = v; dst->ntri = n;
+    ss_mesh_bounds(dst);
+    return 0;
+}

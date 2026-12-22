@@ -13,6 +13,7 @@ Status: M1 done (STL → GOO works, not yet test-printed). Date: 2026-12-22.
 | 2026-12-22 | Pushed to GitHub (`aardbeiplantje/stl-slicer`, branch `main`), MIT licence. |
 | 2026-12-22 | Test run from a clean build: 52 tests pass. Whistle sliced in 22 s with 21 MB RSS; byte-identical on re-run; all 1963 layers decode and checksum; pixel volume 38177 mm³ vs Lychee 38213 (−0.1 %); per-layer settings identical; mean IoU 0.998. Refusals return exit 2. `goo-dump` no longer reports undecoded (sampled) layers as bad. Not yet test-printed. |
 | 2026-12-22 | Second reference job: Lina Maze (obj_2, 172k tris) and Maze Cover (obj_1, 18.5k tris), sliced together by Lychee as `kerst_puzzle_dooske.goo` (3169 layers, raft + supports, binary pixels although the header says aa 8). stl2goo slices each part alone in 29 s / 37 s, valid and byte-identical on re-run. The maze stands upright on the plate in Lychee's job; our slice at the same spot matches it with mean IoU 0.995 over 3120 layers (min 0.985, edge pixels only). Cup prototype on Lychee's job: the upright maze holds a plate-sealed cup of ~707 mm² over its whole height; the tilted cover adds up to ~1670 mm² (z 2–67 mm), so peak FEP load ≈ 3100 mm² (about twice the whistle). The cover's inner pin tip floats free for 2 layers at z 89.4 mm. Gaps shown: one STL per job (now planned as M1b, §5.9), no supports/raft (M4). Print running, result pending. |
+| 2026-12-22 | **M1b done** (multi-part plates, §5.9): repeated `--stl`, `--copies`, `--gap`, `--scene` with per-part rotate/at/z/copies; deterministic layout (nearest the centre, then centred), bounding-box collision check, `parts[]` in the result; a single part is byte-identical to M1. 92 tests. The maze placed at Lychee's spot lines up to the pixel (shift 0, IoU 0.995). The cup check showed the cover must be flipped (`rotate [180,0,0]`): as in the STL, its cap closes over a plate-sealed cavity and traps ~109 ml of resin. Flipped, ~0.3 ml (a pocket in the cap face), cup ~1890 mm². |
 | 2026-12-22 | aicli `main` (c53174a) now has per-tool job timeouts (`timeout =>`, `AI_<TOOL>_TIMEOUT`) and several offered files per result (`[aicli file]` lines), §8.2 items 1–2. Still open there: live progress lines, GPU devices in compose. |
 
 Next: a test print of the re-sliced whistle (same settings as the Lychee
@@ -380,6 +381,14 @@ about 40° on supports). One `.goo` holds one print, so all parts go into one jo
   raster code is needed.
 - **Report**: one section per part (orientation, supports, risks, resin and
   cost) plus a combined plate view, total resin and print time.
+- **Collision check (M1b)**: bounding boxes plus the gap. That is
+  conservative: shapes that could nest are kept apart. Exact footprints come
+  with M4 rafts.
+- **Lesson from the maze job**: "as placed" is not safe for parts with a
+  closed end. The cover as given (open end down) closes its cap over a
+  plate-sealed cavity, trapping about 109 ml. Until M3 picks orientations, the
+  cup check (`proto/goo-cups.c`, M5 in the engine) is the guard, and the
+  scene's `rotate` is the fix.
 - **Parity test**: slice the maze and the cover at Lychee's placements and
   compare per part with `kerst_puzzle_dooske.goo` (the upright maze is already
   at IoU 0.995 from a one-part slice).
@@ -578,6 +587,20 @@ seed, and a model list that reports the `vision` capability (aicli reads it).
 | Vision helper (`AI_VISION_MODEL`, for a chat model without vision) | **Qwen3-VL-8B-Instruct**, or Qwen3-VL-4B | small, good OCR (datasheets, bottle labels) |
 | Document parsing (optional) | granite-docling-258M | tiny, turns TDS PDFs into clean tables |
 
+**Supports need no extra model.** Support points come from the engine
+(islands, cantilevers, peel load, suction cups; hard rule 6), because they
+must be traceable and the same every time. No open model generates resin
+supports well enough to trust, and one that did would break both rules. The
+chat model's part in supports is judgement on engine output: pick an
+orientation from the rendered candidates and their numbers (support count,
+cup area, peak load), mark cosmetic faces and keep-clear areas on renders,
+explain the report, and read photos of failed or calibration prints. That is
+the vision chat model above. Later, if the calibration loop (§8.4) collects
+enough survived/failed supports, a *small learned risk model* (for example
+gradient-boosted trees over engine features, a few kB, evaluated in C) could
+tune the margins. It would be trained on our own prints, not downloaded, and
+is not needed for M4.
+
 Recommendation: run **Qwen3-VL-30B-A3B** as the single model for this
 workflow. Add gpt-oss-120b + Qwen3-VL-8B only if you want stronger text
 reasoning in other aicli work. Research 3D-native LLMs (PointLLM, ShapeLLM and
@@ -608,7 +631,7 @@ general VLMs.
    per-layer settings identical to the Lychee whistle file, pixels at IoU
    0.995–0.999, 52 tests. Single-threaded, about 22 s for the whistle on x86.
    Still open: a test print on the Saturn 4, and slicing layers in parallel.
-3. **M1b – multi-part plates** (§5.9): several STLs and copies in one job,
+3. **M1b – multi-part plates** (§5.9), **done 2026-12-22**: several STLs and copies in one job,
    deterministic layout with gap and collision checks, `--stl` repeated or
    `--scene`, summed per-layer load in the report. At first for parts placed
    as given (presupported or flat on the plate); the per-part orientation and

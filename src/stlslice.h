@@ -22,6 +22,8 @@ void ss_mesh_bounds(ss_mesh *m);
 void ss_mesh_translate(ss_mesh *m, double dx, double dy, double dz);
 /* rotate about the origin by a row-major 3x3 matrix */
 void ss_mesh_rotate(ss_mesh *m, const double r[9]);
+/* append src's triangles to dst (dst may be zeroed/empty); bounds updated */
+int  ss_mesh_append(ss_mesh *dst, const ss_mesh *src, char *err);
 /* signed volume (mm^3) */
 double ss_mesh_volume(const ss_mesh *m);
 

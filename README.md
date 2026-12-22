@@ -31,8 +31,10 @@ profile. Printers and resins are JSON profiles.
 **M1 works**: `stl2goo slice` turns an STL that needs no supports (or is
 already supported) into a GOO for the Saturn 4. Checked against a
 Lychee-sliced file that printed: header and every per-layer setting are
-identical, and layer pixels match at IoU ≈ 0.995–0.999. Orientation,
-supports, hollowing and the aicli tools come next (PLAN.md §10).
+identical, and layer pixels match at IoU ≈ 0.995–0.999. **M1b works**:
+several STLs (and copies) go on one plate, laid out automatically or at fixed
+positions. Orientation, supports, hollowing and the aicli tools come next
+(PLAN.md §10).
 
 ## Build and use
 
@@ -40,9 +42,22 @@ supports, hollowing and the aicli tools come next (PLAN.md §10).
 perl Makefile.PL && make && make test
 bin/stl2goo slice --stl model.stl --out model.goo          # Saturn 4, default resin, 0.03 mm
 bin/stl2goo slice --stl model.stl --out model.goo --printer elegoo-saturn-4 --resin default --layer 0.03 --at 109.44,61.44
+bin/stl2goo slice --stl a.stl --stl b.stl --copies 2 --gap 3 --out plate.goo   # 4 parts, auto layout
+bin/stl2goo slice --scene plate.json --out plate.goo
 bin/stl2goo info --stl model.stl
 bin/stl2goo decode --goo model.goo [--layers]
 bin/stl2goo profiles [--printer ID | --resin ID]
+```
+
+A scene file sets per-part copies, rotation (degrees about x, then y, then z),
+a fixed position and a lift; relative paths are relative to the scene file:
+
+```json
+{ "gap_mm": 3,
+  "parts": [ { "stl": "maze.stl", "name": "maze" },
+             { "stl": "cover.stl", "name": "cover", "rotate": [180, 0, 0] },
+             { "stl": "pin.stl", "copies": 4 },
+             { "stl": "lid.stl", "at": [40, 30] } ] }
 ```
 
 Each command prints one JSON object. A refusal exits 2 with

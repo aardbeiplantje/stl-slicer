@@ -21,14 +21,20 @@ sub refuse ($reason, $options = undef) {
 sub usage {
     print STDERR <<'EOF';
 usage:
-  stl2goo slice --stl FILE --out FILE.goo [--printer ID] [--resin ID] [--layer MM]
-                [--at X,Y] [--z MM] [--progress] [--created ISO8601]
+  stl2goo slice --stl FILE [--stl FILE ...] --out FILE.goo [--printer ID] [--resin ID]
+                [--layer MM] [--copies N] [--gap MM] [--at X,Y] [--z MM]
+                [--progress] [--created ISO8601]
+  stl2goo slice --scene SCENE.json --out FILE.goo [...]
   stl2goo info --stl FILE
   stl2goo decode --goo FILE [--layers]
   stl2goo profiles [--printer ID] [--resin ID]
 
   defaults: --printer elegoo-saturn-4 --resin default, the resin's first
   calibrated layer height, model centred on the plate and standing on it.
+  Several --stl (or --copies) are laid out automatically, nearest the plate
+  centre with --gap mm (default 3) between bounding boxes. --at/--z need a
+  single part. A scene file gives per-part copies, rotate [x,y,z] degrees,
+  at [x,y] and z: {"gap_mm":3,"parts":[{"stl":"a.stl","copies":2}]}.
   SOURCE_DATE_EPOCH (or --created) fixes the timestamp for byte-identical output.
 EOF
     exit 2;
@@ -51,12 +57,37 @@ sub with_refusal ($code) {
 }
 
 sub cmd_slice (@args) {
-    my %o = (printer => 'elegoo-saturn-4', resin => 'default');
-    GetOptionsFromArray(\@args, \%o, 'stl=s', 'out=s', 'printer=s', 'resin=s', 'layer=f', 'at=s', 'z=f',
-        'progress!', 'created=s') or usage();
-    need_file('stl', $o{stl});
+    my %o = (printer => 'elegoo-saturn-4', resin => 'default', stl => []);
+    GetOptionsFromArray(\@args, \%o, 'stl=s@', 'scene=s', 'out=s', 'printer=s', 'resin=s', 'layer=f', 'at=s', 'z=f',
+        'copies=i', 'gap=f', 'progress!', 'created=s') or usage();
+    refuse("give --stl or --scene, not both") if @{ $o{stl} } && defined $o{scene};
+    refuse("--stl or --scene is required") unless @{ $o{stl} } || defined $o{scene};
     refuse('--out is required') unless defined $o{out} && length $o{out};
     refuse("--out must end in .goo") unless $o{out} =~ m/\.goo\z/i;
+    require STLSlicer::Plate;
+    my ($parts, $gap);
+    if (defined $o{scene}) {
+        need_file('scene', $o{scene});
+        refuse("--at, --z and --copies go in the scene file with --scene") if defined $o{at} || defined $o{z} || defined $o{copies};
+        my $sc = with_refusal(sub { STLSlicer::Plate::read_scene($o{scene}) });
+        ($parts, $gap) = ($sc->{parts}, $sc->{gap_mm});
+    } else {
+        need_file('stl', $_) for @{ $o{stl} };
+        refuse("--copies must be from 1 to 100") if defined $o{copies} && ($o{copies} < 1 || $o{copies} > 100);
+        $parts = [map { { stl => $_, (defined $o{copies} ? (copies => $o{copies}) : ()) } } @{ $o{stl} }];
+        if (defined $o{at} || defined $o{z}) {
+            refuse("--at and --z place one part; with several parts use a scene file") if @$parts > 1 || ($o{copies} // 1) > 1;
+            if (defined $o{at}) {
+                refuse("--at must be X,Y in mm") unless $o{at} =~ m/\A(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)\z/;
+                $parts->[0]{at} = [$1, $2];
+            }
+            if (defined $o{z}) {
+                refuse("--z must be between 0 and 50 mm") unless $o{z} >= 0 && $o{z} <= 50;
+                $parts->[0]{z} = $o{z};
+            }
+        }
+    }
+    $gap = $o{gap} if defined $o{gap};
     my $prof = profiles_or_refuse();
     my $p = with_refusal(sub { $prof->params($o{printer}, $o{resin}, $o{layer}) });
     $p->{progress} = $o{progress} ? 1 : 0;
@@ -66,34 +97,37 @@ sub cmd_slice (@args) {
         refuse("--created must look like 2026-12-22T10:00:00Z") unless $created =~ m/\A\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z\z/;
         $p->{created} = $created;
     }
-    my %place;
-    if (defined $o{at}) {
-        refuse("--at must be X,Y in mm") unless $o{at} =~ m/\A(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)\z/;
-        @place{qw(at_x at_y)} = ($1, $2);
-    }
-    if (defined $o{z}) {
-        refuse("--z must be between 0 and 50 mm") unless $o{z} >= 0 && $o{z} <= 50;
-        $place{z_mm} = $o{z};
-    }
     require STLSlicer;
-    my $info = with_refusal(sub { STLSlicer::mesh_info($o{stl}) });
-    my $size = [map { $info->{max}[$_] - $info->{min}[$_] } 0 .. 2];
-    if ($size->[0] > $p->{size_x} || $size->[1] > $p->{size_y} || $size->[2] + ($place{z_mm} // 0) > $p->{size_z}) {
-        refuse(sprintf("model is %.1f x %.1f x %.1f mm, the %s platform is %.2f x %.2f x %.0f mm (it is not rotated or scaled automatically)",
-            @$size, $o{printer}, @$p{qw(size_x size_y size_z)}));
-    }
-    my $st = with_refusal(sub { STLSlicer::slice_goo($o{stl}, $o{out}, $p, \%place) });
+    my $inst = with_refusal(sub { STLSlicer::Plate::plan($p, $parts, gap_mm => $gap,
+        info => sub ($stl, $rot) { STLSlicer::mesh_info($stl, $rot) }) });
+    my $st = with_refusal(sub { STLSlicer::_slice_parts($o{out}, $p, [map { { stl => $_->{stl}, place => $_->{place} } } @$inst]) });
     my $ml = $st->{volume_mm3} / 1000;
+    my $r3 = sub ($v) { [map { 0 + sprintf('%.3f', $_) } @$v] };
     my @warn;
-    push @warn, sprintf("model floats %.2f mm above the plate with no supports: it will not print", $place{z_mm}) if $place{z_mm};
-    push @warn, "no supports or orientation analysis yet (M1): the model is sliced as placed" ;
+    for my $k (0 .. $#$inst) {
+        my $in = $inst->[$k];
+        push @warn, sprintf("part %d floats %.2f mm above the plate with no supports: it will not print", $in->{part}, $in->{z_mm}) if $in->{z_mm};
+    }
+    push @warn, "no supports or orientation analysis yet (M1): the model is sliced as placed";
+    my @parts_out = map {
+        my $in = $inst->[$_]; my $pb = $st->{parts}[$_];
+        { part => $in->{part}, copy => $in->{copy}, stl => File::Spec->rel2abs($in->{stl}),
+          (defined $in->{name} ? (name => $in->{name}) : ()),
+          rotate => $in->{rotate}, at => $r3->($in->{at}), z_mm => $in->{z_mm},
+          placed_mm => { min => $r3->($pb->{min}), max => $r3->($pb->{max}) },
+          size_mm => $r3->($in->{size}), volume_ml => 0 + sprintf('%.2f', $in->{volume_mm3} / 1000),
+          triangles => $in->{triangles}, placement => $in->{fixed} ? 'fixed' : 'auto' }
+    } 0 .. $#$inst;
+    my $first = $inst->[0];
     out({
         ok => JSON::PP::true,
         goo => File::Spec->rel2abs($o{out}),
         printer => $o{printer}, resin => $o{resin}, layer_mm => $p->{layer_mm},
         layers => $st->{layers},
-        model_mm => { size => [map { 0 + sprintf('%.3f', $_) } @$size], volume_ml => 0 + sprintf('%.2f', $info->{volume_mm3} / 1000) },
-        placed_mm => { min => [map { 0 + sprintf('%.3f', $_) } @{$st->{min}}], max => [map { 0 + sprintf('%.3f', $_) } @{$st->{max}}] },
+        (@$inst == 1 ? (model_mm => { size => $r3->($first->{size}), volume_ml => 0 + sprintf('%.2f', $first->{volume_mm3} / 1000) }) : ()),
+        parts => \@parts_out,
+        gap_mm => 0 + ($gap // STLSlicer::Plate::default_gap_mm()),
+        placed_mm => { min => $r3->($st->{min}), max => $r3->($st->{max}) },
         resin_ml => 0 + sprintf('%.2f', $ml),
         resin_g => 0 + sprintf('%.1f', $ml * $p->{density_g_ml}),
         cost => 0 + sprintf('%.2f', $ml / 1000 * $p->{price_per_l}), currency => $p->{currency},
