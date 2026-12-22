@@ -14,7 +14,7 @@ use POSIX qw(floor);
 
 our $DEFAULT_GAP_MM = 3;
 sub default_gap_mm () { $DEFAULT_GAP_MM }
-my %PART_KEYS = map { $_ => 1 } qw(stl copies rotate at z name);
+my %PART_KEYS = map { $_ => 1 } qw(stl copies rotate orient cosmetic at z name);
 my %SCENE_KEYS = map { $_ => 1 } qw(parts gap_mm);
 
 sub _refuse ($reason, $options = undef) { die { reason => $reason, (defined $options ? (options => $options) : ()) } }
@@ -62,6 +62,7 @@ sub read_scene ($path) {
 #   params: engine params (size_x, size_y, size_z)
 #   parts:  [ { stl, copies, rotate, at, z, name } ]
 #   info:   sub ($stl, $rotation) -> { min, max, volume_mm3, triangles }
+#   orient: sub ($stl, 'auto'|'cN', $cosmetic) -> chosen candidate { id, rotate, ... } (dies to refuse)
 # Returns [ { part => index, copy => k, stl, name, rotate, rotation, size,
 #             place => { at_x, at_y, z_mm, rotation }, volume_mm3, fixed } ]
 # in the order the parts were given. Dies with { reason, options } on refusal.
@@ -81,7 +82,16 @@ sub plan ($params, $parts, %o) {
         _refuse("part $i: stl file '$stl' does not exist or is not readable") unless defined $stl && -f $stl && -r _;
         my $copies = $p->{copies} // 1;
         _refuse("part $i: copies must be a whole number from 1 to 100") unless $copies =~ m/\A[0-9]+\z/ && $copies >= 1 && $copies <= 100;
-        my $rot = $p->{rotate} // [0, 0, 0];
+        my ($rot, $orient);
+        _refuse("part $i: 'cosmetic' only works with 'orient'") if defined $p->{cosmetic} && !defined $p->{orient};
+        if (defined $p->{orient}) {
+            _refuse("part $i: give 'rotate' or 'orient', not both") if defined $p->{rotate};
+            _refuse("part $i: orient must be 'auto' or a candidate id such as 'c3'") unless !ref $p->{orient} && $p->{orient} =~ m/\A(?:auto|c\d+)\z/;
+            my $cb = $o{orient} or _refuse("part $i: orientation analysis is not available here");
+            $orient = $cb->($stl, $p->{orient}, $p->{cosmetic});
+            $rot = $orient->{rotate};
+        }
+        $rot //= $p->{rotate} // [0, 0, 0];
         _refuse("part $i: rotate must be [x, y, z] in degrees") unless ref $rot eq 'ARRAY' && @$rot == 3 && !grep { !_num($_) } @$rot;
         my $at = $p->{at};
         if (defined $at) {
@@ -102,7 +112,7 @@ sub plan ($params, $parts, %o) {
         for my $k (1 .. $copies) {
             push @inst, { part => $i, copy => $k, stl => $stl, name => $p->{name}, rotate => [map { $_ + 0 } @$rot],
                           rotation => $matrix, size => \@size, z_mm => $z + 0, volume_mm3 => $mi->{volume_mm3},
-                          triangles => $mi->{triangles},
+                          triangles => $mi->{triangles}, (defined $orient ? (orient => $orient) : ()),
                           (defined $at ? (at => [map { $_ + 0 } @$at], fixed => 1) : ()) };
         }
     }

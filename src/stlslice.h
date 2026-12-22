@@ -100,4 +100,42 @@ int  ss_goo_layer(const ss_goo *g, uint32_t i, uint8_t *img, float *z, char *err
 /* render a shaded view of the mesh into w*h RGB565 (host order) */
 void ss_preview(const ss_mesh *m, int w, int h, uint16_t *out);
 
+/* ---- orientation analysis (orient.c) ---- */
+#define SS_ORIENT_MAX_ISLANDS 16
+typedef struct {
+    double cell_mm;         /* grid pitch; 0 = from the mesh diagonal and max_cells */
+    double min_cell_mm;
+    size_t max_cells;
+    double overhang_deg;    /* down-facing faces within this angle of straight down are overhangs */
+    double ceiling_deg;     /* ... and within this angle, near-flat ceilings */
+    double cantilever_mm;   /* new solid further than this from solid below is unsupported */
+    double base_zone_mm;    /* below this height, such solid is a pocket roof at the plate (reported apart) */
+    double slope_deg;       /* overhangs shallower than this (from horizontal) ... */
+    double slope_window_mm; /* ... over this height need supports */
+} ss_orient_opts;
+typedef struct { double z_mm, area_mm2, x_mm, y_mm; } ss_island;
+typedef struct {
+    double cell_mm, height_mm, size_x, size_y;
+    double base_area_mm2, max_solid_mm2;
+    double overhang_mm2, ceiling_mm2;       /* projected areas, faces on the plate excluded */
+    int    islands; double island_mm2;      /* coarse: may miss features smaller than a cell */
+    double unsupported_mm2;                 /* sum over layers: new solid beyond cantilever_mm (islands excluded) */
+    double max_cantilever_mm;               /* above the base zone */
+    double base_pocket_mm2;                 /* unsupported roof area within the base zone */
+    double shallow_mm2;                     /* overhang shallower than slope_deg over the window */
+    ss_island island[SS_ORIENT_MAX_ISLANDS];/* the first ones, lowest first */
+    double max_cup_mm2, max_cup_z_mm, cup_z0_mm, cup_z1_mm, cup_mm3;
+    double peak_load_mm2, peak_load_z_mm;   /* solid + cup */
+    double trapped_mm3;                     /* resin with no way out: needs drain holes */
+} ss_orient_metrics;
+void   ss_orient_opts_default(ss_orient_opts *o);
+double ss_orient_cell(const ss_mesh *m, const ss_orient_opts *o);
+/* evaluate the mesh rotated by rot (row-major 3x3, NULL = as is), standing on z = 0 */
+int    ss_orient_eval(const ss_mesh *m, const double rot[9], const ss_orient_opts *o,
+                      ss_orient_metrics *out, char *err);
+/* up to k directions of large flat faces lying on the mesh's hull plane (unit
+ * vectors pointing out of the face, i.e. the direction to turn down), with
+ * their contact areas, largest first */
+int    ss_mesh_flat_faces(const ss_mesh *m, int k, double *dirs, double *contact, int *found, char *err);
+
 #endif

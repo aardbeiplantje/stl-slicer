@@ -1,0 +1,109 @@
+use v5.36;
+use Test::More;
+use lib 'blib/lib', 'blib/arch', 'lib', 't/lib';
+use File::Path qw(make_path remove_tree);
+use TestSTL qw(box_tris write_stl run_cli);
+use STLSlicer;
+use STLSlicer::Plate;
+use STLSlicer::Orient;
+
+$ENV{STL2GOO_PROFILES} //= 'profiles';
+my $T = 't/tmp4'; remove_tree($T); make_path($T);
+my %P = (layer_mm => 0.03, exposure_s => 2.6, size_x => 218.88, size_y => 122.88, size_z => 220);
+sub cand ($an, $id) { (grep { $_->{id} eq $id } @{ $an->{candidates} })[0] }
+sub refusal ($code) { eval { $code->(); 1 } and return 'no refusal'; ref $@ eq 'HASH' ? $@->{reason} : "died: $@" }
+
+# meshes (overlapping boxes are fine: the raster takes the union)
+write_stl("$T/cube.stl", box_tris(0, 0, 0, 20, 20, 20));
+write_stl("$T/cup.stl",                                  # open at the top: bottom slab + 4 walls
+    box_tris(0, 0, 0, 30, 30, 2), box_tris(0, 0, 0, 2, 30, 25), box_tris(28, 0, 0, 30, 30, 25),
+    box_tris(0, 0, 0, 30, 2, 25), box_tris(0, 28, 0, 30, 30, 25));
+write_stl("$T/mushroom.stl", box_tris(13, 13, 0, 17, 17, 20), box_tris(0, 0, 20, 30, 30, 23));   # post with a wide cap on top
+write_stl("$T/hollow.stl", box_tris(0, 0, 0, 30, 30, 30), box_tris(3, 3, 3, 27, 27, 27, 1));     # closed hollow box
+
+# --- engine numbers ---
+my $m = STLSlicer::_orient("$T/cube.stl", [undef], {})->[0];
+cmp_ok abs($m->{base_area_mm2} - 400), '<', 25, "cube base ~400 mm2 ($m->{base_area_mm2})";
+is $m->{islands}, 0, 'cube: no islands';
+cmp_ok $m->{trapped_mm3}, '==', 0, 'cube: nothing trapped';
+cmp_ok $m->{max_cup_mm2}, '==', 0, 'cube: no suction cup';
+cmp_ok abs($m->{height_mm} - 20), '<', 1e-9, 'cube height';
+
+$m = STLSlicer::_orient("$T/cup.stl", [undef], {})->[0];
+cmp_ok abs($m->{max_cup_mm2} - 676), '<', 60, "upright cup: suction cup ~ the 26x26 inside ($m->{max_cup_mm2})";
+cmp_ok $m->{trapped_mm3}, '==', 0, 'upright cup: open to the vat, nothing trapped';
+my $flip = STLSlicer::Plate::rotation_matrix([180, 0, 0]);
+$m = STLSlicer::_orient("$T/cup.stl", [$flip], {})->[0];
+cmp_ok $m->{trapped_mm3} / 1000, '>', 10, sprintf('cup upside down: the plate seals it, %.1f ml trapped', $m->{trapped_mm3} / 1000);
+
+$m = STLSlicer::_orient("$T/mushroom.stl", [undef], {})->[0];
+cmp_ok $m->{unsupported_mm2}, '>', 100, "mushroom cap over a thin post: unsupported overhang ($m->{unsupported_mm2} mm2)";
+cmp_ok $m->{max_cantilever_mm}, '>', 10, "... reaching ~13 mm ($m->{max_cantilever_mm})";
+$m = STLSlicer::_orient("$T/mushroom.stl", [$flip], {})->[0];
+cmp_ok $m->{unsupported_mm2}, '==', 0, 'mushroom upside down (cap on the plate): no overhang';
+
+$m = STLSlicer::_orient("$T/hollow.stl", [undef], {})->[0];
+cmp_ok abs($m->{trapped_mm3} / 1000 - 13.8), '<', 1.5, sprintf('closed hollow box traps its ~13.8 ml inside (%.1f)', $m->{trapped_mm3} / 1000);
+
+is_deeply STLSlicer::_orient("$T/cup.stl", [undef, $flip], {}), STLSlicer::_orient("$T/cup.stl", [undef, $flip], {}), 'engine results are deterministic';
+
+# --- candidates, scores, pick ---
+is_deeply STLSlicer::Orient::angles_for_down([0, 0, -1]), [0, 0, 0], 'already down: no rotation';
+is_deeply STLSlicer::Orient::angles_for_down([0, 0, 1]), [180, 0, 0], 'top down: 180 about x';
+is_deeply STLSlicer::Orient::angles_for_down([1, 0, 0]), [0, 90, 0], '+x down: 90 about y';
+for my $d ([0.3, -0.5, 0.81], [-0.7, 0.1, -0.2], [0, 1, 0]) {
+    my $r = STLSlicer::Plate::rotation_matrix(STLSlicer::Orient::angles_for_down($d));
+    my $l = sqrt($d->[0] ** 2 + $d->[1] ** 2 + $d->[2] ** 2);
+    my $z = ($r->[6] * $d->[0] + $r->[7] * $d->[1] + $r->[8] * $d->[2]) / $l;
+    cmp_ok abs($z + 1), '<', 1e-3, "angles_for_down turns [@$d] down";
+}
+
+my $an = STLSlicer::Orient::analyse("$T/cup.stl", \%P);
+is $an->{best_printable_now}, 'c0', 'cup: best printable orientation is upright (as given)';
+ok cand($an, 'c1')->{flags}{needs_drains}, 'cup upside down needs drain holes';
+ok !cand($an, 'c1')->{printable_now}, '... so it is not printable now';
+ok cand($an, 'c0')->{flags}{suction}, 'upright cup is flagged for suction';
+like join(' ', @{ cand($an, 'c0')->{risks} }), qr/suction cup of up to \d+ mm2/, 'suction risk is explained';
+is_deeply STLSlicer::Orient::analyse("$T/cup.stl", \%P), $an, 'analysis is deterministic';
+
+$an = STLSlicer::Orient::analyse("$T/mushroom.stl", \%P);
+ok cand($an, 'c0')->{flags}{needs_supports}, 'mushroom as given needs supports';
+my $best = STLSlicer::Orient::pick($an, 'auto');
+is_deeply $best->{rotate}, [180, 0, 0], 'auto turns the mushroom cap-down';
+like refusal(sub { STLSlicer::Orient::pick($an, 'auto', cosmetic => ['+z']) }), qr/cosmetic sides up .* supports/, 'cap marked cosmetic: auto refuses (supports needed)';
+like refusal(sub { STLSlicer::Orient::pick($an, 'c99') }), qr/not a candidate/, 'unknown candidate is refused';
+like refusal(sub { STLSlicer::Orient::pick($an, 'auto', cosmetic => ['top']) }), qr/not a side name/, 'bad cosmetic side is refused';
+is STLSlicer::Orient::pick($an, 'c0')->{id}, 'c0', 'a candidate can be picked explicitly even if it needs supports';
+
+$an = STLSlicer::Orient::analyse("$T/hollow.stl", \%P);
+ok !(grep { $_->{printable_now} } @{ $an->{candidates} }), 'closed hollow box: no candidate is printable without drains';
+like refusal(sub { STLSlicer::Orient::pick($an, 'auto') }), qr/drain holes/, 'auto refuses and names drain holes';
+
+# --- CLI ---
+my @C = ('--created', '2026-12-22T00:00:00Z');
+my ($rc, $j) = run_cli('orient', '--stl', "$T/mushroom.stl", '--top', '3', '--renders', $T);
+is $rc, 0, 'orient command' or diag explain $j;
+is scalar @{ $j->{candidates} }, 3, '--top 3';
+ok $j->{candidates_total} >= 10, "several candidates ($j->{candidates_total})";
+my $png = do { open my $f, '<:raw', $j->{candidates}[0]{render} or die "$!"; local $/; <$f> };
+is substr($png, 0, 8), "\x89PNG\r\n\x1a\n", 'render is a PNG';
+
+($rc, $j) = run_cli('slice', '--stl', "$T/mushroom.stl", '--out', "$T/m.goo", @C);
+is $rc, 0, 'slice as placed';
+ok !$j->{parts}[0]{orientation}{printable_now}, 'as placed: not printable without supports';
+like join(' ', @{ $j->{warnings} }), qr/part 0: .*needs supports/, 'warning names the part and the need';
+($rc, $j) = run_cli('slice', '--stl', "$T/mushroom.stl", '--orient', 'auto', '--out', "$T/m2.goo", @C);
+is $rc, 0, 'slice --orient auto';
+is_deeply $j->{parts}[0]{rotate}, [180, 0, 0], '... flips the mushroom';
+ok $j->{parts}[0]{orientation}{printable_now}, '... and it is printable';
+($rc, $j) = run_cli('slice', '--stl', "$T/hollow.stl", '--orient', 'auto', '--out', "$T/h.goo", @C);
+is $rc, 2, 'hollow box with --orient auto is refused';
+($rc, $j) = run_cli('slice', '--stl', "$T/cube.stl", '--cosmetic', '+z', '--out', "$T/c.goo", @C);
+is $rc, 2, '--cosmetic without --orient is refused';
+open my $fh, '>', "$T/s.json" or die; print $fh '{"parts":[{"stl":"mushroom.stl","orient":"auto","rotate":[0,0,90]}]}'; close $fh;
+($rc, $j) = run_cli('slice', '--scene', "$T/s.json", '--out', "$T/s.goo", @C);
+is $rc, 2, "scene part with both 'orient' and 'rotate' is refused";
+like $j->{error}{reason}, qr/'rotate' or 'orient'/, '... with the reason';
+
+remove_tree($T);
+done_testing;

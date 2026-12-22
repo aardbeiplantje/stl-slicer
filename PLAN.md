@@ -14,6 +14,7 @@ Status: M1 done (STL → GOO works, not yet test-printed). Date: 2026-12-22.
 | 2026-12-22 | Test run from a clean build: 52 tests pass. Whistle sliced in 22 s with 21 MB RSS; byte-identical on re-run; all 1963 layers decode and checksum; pixel volume 38177 mm³ vs Lychee 38213 (−0.1 %); per-layer settings identical; mean IoU 0.998. Refusals return exit 2. `goo-dump` no longer reports undecoded (sampled) layers as bad. Not yet test-printed. |
 | 2026-12-22 | Second reference job: Lina Maze (obj_2, 172k tris) and Maze Cover (obj_1, 18.5k tris), sliced together by Lychee as `kerst_puzzle_dooske.goo` (3169 layers, raft + supports, binary pixels although the header says aa 8). stl2goo slices each part alone in 29 s / 37 s, valid and byte-identical on re-run. The maze stands upright on the plate in Lychee's job; our slice at the same spot matches it with mean IoU 0.995 over 3120 layers (min 0.985, edge pixels only). Cup prototype on Lychee's job: the upright maze holds a plate-sealed cup of ~707 mm² over its whole height; the tilted cover adds up to ~1670 mm² (z 2–67 mm), so peak FEP load ≈ 3100 mm² (about twice the whistle). The cover's inner pin tip floats free for 2 layers at z 89.4 mm. Gaps shown: one STL per job (now planned as M1b, §5.9), no supports/raft (M4). Print running, result pending. |
 | 2026-12-22 | **M1b done** (multi-part plates, §5.9): repeated `--stl`, `--copies`, `--gap`, `--scene` with per-part rotate/at/z/copies; deterministic layout (nearest the centre, then centred), bounding-box collision check, `parts[]` in the result; a single part is byte-identical to M1. 92 tests. The maze placed at Lychee's spot lines up to the pixel (shift 0, IoU 0.995). The cup check showed the cover must be flipped (`rotate [180,0,0]`): as in the STL, its cap closes over a plate-sealed cavity and traps ~109 ml of resin. Flipped, ~0.3 ml (a pocket in the cap face), cup ~1890 mm². |
+| 2026-12-22 | **M3 engine done** (§5.3): `stl2goo orient` ranks ~25 candidate orientations per part with engine numbers (islands, 3 mm cantilever, shallow overhang, suction cups, trapped resin, peel load) and writes PNG renders for the VLM; `slice --orient auto` takes the best one that needs no supports; `cosmetic` sides stay off the plate; every slice lists each part's risks. Calibrated on the whistle (prints as given). **Fixed a raster bug**: an edge shared by two triangles was interpolated from opposite ends, so a row sample exactly on the shared point could drop a whole row (found on a synthetic hollow box; the whistle and maze outputs were not affected). **Print time** now matches Lychee within 8 s (lift2/retract are total distances). 139 tests. |
 | 2026-12-22 | aicli `main` (c53174a) now has per-tool job timeouts (`timeout =>`, `AI_<TOOL>_TIMEOUT`) and several offered files per result (`[aicli file]` lines), §8.2 items 1–2. Still open there: live progress lines, GPU devices in compose. |
 
 Next: a test print of the re-sliced whistle (same settings as the Lychee
@@ -231,21 +232,49 @@ print time and failures without adding supports.
   large flat faces.
 
 ### 5.3 Orientation
-1. Candidates: 26 axis/diagonal directions, the normals of the largest
-   convex-hull faces, a Fibonacci sphere (~200 points), then local refinement
-   around the best ones.
-2. Score each candidate with code, using a coarse slice (≈0.2 mm layers at
-   1/8 resolution, so it is cheap on CPU):
-   - support contact area and count on **cosmetic** faces (needs tags, see below)
-   - peel load: max cross-section area, and max area change between layers
-   - suction cups and trapped resin (§5.4)
-   - number of islands, Z height (time), staircase error on curved surfaces
-   - holes kept roundest with their axis along Z (small holes print better vertically)
-3. AI step: the VLM gets renders of the model (6 views + the top 4–6 candidates
-   with their support heat-maps) and the tags. It returns JSON:
-   `{cosmetic_faces: [...], functional_features: [...], pick: id, reason: "..."}`.
-   Code checks that the pick is in the top set and within X % of the best
-   objective score. The `reason` goes into the report.
+**Built (M3, 2026-12-22)**: `src/orient.c`, `lib/STLSlicer/Orient.pm`,
+`stl2goo orient`, `slice --orient auto|cN [--cosmetic SIDE]`.
+
+1. **Candidates** (about 20–26 per part, deduplicated by the direction that
+   faces down, within 1°): as given; the five other axis sides down; up to 6
+   large flat faces lying on the hull (contact area ≥ 1 mm²); tilts of 30° and
+   45° about x and y, upright and upside down. Each is stored as
+   `rotate [rx, ry, 0]` (exact for multiples of 90°), so a pick can go
+   straight into a scene file.
+2. **Engine measures** (coarse voxel grid built with the real rasterizer;
+   cell from the part's diagonal, ≥ 0.25 mm, ≤ 8 M cells; ~0.1–0.4 s per
+   candidate):
+   - islands (new solid with nothing below);
+   - cantilever reach per layer: new solid more than **3.0 mm** from the solid
+     below is unsupported (the whistle printed with 2.6 mm);
+   - shallow overhang: compared with the layer 2 mm lower, solid further out
+     than 2 mm × cot 25°. Flagged above **1000 mm²** (the whistle: 474 mm²);
+   - roofs over pockets within 1 mm of the plate (reported, low weight);
+   - suction cup area per layer (the plate is a wall), cup volume, peak peel
+     load (solid + cup), trapped resin (air with no path to the sides or the
+     open top);
+   - base area, height (→ layers and time), overhang and ceiling areas from faces.
+3. **Judgement in code** (`Orient.pm`, weights and thresholds in `%W`/`%T`,
+   to be calibrated by §8.4): flags `needs_supports`, `needs_drains`,
+   `weak_base` (base < 10 % of the peak load), `large_ceiling`, `suction`; a
+   score (lower is better, hours × 10 plus penalties); `printable_now` =
+   no supports, no drains, no weak base. `auto` takes the best printable-now
+   candidate until M4/M5 exist, and refuses (listing the top candidates) when
+   there is none. Every slice reports each part's risks as warnings.
+4. **AI step** (in aicli, M2): `stl2goo orient --renders DIR` writes one PNG
+   per candidate. The VLM looks at them and returns `cosmetic` sides (e.g.
+   the cover's spider relief on +z) and a pick with a reason. The engine
+   removes candidates that turn a cosmetic side within 60° of down, checks
+   that the pick is a candidate, and the report shows the reason.
+
+Results on the reference parts: the whistle and the maze stay as given
+(their real prints), the maze cover flips cap-down (as given, its cap would
+close over a plate-sealed cavity and trap ~109 ml). With `cosmetic +z` the
+cover has no supportless orientation, so it waits for M4, which matches
+Lychee's tilted, supported choice.
+
+Not yet: Fibonacci-sphere and refined candidates, staircase error, hole axis
+preference, support contact on cosmetic faces (M4).
 
 ### 5.4 Hollowing, drain holes, suction cups
 - Hollowing is **always offered**: every plan is computed solid and hollow,
@@ -640,7 +669,10 @@ general VLMs.
    only repair + analysis + report. The chat flow works end to end on
    presupported models.
 4. **M3 – orientation** (deterministic scoring, renders), with the model
-   picking in aicli.
+   picking in aicli. **Engine side done 2026-12-22** (§5.3): candidates,
+   islands, cantilever and shallow-overhang checks, suction, trapped resin,
+   score, `orient` command with renders, `--orient auto`, `cosmetic`. The
+   model's pick arrives with M2.
 5. **M4 – supports**: island and cantilever model, routing, raft, verify loop.
 6. **M5 – hollowing (always offered), drain holes, cup detection.**
 7. **M6 – profiles from datasheets** (`slice_profile`), thicker bottom layers

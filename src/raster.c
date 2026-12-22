@@ -181,6 +181,13 @@ static int gather(ss_raster *r, double zs) {
             int a = e, b = (e + 1) % 3;
             if (above[a] == above[b]) continue;
             const double *pa = t + a * 3, *pb = t + b * 3;
+            /* interpolate from a canonical end (lowest z, then x, then y), so the two
+             * triangles sharing this edge get bit-identical points; otherwise a sample
+             * that falls exactly on the shared point can miss both half-open segments
+             * and drop a whole row (seen as a hole in a closed wall) */
+            if (pa[2] > pb[2] || (pa[2] == pb[2] && (pa[0] > pb[0] || (pa[0] == pb[0] && pa[1] > pb[1])))) {
+                const double *tmp = pa; pa = pb; pb = tmp;
+            }
             double u = (zs - pa[2]) / (pb[2] - pa[2]);
             pt[np][0] = pa[0] + u * (pb[0] - pa[0]);
             pt[np][1] = pa[1] + u * (pb[1] - pa[1]);

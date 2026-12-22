@@ -208,3 +208,113 @@ _slice_parts(out, params, parts)
     RETVAL = newRV_noinc((SV *)r);
   OUTPUT:
     RETVAL
+
+SV *
+_orient(stl, rotations, opts)
+    const char *stl
+    AV *rotations
+    HV *opts
+  CODE:
+    /* evaluate each rotation (9 numbers, or undef = as is); returns [ \%metrics, ... ] */
+    char err[SS_ERRLEN]; ss_mesh m; ss_orient_opts o;
+    ss_orient_opts_default(&o);
+    o.cell_mm = h_num(aTHX_ opts, "cell_mm", o.cell_mm);
+    o.max_cells = (size_t)h_num(aTHX_ opts, "max_cells", (double)o.max_cells);
+    o.overhang_deg = h_num(aTHX_ opts, "overhang_deg", o.overhang_deg);
+    o.ceiling_deg = h_num(aTHX_ opts, "ceiling_deg", o.ceiling_deg);
+    o.cantilever_mm = h_num(aTHX_ opts, "cantilever_mm", o.cantilever_mm);
+    o.base_zone_mm = h_num(aTHX_ opts, "base_zone_mm", o.base_zone_mm);
+    o.slope_deg = h_num(aTHX_ opts, "slope_deg", o.slope_deg);
+    o.slope_window_mm = h_num(aTHX_ opts, "slope_window_mm", o.slope_window_mm);
+    if (ss_mesh_load(&m, stl, err)) croak("%s\n", err);
+    AV *res = newAV();
+    SSize_t n = av_len(rotations) + 1;
+    for (SSize_t i = 0; i < n; i++) {
+        SV **e = av_fetch(rotations, i, 0); double r[9];
+        int rc = get_rot(aTHX_ e ? *e : NULL, r);
+        if (rc < 0) { ss_mesh_free(&m); SvREFCNT_dec((SV *)res); croak("rotation %ld must have 9 numbers\n", (long)i); }
+        ss_orient_metrics x;
+        if (ss_orient_eval(&m, rc > 0 ? r : NULL, &o, &x, err)) { ss_mesh_free(&m); SvREFCNT_dec((SV *)res); croak("%s\n", err); }
+        HV *h = newHV();
+#define PUTN(k) hv_stores(h, #k, newSVnv(x.k))
+        PUTN(cell_mm); PUTN(height_mm); PUTN(size_x); PUTN(size_y);
+        PUTN(base_area_mm2); PUTN(max_solid_mm2); PUTN(overhang_mm2); PUTN(ceiling_mm2);
+        PUTN(island_mm2); PUTN(max_cup_mm2); PUTN(max_cup_z_mm); PUTN(cup_z0_mm); PUTN(cup_z1_mm);
+        PUTN(cup_mm3); PUTN(peak_load_mm2); PUTN(peak_load_z_mm); PUTN(trapped_mm3);
+        PUTN(unsupported_mm2); PUTN(max_cantilever_mm); PUTN(base_pocket_mm2); PUTN(shallow_mm2);
+#undef PUTN
+        hv_stores(h, "islands", newSViv(x.islands));
+        AV *il = newAV();
+        for (int k = 0; k < x.islands && k < SS_ORIENT_MAX_ISLANDS; k++) {
+            HV *ih = newHV();
+            hv_stores(ih, "z_mm", newSVnv(x.island[k].z_mm));
+            hv_stores(ih, "area_mm2", newSVnv(x.island[k].area_mm2));
+            hv_stores(ih, "x_mm", newSVnv(x.island[k].x_mm));
+            hv_stores(ih, "y_mm", newSVnv(x.island[k].y_mm));
+            av_push(il, newRV_noinc((SV *)ih));
+        }
+        hv_stores(h, "island_list", newRV_noinc((SV *)il));
+        av_push(res, newRV_noinc((SV *)h));
+    }
+    ss_mesh_free(&m);
+    RETVAL = newRV_noinc((SV *)res);
+  OUTPUT:
+    RETVAL
+
+SV *
+flat_faces(stl, k = 8)
+    const char *stl
+    int k
+  CODE:
+    /* [ { dir => [x,y,z], contact_mm2 => A }, ... ]: faces to put on the plate */
+    char err[SS_ERRLEN]; ss_mesh m; int found = 0;
+    if (k < 1 || k > 64) croak("k must be 1..64\n");
+    double dirs[64 * 3], contact[64];
+    if (ss_mesh_load(&m, stl, err)) croak("%s\n", err);
+    int rc = ss_mesh_flat_faces(&m, k, dirs, contact, &found, err);
+    ss_mesh_free(&m);
+    if (rc) croak("%s\n", err);
+    AV *res = newAV();
+    for (int i = 0; i < found; i++) {
+        HV *h = newHV();
+        hv_stores(h, "dir", vec3(aTHX_ dirs + i * 3));
+        hv_stores(h, "contact_mm2", newSVnv(contact[i]));
+        av_push(res, newRV_noinc((SV *)h));
+    }
+    RETVAL = newRV_noinc((SV *)res);
+  OUTPUT:
+    RETVAL
+
+SV *
+render_rgb(stl, rotation, w, h)
+    const char *stl
+    SV *rotation
+    int w
+    int h
+  CODE:
+    /* shaded preview of the (rotated) part as packed RGB, w*h*3 bytes */
+    char err[SS_ERRLEN]; ss_mesh m; double r[9];
+    if (w < 16 || h < 16 || w > 2048 || h > 2048) croak("render size must be 16..2048\n");
+    int rc = get_rot(aTHX_ rotation, r);
+    if (rc < 0) croak("rotation must have 9 numbers\n");
+    if (ss_mesh_load(&m, stl, err)) croak("%s\n", err);
+    if (rc > 0) ss_mesh_rotate(&m, r);
+    uint16_t *px = malloc((size_t)w * h * sizeof *px);
+    if (!px) { ss_mesh_free(&m); croak("out of memory\n"); }
+    ss_preview(&m, w, h, px);
+    ss_mesh_free(&m);
+    SV *out = newSV((STRLEN)w * h * 3 + 1);
+    SvPOK_on(out);
+    unsigned char *o = (unsigned char *)SvPVX(out);
+    for (size_t i = 0; i < (size_t)w * h; i++) {
+        uint16_t v = px[i];
+        unsigned r5 = v >> 11, g6 = (v >> 5) & 63, b5 = v & 31;
+        o[i * 3] = (unsigned char)((r5 * 527 + 23) >> 6);
+        o[i * 3 + 1] = (unsigned char)((g6 * 259 + 33) >> 6);
+        o[i * 3 + 2] = (unsigned char)((b5 * 527 + 23) >> 6);
+    }
+    SvCUR_set(out, (STRLEN)w * h * 3);
+    free(px);
+    RETVAL = out;
+  OUTPUT:
+    RETVAL

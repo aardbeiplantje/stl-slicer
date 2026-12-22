@@ -22,9 +22,12 @@ sub usage {
     print STDERR <<'EOF';
 usage:
   stl2goo slice --stl FILE [--stl FILE ...] --out FILE.goo [--printer ID] [--resin ID]
-                [--layer MM] [--copies N] [--gap MM] [--at X,Y] [--z MM]
+                [--layer MM] [--copies N] [--gap MM] [--orient auto|cN [--cosmetic SIDE ...]]
+                [--at X,Y] [--z MM]
                 [--progress] [--created ISO8601]
   stl2goo slice --scene SCENE.json --out FILE.goo [...]
+  stl2goo orient --stl FILE [--printer ID] [--resin ID] [--layer MM] [--top N]
+                 [--renders DIR] [--render-size PX]
   stl2goo info --stl FILE
   stl2goo decode --goo FILE [--layers]
   stl2goo profiles [--printer ID] [--resin ID]
@@ -34,7 +37,9 @@ usage:
   Several --stl (or --copies) are laid out automatically, nearest the plate
   centre with --gap mm (default 3) between bounding boxes. --at/--z need a
   single part. A scene file gives per-part copies, rotate [x,y,z] degrees,
-  at [x,y] and z: {"gap_mm":3,"parts":[{"stl":"a.stl","copies":2}]}.
+  at [x,y], z, orient ("auto" or a candidate id from 'orient') and cosmetic
+  (sides that must not face down, e.g. ["+z"]):
+  {"gap_mm":3,"parts":[{"stl":"a.stl","copies":2,"orient":"auto"}]}.
   SOURCE_DATE_EPOCH (or --created) fixes the timestamp for byte-identical output.
 EOF
     exit 2;
@@ -59,7 +64,7 @@ sub with_refusal ($code) {
 sub cmd_slice (@args) {
     my %o = (printer => 'elegoo-saturn-4', resin => 'default', stl => []);
     GetOptionsFromArray(\@args, \%o, 'stl=s@', 'scene=s', 'out=s', 'printer=s', 'resin=s', 'layer=f', 'at=s', 'z=f',
-        'copies=i', 'gap=f', 'progress!', 'created=s') or usage();
+        'copies=i', 'gap=f', 'orient=s', 'cosmetic=s@', 'progress!', 'created=s') or usage();
     refuse("give --stl or --scene, not both") if @{ $o{stl} } && defined $o{scene};
     refuse("--stl or --scene is required") unless @{ $o{stl} } || defined $o{scene};
     refuse('--out is required') unless defined $o{out} && length $o{out};
@@ -68,13 +73,15 @@ sub cmd_slice (@args) {
     my ($parts, $gap);
     if (defined $o{scene}) {
         need_file('scene', $o{scene});
-        refuse("--at, --z and --copies go in the scene file with --scene") if defined $o{at} || defined $o{z} || defined $o{copies};
+        refuse("--at, --z, --copies, --orient and --cosmetic go in the scene file with --scene") if defined $o{at} || defined $o{z} || defined $o{copies} || defined $o{orient} || $o{cosmetic};
         my $sc = with_refusal(sub { STLSlicer::Plate::read_scene($o{scene}) });
         ($parts, $gap) = ($sc->{parts}, $sc->{gap_mm});
     } else {
         need_file('stl', $_) for @{ $o{stl} };
         refuse("--copies must be from 1 to 100") if defined $o{copies} && ($o{copies} < 1 || $o{copies} > 100);
-        $parts = [map { { stl => $_, (defined $o{copies} ? (copies => $o{copies}) : ()) } } @{ $o{stl} }];
+        refuse("--cosmetic needs --orient") if $o{cosmetic} && !defined $o{orient};
+        $parts = [map { { stl => $_, (defined $o{copies} ? (copies => $o{copies}) : ()), (defined $o{orient} ? (orient => $o{orient}) : ()),
+                          ($o{cosmetic} ? (cosmetic => $o{cosmetic}) : ()) } } @{ $o{stl} }];
         if (defined $o{at} || defined $o{z}) {
             refuse("--at and --z place one part; with several parts use a scene file") if @$parts > 1 || ($o{copies} // 1) > 1;
             if (defined $o{at}) {
@@ -98,8 +105,18 @@ sub cmd_slice (@args) {
         $p->{created} = $created;
     }
     require STLSlicer;
+    require STLSlicer::Orient;
+    my %analysis;
     my $inst = with_refusal(sub { STLSlicer::Plate::plan($p, $parts, gap_mm => $gap,
-        info => sub ($stl, $rot) { STLSlicer::mesh_info($stl, $rot) }) });
+        info => sub ($stl, $rot) { STLSlicer::mesh_info($stl, $rot) },
+        orient => sub ($stl, $want, $cosmetic) { STLSlicer::Orient::pick($analysis{$stl} //= STLSlicer::Orient::analyse($stl, $p), $want, cosmetic => $cosmetic) }) });
+    # risks of each part as placed (from the analysis when it was oriented)
+    my %judged;
+    for my $in (@$inst) {
+        my $key = join ',', $in->{stl}, @{ $in->{rotate} };
+        $in->{judged} = $judged{$key} //= $in->{orient} ? { %{ $in->{orient} } }
+            : with_refusal(sub { STLSlicer::Orient::evaluate($in->{stl}, $in->{rotation}, $p) });
+    }
     my $st = with_refusal(sub { STLSlicer::_slice_parts($o{out}, $p, [map { { stl => $_->{stl}, place => $_->{place} } } @$inst]) });
     my $ml = $st->{volume_mm3} / 1000;
     my $r3 = sub ($v) { [map { 0 + sprintf('%.3f', $_) } @$v] };
@@ -108,7 +125,14 @@ sub cmd_slice (@args) {
         my $in = $inst->[$k];
         push @warn, sprintf("part %d floats %.2f mm above the plate with no supports: it will not print", $in->{part}, $in->{z_mm}) if $in->{z_mm};
     }
-    push @warn, "no supports or orientation analysis yet (M1): the model is sliced as placed";
+    my %said;
+    for my $in (@$inst) {
+        next if $said{ $in->{part} }++;
+        push @warn, "part $in->{part}: $_" for @{ $in->{judged}{risks} };
+    }
+    my @need = grep { !$_->{judged}{printable_now} } @$inst;
+    push @warn, sprintf("part(s) %s need supports or drain holes in this orientation; stl2goo adds none yet (M4/M5), so they may fail (try --orient auto)",
+        join(', ', do { my %u; grep { !$u{$_}++ } map { $_->{part} } @need })) if @need;
     my @parts_out = map {
         my $in = $inst->[$_]; my $pb = $st->{parts}[$_];
         { part => $in->{part}, copy => $in->{copy}, stl => File::Spec->rel2abs($in->{stl}),
@@ -116,7 +140,11 @@ sub cmd_slice (@args) {
           rotate => $in->{rotate}, at => $r3->($in->{at}), z_mm => $in->{z_mm},
           placed_mm => { min => $r3->($pb->{min}), max => $r3->($pb->{max}) },
           size_mm => $r3->($in->{size}), volume_ml => 0 + sprintf('%.2f', $in->{volume_mm3} / 1000),
-          triangles => $in->{triangles}, placement => $in->{fixed} ? 'fixed' : 'auto' }
+          triangles => $in->{triangles}, placement => $in->{fixed} ? 'fixed' : 'auto',
+          orientation => { (defined $in->{orient} ? (id => $in->{orient}{id}, label => $in->{orient}{label}) : (id => undef, label => 'as placed')),
+                           score => $in->{judged}{score}, printable_now => $in->{judged}{printable_now} ? JSON::PP::true : JSON::PP::false,
+                           flags => { map { $_ => ($in->{judged}{flags}{$_} ? JSON::PP::true : JSON::PP::false) } sort keys %{ $in->{judged}{flags} } },
+                           metrics => $in->{judged}{metrics} } }
     } 0 .. $#$inst;
     my $first = $inst->[0];
     out({
@@ -139,6 +167,34 @@ sub cmd_slice (@args) {
         slice_seconds => 0 + sprintf('%.2f', $st->{seconds}),
         warnings => \@warn,
     });
+}
+
+sub cmd_orient (@args) {
+    my %o = (printer => 'elegoo-saturn-4', resin => 'default');
+    GetOptionsFromArray(\@args, \%o, 'stl=s', 'printer=s', 'resin=s', 'layer=f', 'renders=s', 'render-size=i', 'top=i') or usage();
+    need_file('stl', $o{stl});
+    my $prof = profiles_or_refuse();
+    my $p = with_refusal(sub { $prof->params($o{printer}, $o{resin}, $o{layer}) });
+    require STLSlicer::Orient;
+    my $an = with_refusal(sub { STLSlicer::Orient::analyse($o{stl}, $p) });
+    my @c = @{ $an->{candidates} };
+    if (defined $o{top}) { refuse("--top must be 1 or more") if $o{top} < 1; @c = @c[0 .. ($o{top} > @c ? $#c : $o{top} - 1)] }
+    my %r;
+    if (defined $o{renders}) {
+        refuse("--renders directory '$o{renders}' does not exist") unless -d $o{renders};
+        my $sz = $o{'render-size'} // 320;
+        refuse("--render-size must be 64..1024") if $sz < 64 || $sz > 1024;
+        my $paths = with_refusal(sub { STLSlicer::Orient::renders($o{stl}, \@c, $o{renders}, $sz) });
+        $_->{render} = File::Spec->rel2abs($paths->{ $_->{id} }) for @c;
+    }
+    for my $c (@c) {
+        $c->{printable_now} = $c->{printable_now} ? JSON::PP::true : JSON::PP::false;
+        $c->{flags}{$_} = $c->{flags}{$_} ? JSON::PP::true : JSON::PP::false for keys %{ $c->{flags} };
+    }
+    out({ ok => JSON::PP::true, stl => File::Spec->rel2abs($o{stl}), printer => $o{printer}, resin => $o{resin}, layer_mm => $p->{layer_mm},
+          cell_mm => 0 + sprintf('%.2f', $an->{cell_mm}), best => $an->{best}, best_printable_now => $an->{best_printable_now},
+          candidates_total => scalar @{ $an->{candidates} }, candidates => \@c,
+          note => 'scores: lower is better; printable_now = no supports or drain holes needed (stl2goo adds neither yet). Pick with slice --orient ID or scene "orient".' });
 }
 
 sub cmd_info (@args) {
@@ -173,7 +229,7 @@ sub cmd_profiles (@args) {
 }
 
 my $cmd = shift @ARGV // usage();
-my %cmds = (slice => \&cmd_slice, info => \&cmd_info, decode => \&cmd_decode, profiles => \&cmd_profiles);
+my %cmds = (slice => \&cmd_slice, orient => \&cmd_orient, info => \&cmd_info, decode => \&cmd_decode, profiles => \&cmd_profiles);
 my $f = $cmds{$cmd} // do { usage() };
 eval { $f->(@ARGV); 1 } or do {
     my $e = $@; chomp $e;
