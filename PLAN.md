@@ -101,9 +101,11 @@ this with a generated calibration print and a photo that the VLM reads (§8.4).
    re-run (cached by input hash).
 6. `slice_export(job, plan_hash)` encodes `dragon.goo`. It refuses unless that
    plan exists, verified clean, and is the one in the report. aicli has no
-   confirm step by design, so the approval gate is conversational: the tool
-   description tells the model to export only after the user said yes. A real
-   gate would be a small aicli feature (see §12).
+   confirm step, on purpose (its PLAN.md lists tool confirmation as not
+   wanted: the container is the sandbox). So the gate is in the flow: the
+   model shows `report.html`, ends its turn, and calls `slice_export` only
+   after the user says yes. `plan_hash` makes sure the exported plan is the
+   reviewed one.
 
 Calls a sub-agent makes go through the same tools, so a batch ("slice all STLs
 in this folder") can run as sub-agents that each stop at the report.
@@ -124,8 +126,8 @@ t/  t/data/            prove tests (Perl drives the C via the CLI and XS)
 A job dir lives in the aicli project (`<project>/slices/<name>/`): `job.json`
 (inputs, choices, hashes), per-stage blobs, `renders/`, `report.html` and the
 `.goo`. aicli's Landlock sandbox already allows writes there, since it is the
-workspace. The HIP helper also needs `/dev/kfd` and `/dev/dri` in the
-sandbox's device list.
+workspace. `/dev/shm` is writable too. The HIP helper also needs
+`AI_SANDBOX_WRITE=/dev/kfd:/dev/dri` and the devices in the container (§8.2).
 
 ## 4. Inputs: printer and resin profiles
 
@@ -410,13 +412,39 @@ result when the child ends, and the files they write are offered on the page.
 | `slice_profile` | `action` (list/show/check/save), `kind`, `json` | profile listing and validation; save only after `check` passes | errors or the stored profile |
 | `slice_calibrate` | `printer`, `resin`, `layer_mm`, or `job` + `survived` (after the photo) | make the calibration plate, or write the measured constants | `calib.goo`, or a profile diff |
 
-Tool code in aicli: table rows plus handlers in `ai.pm` that build an argv
-for `stl2goo` and run it through `tools::_run`/`loop::spawn`. No shell, the
-paths go through `tools::_path()`, and the result is the CLI's JSON turned
-into text. That follows aicli's rules (async, children only through the loop,
-no new CPAN modules, file paths confined to the workspace). It lands as a
-patch to aicli, kept and tested in this repo's `aicli/` folder until it is
-merged.
+Tool code in aicli (confirmed against aicli `main` b5ca85e): each tool is a
+row in `$tools::TOOLS` with `job => 1`, plus a handler named after its tag
+(`slice_inspect_XXXX`). The handler checks its arguments, puts every path
+through `tools::_path()`, and returns
+`tools::_run(sub { exec {$prog} @argv or die ... })`. With `$tools::ASYNC`
+set, that is a `tools::job`, which `jobs::start` runs through `loop::spawn`.
+The model to copy is `convert_5d1a` / `_magick_run`, the only job that runs a
+local program. No shell, and the result is the CLI's JSON turned into text.
+
+What the patch has to add or change in aicli:
+1. **Timeout**: `_run` uses `AI_TOOL_TIMEOUT` (120 s). The slice tools set
+   their own `$job->{timeout}` (e.g. `AI_SLICE_TIMEOUT`, default 30 min).
+2. **Offering several files**: `offered_file()` offers one file per call,
+   for tools in `%tools::WRITES` / `%NAMED_BY_RESULT`, from a leading
+   `wrote NAME: ...` line. The slice tools write renders, `report.html` and the
+   `.goo`, so `offered_file` must take a list (e.g. several `wrote` lines, or
+   the `[aicli file] NAME` lines that today only `bash` gets). Small change.
+3. **Progress** (nice to have): `loop::spawn` keeps the child's output until
+   it exits, so there are no live notes. A small `on_line` hook in
+   `loop::spawn` and a custom job `start` that feeds
+   `$note->(progress => ...)` would show `stl2goo`'s stderr lines
+   (`progress: support verify 2/4`, `progress: layer 312/1200`) on the page's
+   job list. That is the same mechanism the 3D and image jobs use.
+4. **GPU** (only for `--gpu`): `AI_SANDBOX_WRITE=/dev/kfd:/dev/dri` (opening
+   a device read-write needs write rights; Landlock there does not restrict
+   ioctls), and the `agent` service in `docker-compose.yaml` needs
+   `devices: [/dev/kfd, /dev/dri]` and the video/render groups.
+   `/dev/shm` is already writable.
+
+aicli has no plugin mechanism: tools live in package `tools` in `ai.pm`. A
+separate module would also need a `COPY` line in the Dockerfile (`t/106`
+checks it). The patch is developed and tested in this repo's `aicli/` folder
+and applied to aicli `main` when you decide to.
 
 ### 8.3 Where the model's judgement is used (all requested roles)
 | Role | How in aicli | What the engine checks |
@@ -428,9 +456,17 @@ merged.
 | Calibration reading | looks at the user's photo of the calibration plate | the survived set is consistent (monotonic lengths) |
 | Report prose | `notes` argument of `slice_plan` | length cap; stored as text, escaped in HTML |
 
-A **skill or prompt snippet** for aicli tells the model the flow (§3.2): look
-at the renders before planning, never export before the user approves, and
-explain choices with the engine's numbers, not made-up ones.
+aicli has no skills. The flow (§3.2) goes in two places the model always sees:
+the **tool descriptions**, and the slicing project's **AGENTS.md**
+(`AI_PROJECT_FILE`, put into a new session's system prompt). The rules are:
+look at the renders before planning, show the report and end the turn before
+exporting, and explain choices with the engine's numbers, not made-up ones.
+
+Vision path: if the chat model lists `vision` in rocm-inference's
+`/v1/models`, the model uses `image` on the renders. Otherwise it uses `look`
+(one picture, one question, to `AI_VISION_MODEL`). aicli sends tool schemas
+without `strict`, so constraining tool arguments to their schema is up to
+rocm-inference: worth adding there.
 
 A standalone **MCP server** (`stl2goo-mcp`, stdio JSON-RPC) with the same
 five tools can be added later for other harnesses. It is a thin wrapper
@@ -519,7 +555,7 @@ general VLMs.
 | Firmware rejects our GOO (header strings, version) | Copy the exact strings from a vendor file, and test-print a cube early (M1). |
 | Under-support causes failed prints | Calibrated constants, safety factor in the profile, verify loop, and the report lists marginal regions. |
 | Model makes a bad pick or invents numbers | Pick-from-candidates, typed and validated arguments, deterministic defaults, report numbers come from the engine only, human approval. |
-| Model exports without approval (aicli has no confirm step) | Tool description and skill say so. `plan_hash` must match the report. Long term, a small aicli confirm feature. |
+| Model exports without approval | Tool descriptions and the project AGENTS.md say so (aicli deliberately has no confirm step). `plan_hash` must match the report. |
 | Slicer starves inference (CPU, RAM, GPU) | Memory budget, thread cap, nice, CPU default, small GPU buffers, CPU fallback. |
 | Broken or non-manifold STLs | Non-zero winding raster tolerates overlaps. Unrepairable meshes fail loudly in the report. |
 | Licensing | Write our own code from the spec. UVtools (AGPL) and other slicers are oracles only. Licence of this repo to be decided together with rocm-inference/aicli. |
@@ -529,7 +565,8 @@ Answered (rev 2): Saturn 4 first and Saturn 4 Ultra as a profile; bottom
 layers longer and thicker, per-resin and per-layer-height exposure; C is fine;
 128 GB UMA, mostly for inference; any host, with the Pi as a browser client;
 always offer hollowing; HTML report in the project dir; licence later; aicli
-tool calls instead of a standalone MCP.
+tool calls instead of a standalone MCP. aicli facts checked with the aicli
+session (§8.2).
 
 Still open:
 1. **A vendor-sliced `.goo` for your Saturn 4** (any small model, from
@@ -540,11 +577,13 @@ Still open:
 3. **Does the Saturn 4 firmware honour per-layer Z** (thicker bottom layers)?
    We can find out with a test file once M1 works. Do you agree to that test?
 4. **Where should the aicli patch live** while it is developed: in this
-   repo's `aicli/` folder (my proposal), or straight on aicli `main`? Note that
-   this session can read aicli but not push to it.
-5. **Approval gate**: is a conversational "ok" enough, or do you want a small
-   aicli feature (for example, a tool that must be answered by the user on the
-   page) before `slice_export` can run?
-6. Which **main model** do you run in rocm-inference today, and does it list
-   the `vision` capability? That decides whether the flow uses `image`
-   directly or `look` with `AI_VISION_MODEL`.
+   repo's `aicli/` folder (my proposal), or straight on aicli `main`? It is
+   five tool rows plus two small aicli changes (several offered files per
+   call, and a line hook in `loop::spawn` for progress). This session can read
+   aicli but not push to it.
+5. **Approval gate**: aicli deliberately has no confirm step, so approval is
+   the conversational "ok" plus `plan_hash`. Is that enough for you?
+6. Which **main model** do you run in rocm-inference today, and does its
+   `/v1/models` list `vision`? That decides `image` vs `look` +
+   `AI_VISION_MODEL`. Also: would you add schema-constrained tool arguments
+   to rocm-inference? aicli does not ask for them.
