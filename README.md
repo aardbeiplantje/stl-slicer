@@ -15,9 +15,9 @@ the chat model served by rocm-inference.
 
 - **Engine:** C library (`libstlslice`) + Perl CLI (`stl2goo`) over XS.
   Deterministic, and it never calls a model itself. Optional HIP (ROCm) helper.
-- **Hosts:** any Linux, x86_64 for now (an ARM build is deferred). It shares
-  a 128 GB Strix Halo with
-  the inference server, so it stays inside a small memory budget.
+- **Hosts:** any Linux, x86_64 for now (an ARM build is deferred). It shares a
+  128 GB Strix Halo with the inference server, so it stays inside a small
+  memory budget.
 - **AI:** aicli's chat model (with vision) makes the judgement calls between
   steps. The engine validates every choice and writes the numbers.
 - **Human in the loop:** one approval in the chat, backed by an HTML report
