@@ -53,7 +53,9 @@ those steps.
 - CLI output: one JSON object on stdout (the tool result), human messages on
   stderr. Exit code 0 means success; a refusal is a JSON `error` with
   `reason` and `options`, and exit code 2.
-- Layout: `src/` (C), `lib/STLSlicer/` (Perl + XS), `bin/`, `hip/`,
+- Build: `perl Makefile.PL && make && make test` (the C engine is built as
+  `src/libstlslice.a` with the strict flags in Makefile.PL; XS links it).
+- Layout: `src/` (C), `STLSlicer.xs` (XS glue), `lib/` (Perl), `bin/`, `hip/`,
   `aicli/` (the aicli tool patch and its tests), `profiles/printers`,
   `profiles/resins`, `t/` (`prove -lr t`), `t/data/` (tiny fixtures only),
   `docs/` (verified formats: `docs/goo-format.md` is the GOO reference),

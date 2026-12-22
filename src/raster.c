@@ -1,0 +1,291 @@
+/* Layer rasterizer: plane/triangle intersection -> oriented segments ->
+ * scanline spans (non-zero winding) with S sub-rows per pixel row and exact
+ * horizontal coverage -> 8-bit pixels -> GOO RLE, row by row, without ever
+ * holding a full frame.
+ *
+ * Determinism: plain double arithmetic, no FMA contraction (built with
+ * -ffp-contract=off), fixed processing order, so x86_64 and aarch64 give the
+ * same bytes. */
+#include "stlslice.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+
+typedef struct { double x0, y0, x1, y1, dxdy; int wind; int32_t ja, jb; } seg_t;
+typedef struct { double x; int wind; } xing_t;
+
+struct ss_raster {
+    const ss_mesh *m;
+    const ss_params *p;
+    int S;                       /* sub-rows per pixel row */
+    double pitch_x, pitch_y;     /* mm per pixel */
+    uint32_t *order;             /* triangles sorted by zmin */
+    double *zmin, *zmax;         /* per triangle */
+    size_t next;                 /* next triangle in order to activate */
+    uint32_t *active; size_t nactive;
+    seg_t *seg; size_t nseg, capseg;
+    seg_t **aet; size_t naet;    /* active edge table (pointers into seg) */
+    xing_t *xs; size_t capxs;
+    int32_t *acc, *diff;         /* res_x + 2 each */
+    uint8_t *out; size_t nout, capout;
+    /* rle state */
+    int cur; uint64_t run;
+    double last_z;
+};
+
+static const ss_mesh *sort_mesh;
+static const double *sort_zmin;
+static int cmp_tri(const void *a, const void *b) {
+    double za = sort_zmin[*(const uint32_t *)a], zb = sort_zmin[*(const uint32_t *)b];
+    if (za < zb) return -1;
+    if (za > zb) return 1;
+    uint32_t ia = *(const uint32_t *)a, ib = *(const uint32_t *)b;
+    return ia < ib ? -1 : ia > ib;
+}
+
+ss_raster *ss_raster_new(const ss_mesh *m, const ss_params *p, char *err) {
+    ss_raster *r = calloc(1, sizeof *r);
+    if (!r) { snprintf(err, SS_ERRLEN, "out of memory"); return NULL; }
+    r->m = m; r->p = p;
+    r->S = p->aa_level > 1 ? p->aa_level : 1;
+    if (r->S > 16) r->S = 16;
+    r->pitch_x = p->size_x / p->res_x;
+    r->pitch_y = p->size_y / p->res_y;
+    r->order = malloc(m->ntri * sizeof *r->order);
+    r->zmin = malloc(m->ntri * sizeof *r->zmin);
+    r->zmax = malloc(m->ntri * sizeof *r->zmax);
+    r->active = malloc(m->ntri * sizeof *r->active);
+    r->acc = calloc((size_t)p->res_x + 2, sizeof *r->acc);
+    r->diff = calloc((size_t)p->res_x + 2, sizeof *r->diff);
+    r->capout = 1 << 16; r->out = malloc(r->capout);
+    if (!r->order || !r->zmin || !r->zmax || !r->active || !r->acc || !r->diff || !r->out) {
+        ss_raster_free(r); snprintf(err, SS_ERRLEN, "out of memory"); return NULL;
+    }
+    for (size_t i = 0; i < m->ntri; i++) {
+        const double *t = m->v + i * 9;
+        double a = t[2], b = t[5], c = t[8];
+        r->zmin[i] = fmin(a, fmin(b, c));
+        r->zmax[i] = fmax(a, fmax(b, c));
+        r->order[i] = (uint32_t)i;
+    }
+    /* qsort is not reentrant with context in C99; the statics are only used during this call.
+     * TODO: replace with a reentrant merge sort before slicing in parallel threads. */
+    sort_mesh = m; sort_zmin = r->zmin;
+    qsort(r->order, m->ntri, sizeof *r->order, cmp_tri);
+    sort_mesh = NULL; sort_zmin = NULL;
+    r->last_z = -1e300;
+    return r;
+}
+
+void ss_raster_free(ss_raster *r) {
+    if (!r) return;
+    free(r->order); free(r->zmin); free(r->zmax); free(r->active);
+    free(r->seg); free(r->aet); free(r->xs); free(r->acc); free(r->diff); free(r->out);
+    free(r);
+}
+
+/* ---- RLE output ---- */
+static int out_reserve(ss_raster *r, size_t n) {
+    if (r->nout + n <= r->capout) return 0;
+    size_t cap = r->capout;
+    while (cap < r->nout + n) cap *= 2;
+    uint8_t *o = realloc(r->out, cap);
+    if (!o) return -1;
+    r->out = o; r->capout = cap; return 0;
+}
+
+static int rle_emit(ss_raster *r, int val, uint64_t len) {
+    while (len > 0) {
+        uint64_t n = len > 0x0FFFFFFF ? 0x0FFFFFFF : len;
+        if (out_reserve(r, 5)) return -1;
+        int type = val == 0 ? 0 : val == 255 ? 3 : 1;
+        int ls = n < 0x10 ? 0 : n < 0x1000 ? 1 : n < 0x100000 ? 2 : 3;
+        r->out[r->nout++] = (uint8_t)(type << 6 | ls << 4 | (n & 0x0F));
+        if (type == 1) r->out[r->nout++] = (uint8_t)val;
+        uint64_t hi = n >> 4;
+        for (int k = ls - 1; k >= 0; k--) r->out[r->nout++] = (uint8_t)(hi >> (8 * k));
+        len -= n;
+    }
+    return 0;
+}
+
+static inline int rle_put(ss_raster *r, int val, uint64_t len) {
+    if (len == 0) return 0;
+    if (val == r->cur) { r->run += len; return 0; }
+    if (r->run && rle_emit(r, r->cur, r->run)) return -1;
+    r->cur = val; r->run = len;
+    return 0;
+}
+
+/* ---- segments ---- */
+static int add_seg(ss_raster *r, double ax, double ay, double bx, double by, double nx, double ny) {
+    /* orient so that the outward normal is to the right of a->b */
+    double dx = bx - ax, dy = by - ay;
+    if (dy * nx - dx * ny < 0) { double t; t = ax; ax = bx; bx = t; t = ay; ay = by; by = t; dx = -dx; dy = -dy; }
+    /* to pixel units */
+    const ss_params *p = r->p;
+    double x0 = ax / r->pitch_x, y0 = ay / r->pitch_y, x1 = bx / r->pitch_x, y1 = by / r->pitch_y;
+    if (p->flip_cols) { x0 = p->res_x - x0; x1 = p->res_x - x1; }
+    if (p->flip_rows) { y0 = p->res_y - y0; y1 = p->res_y - y1; }
+    if (y0 == y1) return 0;             /* horizontal: no crossings */
+    int wind = y1 > y0 ? 1 : -1;
+    if (y0 > y1) { double t; t = x0; x0 = x1; x1 = t; t = y0; y0 = y1; y1 = t; }
+    int S = r->S;
+    /* sub-row j samples y = (j + 0.5) / S; include j with y0 <= y < y1 */
+    double ja = ceil(y0 * S - 0.5), jb = ceil(y1 * S - 0.5);
+    double jmax = (double)p->res_y * S;
+    if (ja < 0) ja = 0;
+    if (jb > jmax) jb = jmax;
+    if (ja >= jb) return 0;
+    if (r->nseg == r->capseg) {
+        size_t cap = r->capseg ? r->capseg * 2 : 1024;
+        seg_t *s = realloc(r->seg, cap * sizeof *s);
+        if (!s) return -1;
+        r->seg = s; r->capseg = cap;
+    }
+    seg_t *s = &r->seg[r->nseg++];
+    s->x0 = x0; s->y0 = y0; s->x1 = x1; s->y1 = y1;
+    s->dxdy = (x1 - x0) / (y1 - y0);
+    s->wind = wind; s->ja = (int32_t)ja; s->jb = (int32_t)jb;
+    return 0;
+}
+
+static int cmp_seg(const void *a, const void *b) {
+    const seg_t *s = a, *t = b;
+    if (s->ja != t->ja) return s->ja < t->ja ? -1 : 1;
+    if (s->x0 != t->x0) return s->x0 < t->x0 ? -1 : 1;
+    return 0;
+}
+static int cmp_xing(const void *a, const void *b) {
+    const xing_t *s = a, *t = b;
+    if (s->x != t->x) return s->x < t->x ? -1 : 1;
+    return s->wind - t->wind;
+}
+
+static int gather(ss_raster *r, double zs) {
+    const ss_mesh *m = r->m;
+    r->nseg = 0;
+    /* layers come in increasing z: activate new triangles, drop finished ones */
+    while (r->next < m->ntri && r->zmin[r->order[r->next]] <= zs) r->active[r->nactive++] = r->order[r->next++];
+    size_t k = 0;
+    for (size_t i = 0; i < r->nactive; i++) if (r->zmax[r->active[i]] > zs) r->active[k++] = r->active[i];
+    r->nactive = k;
+    for (size_t i = 0; i < r->nactive; i++) {
+        const double *t = m->v + (size_t)r->active[i] * 9;
+        int above[3], na = 0;
+        for (int v = 0; v < 3; v++) { above[v] = t[v * 3 + 2] > zs; na += above[v]; }
+        if (na == 0 || na == 3) continue;
+        double pt[2][2]; int np = 0;
+        for (int e = 0; e < 3 && np < 2; e++) {
+            int a = e, b = (e + 1) % 3;
+            if (above[a] == above[b]) continue;
+            const double *pa = t + a * 3, *pb = t + b * 3;
+            double u = (zs - pa[2]) / (pb[2] - pa[2]);
+            pt[np][0] = pa[0] + u * (pb[0] - pa[0]);
+            pt[np][1] = pa[1] + u * (pb[1] - pa[1]);
+            np++;
+        }
+        if (np != 2) continue;
+        /* face normal from vertex order */
+        double ux = t[3] - t[0], uy = t[4] - t[1], uz = t[5] - t[2];
+        double wx = t[6] - t[0], wy = t[7] - t[1], wz = t[8] - t[2];
+        double nx = uy * wz - uz * wy, ny = uz * wx - ux * wz;
+        if (add_seg(r, pt[0][0], pt[0][1], pt[1][0], pt[1][1], nx, ny)) return -1;
+    }
+    qsort(r->seg, r->nseg, sizeof *r->seg, cmp_seg);
+    return 0;
+}
+
+static void add_span(ss_raster *r, double xa, double xb, int *cmin, int *cmax) {
+    int W = r->p->res_x;
+    if (xa < 0) xa = 0;
+    if (xb > W) xb = W;
+    if (xb <= xa) return;
+    int ia = (int)floor(xa), ib = (int)floor(xb);
+    if (ia == ib) { r->acc[ia] += (int32_t)lround((xb - xa) * 256); }
+    else {
+        r->acc[ia] += (int32_t)lround((ia + 1 - xa) * 256);
+        r->diff[ia + 1] += 256; r->diff[ib] -= 256;
+        if (ib < W) r->acc[ib] += (int32_t)lround((xb - ib) * 256);
+    }
+    if (ia < *cmin) *cmin = ia;
+    if (ib > *cmax) *cmax = ib;
+}
+
+int ss_raster_layer(ss_raster *r, double z_top, const uint8_t **rle, size_t *len, double *area_mm2, char *err) {
+    const ss_params *p = r->p;
+    int W = p->res_x, H = p->res_y, S = r->S;
+    double zs = z_top - p->layer_mm / 2;
+    if (zs < r->last_z) { snprintf(err, SS_ERRLEN, "layers must be rasterized in increasing z"); return -1; }
+    r->last_z = zs;
+    if (gather(r, zs)) { snprintf(err, SS_ERRLEN, "out of memory"); return -1; }
+    r->nout = 0; r->cur = 0; r->run = 0;
+    if (out_reserve(r, 1)) { snprintf(err, SS_ERRLEN, "out of memory"); return -1; }
+    double area_units = 0;
+    size_t si = 0;
+    r->naet = 0;
+    if (!r->aet || r->capxs < r->nseg) {
+        size_t cap = r->nseg > 1024 ? r->nseg : 1024;
+        seg_t **a = realloc(r->aet, cap * sizeof *a);
+        if (!a) { snprintf(err, SS_ERRLEN, "out of memory"); return -1; }
+        r->aet = a;
+        xing_t *x = realloc(r->xs, cap * sizeof *x);
+        if (!x) { snprintf(err, SS_ERRLEN, "out of memory"); return -1; }
+        r->xs = x; r->capxs = cap;
+    }
+    int32_t jstart = r->nseg ? r->seg[0].ja : (int32_t)H * S;
+    int row_start = jstart / S;
+    /* rows before the first segment row: zeros */
+    if (rle_put(r, 0, (uint64_t)row_start * W)) goto oom;
+    for (int row = row_start; row < H; row++) {
+        if (si >= r->nseg && r->naet == 0) { if (rle_put(r, 0, (uint64_t)(H - row) * W)) goto oom; break; }
+        int cmin = W, cmax = -1;
+        for (int sub = 0; sub < S; sub++) {
+            int32_t j = row * S + sub;
+            size_t k = 0;
+            for (size_t i = 0; i < r->naet; i++) if (r->aet[i]->jb > j) r->aet[k++] = r->aet[i];
+            r->naet = k;
+            while (si < r->nseg && r->seg[si].ja <= j) r->aet[r->naet++] = &r->seg[si++];
+            if (r->naet == 0) continue;
+            double ys = (j + 0.5) / S;
+            for (size_t i = 0; i < r->naet; i++) {
+                seg_t *s = r->aet[i];
+                r->xs[i].x = s->x0 + (ys - s->y0) * s->dxdy;
+                r->xs[i].wind = s->wind;
+            }
+            qsort(r->xs, r->naet, sizeof *r->xs, cmp_xing);
+            int w = 0; double start = 0;
+            for (size_t i = 0; i < r->naet; i++) {
+                int was = w; w += r->xs[i].wind;
+                if (was == 0 && w != 0) start = r->xs[i].x;
+                else if (was != 0 && w == 0) add_span(r, start, r->xs[i].x, &cmin, &cmax);
+            }
+        }
+        if (cmax < 0) { if (rle_put(r, 0, (uint64_t)W)) goto oom; continue; }
+        if (cmax >= W) cmax = W - 1;
+        if (rle_put(r, 0, (uint64_t)cmin)) goto oom;
+        int32_t run = 0;
+        int32_t full = S * 256;
+        for (int c = cmin; c <= cmax; c++) {
+            run += r->diff[c];
+            int32_t v = r->acc[c] + run;
+            int g = (int)(((int64_t)v * 255 + full / 2) / full);
+            if (g < 0) g = 0;
+            if (g > 255) g = 255;
+            if (S == 1) g = g >= 128 ? 255 : 0;
+            area_units += g;
+            if (rle_put(r, g, 1)) goto oom;
+        }
+        memset(r->acc + cmin, 0, (size_t)(cmax - cmin + 2) * sizeof *r->acc);
+        memset(r->diff + cmin, 0, (size_t)(cmax - cmin + 2) * sizeof *r->diff);
+        if (rle_put(r, 0, (uint64_t)(W - 1 - cmax))) goto oom;
+    }
+    if (r->run && rle_emit(r, r->cur, r->run)) goto oom;
+    *rle = r->out; *len = r->nout;
+    if (area_mm2) *area_mm2 = area_units / 255.0 * r->pitch_x * r->pitch_y;
+    return 0;
+oom:
+    snprintf(err, SS_ERRLEN, "out of memory");
+    return -1;
+}

@@ -1,8 +1,13 @@
 {
   "id": "default",
   "name": "default resin",
+  "resin": "SUNLU ABS-Like Grey (confirmed by the user 2026-12-22)",
   "source": "Lychee profile 'SUNLU ABS-Like Grey 30um (Test...' as stored in the GOO of the whistle print (Saturn 4, worked)",
-  "density_g_ml": null,
+  "density_g_ml": 1.1,
+  "density_solid_g_ml": [1.16, 1.22],
+  "viscosity_mpas_25c": [200, 400],
+  "volumetric_shrinkage_pct": [6, 8],
+  "tds": "https://cdn.shopify.com/s/files/1/0152/6507/1190/files/SUNLU_ABS-Like_UV_Resin_Data_Sheet.pdf (generic SUNLU ABS-Like sheet: liquid 1.04-1.14 g/cm3; 1.1 used)",
   "price_per_l": 25.0,
   "currency": "EUR",
   "families": {
@@ -36,5 +41,5 @@
     "peel_stress_kpa": null,
     "note": "not calibrated yet; see PLAN.md 8.4"
   },
-  "unconfirmed": ["density_g_ml", "price_per_l (derived: header price 0.955 EUR for 38.2 ml)", "actual resin brand"]
+  "unconfirmed": ["price_per_l (derived: header price 0.955 EUR for 38.2 ml)", "density is from the generic SUNLU ABS-Like TDS, not the grey SKU"]
 }

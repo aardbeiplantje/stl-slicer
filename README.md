@@ -25,5 +25,29 @@ the chat model served by rocm-inference.
 Printers: **Elegoo Saturn 4** first, with the **Saturn 4 Ultra** as a second
 profile. Printers and resins are JSON profiles.
 
-Status: planning. See [PLAN.md](PLAN.md) for the feasibility study and roadmap,
-and [AGENTS.md](AGENTS.md) for contributor/agent conventions.
+## Status
+
+**M1 works**: `stl2goo slice` turns an STL that needs no supports (or is
+already supported) into a GOO for the Saturn 4. Checked against a
+Lychee-sliced file that printed: header and every per-layer setting are
+identical, and layer pixels match at IoU ≈ 0.995–0.999. Orientation,
+supports, hollowing and the aicli tools come next (PLAN.md §10).
+
+## Build and use
+
+```
+perl Makefile.PL && make && make test
+bin/stl2goo slice --stl model.stl --out model.goo          # Saturn 4, default resin, 0.03 mm
+bin/stl2goo slice --stl model.stl --out model.goo --printer elegoo-saturn-4 --resin default --layer 0.03 --at 109.44,61.44
+bin/stl2goo info --stl model.stl
+bin/stl2goo decode --goo model.goo [--layers]
+bin/stl2goo profiles [--printer ID | --resin ID]
+```
+
+Each command prints one JSON object. A refusal exits 2 with
+`{"error":{"reason":...,"options":[...]}}`. `SOURCE_DATE_EPOCH` or `--created`
+makes the output byte-identical between runs.
+
+Dev tools: `tools/goo-dump.pl` (decoder and validator) and `tools/goo-compare`
+(layer-by-layer IoU between two GOO files). See [PLAN.md](PLAN.md) for the
+roadmap and [AGENTS.md](AGENTS.md) for conventions.

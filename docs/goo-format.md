@@ -87,8 +87,9 @@ the vendor slicer writes once we have a vendor file.
 | `0D 0A` | delimiter |
 
 Bottom layers carry the bottom values. Transition layers ramp the exposure
-**linearly**, stepping by (bottom − normal) / (transition + 1): 40 → 32.52 →
-25.04 → 17.56 → 10.08 → 2.6.
+**linearly**, stepping by (bottom − normal) / transition: 40 → 32.52 →
+25.04 → 17.56 → 10.08 → 2.6. So the 5th transition layer (layer 9) already has
+the normal exposure.
 
 Checksum: `~(sum of the RLE stream bytes) & 0xFF`, over the bytes between
 `0x55` and the checksum.

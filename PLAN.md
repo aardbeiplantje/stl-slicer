@@ -381,7 +381,7 @@ What reading the real file changed or added:
 - Saturn 4: **y mirror = 1**, x mirror = 0. Printer name and type are both
   `Elegoo Saturn 4`.
 - Transition layers ramp exposure linearly: step = (bottom − normal) /
-  (transition + 1).
+  transition, so the last transition layer is already at normal exposure.
 - Every layer carries its own exposure, waits and motion, so adaptive lift
   (§4) needs no format tricks.
 - Lychee writes the volume field in mm³ (lit pixels × voxel volume), not ml.
@@ -539,9 +539,11 @@ general VLMs.
 ## 10. Milestones
 1. **M0 – skeleton**: layout, Saturn 4 + Saturn 4 Ultra profiles, one resin,
    job dir, CLI with JSON output, tests.
-2. **M1 – presupported STL → GOO** (`stl2goo export` directly): STL io,
-   slicing, AA, RLE, GOO writer and decoder, previews. Validated against a
-   vendor file and a real print on the Saturn 4. *First useful result.*
+2. **M1 – presupported STL → GOO** (`stl2goo slice`): STL io, slicing, AA,
+   RLE, GOO writer and decoder, previews. **Done 2026-12-22**: header and all
+   per-layer settings identical to the Lychee whistle file, pixels at IoU
+   0.995–0.999, 52 tests. Single-threaded, about 22 s for the whistle on x86.
+   Still open: a test print, an aarch64 build check, and parallel layers.
 3. **M2 – aicli tools v0**: `slice_inspect`/`slice_plan`/`slice_export` with
    only repair + analysis + report. The chat flow works end to end on
    presupported models.

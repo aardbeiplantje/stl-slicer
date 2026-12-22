@@ -1,0 +1,150 @@
+#!/usr/bin/perl
+# stl2goo: STL -> GOO for resin printers. One JSON object on stdout per call;
+# human messages on stderr. Exit 0 = ok, 2 = refused (JSON error with reason
+# and options), 1 = failure. See PLAN.md and AGENTS.md.
+use v5.36;
+use FindBin;
+use lib "$FindBin::RealBin/../lib", "$FindBin::RealBin/../blib/lib", "$FindBin::RealBin/../blib/arch";
+use Getopt::Long qw(GetOptionsFromArray);
+use JSON::PP ();
+use POSIX qw(strftime);
+use File::Spec;
+
+my $JSON = JSON::PP->new->canonical->pretty;
+
+sub out ($obj) { print $JSON->encode($obj); }
+sub refuse ($reason, $options = undef) {
+    out({ error => { reason => $reason, (defined $options ? (options => $options) : ()) } });
+    exit 2;
+}
+
+sub usage {
+    print STDERR <<'EOF';
+usage:
+  stl2goo slice --stl FILE --out FILE.goo [--printer ID] [--resin ID] [--layer MM]
+                [--at X,Y] [--z MM] [--progress] [--created ISO8601]
+  stl2goo info --stl FILE
+  stl2goo decode --goo FILE [--layers]
+  stl2goo profiles [--printer ID] [--resin ID]
+
+  defaults: --printer elegoo-saturn-4 --resin default, the resin's first
+  calibrated layer height, model centred on the plate and standing on it.
+  SOURCE_DATE_EPOCH (or --created) fixes the timestamp for byte-identical output.
+EOF
+    exit 2;
+}
+
+sub need_file ($what, $f) {
+    refuse("--$what is required") unless defined $f && length $f;
+    refuse("$what file '$f' does not exist or is not readable") unless -f $f && -r _;
+}
+
+sub profiles_or_refuse { require STLSlicer::Profile; STLSlicer::Profile->new }
+
+sub with_refusal ($code) {
+    my $r = eval { $code->() };
+    if (my $e = $@) {
+        refuse($e->{reason}, $e->{options}) if ref $e eq 'HASH';
+        chomp $e; refuse($e);
+    }
+    return $r;
+}
+
+sub cmd_slice (@args) {
+    my %o = (printer => 'elegoo-saturn-4', resin => 'default');
+    GetOptionsFromArray(\@args, \%o, 'stl=s', 'out=s', 'printer=s', 'resin=s', 'layer=f', 'at=s', 'z=f',
+        'progress!', 'created=s') or usage();
+    need_file('stl', $o{stl});
+    refuse('--out is required') unless defined $o{out} && length $o{out};
+    refuse("--out must end in .goo") unless $o{out} =~ m/\.goo\z/i;
+    my $prof = profiles_or_refuse();
+    my $p = with_refusal(sub { $prof->params($o{printer}, $o{resin}, $o{layer}) });
+    $p->{progress} = $o{progress} ? 1 : 0;
+    my $created = $o{created};
+    $created //= strftime('%Y-%m-%dT%H:%M:%SZ', gmtime($ENV{SOURCE_DATE_EPOCH})) if defined $ENV{SOURCE_DATE_EPOCH} && $ENV{SOURCE_DATE_EPOCH} =~ m/\A\d+\z/;
+    if (defined $created) {
+        refuse("--created must look like 2026-12-22T10:00:00Z") unless $created =~ m/\A\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z\z/;
+        $p->{created} = $created;
+    }
+    my %place;
+    if (defined $o{at}) {
+        refuse("--at must be X,Y in mm") unless $o{at} =~ m/\A(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)\z/;
+        @place{qw(at_x at_y)} = ($1, $2);
+    }
+    if (defined $o{z}) {
+        refuse("--z must be between 0 and 50 mm") unless $o{z} >= 0 && $o{z} <= 50;
+        $place{z_mm} = $o{z};
+    }
+    require STLSlicer;
+    my $info = with_refusal(sub { STLSlicer::mesh_info($o{stl}) });
+    my $size = [map { $info->{max}[$_] - $info->{min}[$_] } 0 .. 2];
+    if ($size->[0] > $p->{size_x} || $size->[1] > $p->{size_y} || $size->[2] + ($place{z_mm} // 0) > $p->{size_z}) {
+        refuse(sprintf("model is %.1f x %.1f x %.1f mm, the %s platform is %.2f x %.2f x %.0f mm (it is not rotated or scaled automatically)",
+            @$size, $o{printer}, @$p{qw(size_x size_y size_z)}));
+    }
+    my $st = with_refusal(sub { STLSlicer::slice_goo($o{stl}, $o{out}, $p, \%place) });
+    my $ml = $st->{volume_mm3} / 1000;
+    my @warn;
+    push @warn, sprintf("model floats %.2f mm above the plate with no supports: it will not print", $place{z_mm}) if $place{z_mm};
+    push @warn, "no supports or orientation analysis yet (M1): the model is sliced as placed" ;
+    out({
+        ok => JSON::PP::true,
+        goo => File::Spec->rel2abs($o{out}),
+        printer => $o{printer}, resin => $o{resin}, layer_mm => $p->{layer_mm},
+        layers => $st->{layers},
+        model_mm => { size => [map { 0 + sprintf('%.3f', $_) } @$size], volume_ml => 0 + sprintf('%.2f', $info->{volume_mm3} / 1000) },
+        placed_mm => { min => [map { 0 + sprintf('%.3f', $_) } @{$st->{min}}], max => [map { 0 + sprintf('%.3f', $_) } @{$st->{max}}] },
+        resin_ml => 0 + sprintf('%.2f', $ml),
+        resin_g => 0 + sprintf('%.1f', $ml * $p->{density_g_ml}),
+        cost => 0 + sprintf('%.2f', $ml / 1000 * $p->{price_per_l}), currency => $p->{currency},
+        base_area_mm2 => 0 + sprintf('%.1f', $st->{base_area_mm2}),
+        max_area_mm2 => 0 + sprintf('%.1f', $st->{max_area_mm2}), max_area_layer => $st->{max_area_layer},
+        print_time_s => int($st->{print_time_s} + 0.5),
+        print_time => sprintf('%dh%02dm', int($st->{print_time_s} / 3600), int($st->{print_time_s} % 3600 / 60)),
+        file_bytes => int($st->{file_bytes}),
+        slice_seconds => 0 + sprintf('%.2f', $st->{seconds}),
+        warnings => \@warn,
+    });
+}
+
+sub cmd_info (@args) {
+    my %o; GetOptionsFromArray(\@args, \%o, 'stl=s') or usage();
+    need_file('stl', $o{stl});
+    require STLSlicer;
+    my $i = with_refusal(sub { STLSlicer::mesh_info($o{stl}) });
+    out({ stl => File::Spec->rel2abs($o{stl}), triangles => $i->{triangles},
+          min => [map { 0 + sprintf('%.3f', $_) } @{$i->{min}}], max => [map { 0 + sprintf('%.3f', $_) } @{$i->{max}}],
+          size_mm => [map { 0 + sprintf('%.3f', $i->{max}[$_] - $i->{min}[$_]) } 0 .. 2],
+          volume_ml => 0 + sprintf('%.3f', $i->{volume_mm3} / 1000) });
+}
+
+sub cmd_decode (@args) {
+    my %o; GetOptionsFromArray(\@args, \%o, 'goo=s', 'layers!') or usage();
+    need_file('goo', $o{goo});
+    require STLSlicer::Goo;
+    my $g = with_refusal(sub { STLSlicer::Goo::read($o{goo}, layers => 1) });
+    my $ls = $g->{layers};
+    my %r = (header => $g->{header}, trailer_ok => $g->{trailer_ok} ? JSON::PP::true : JSON::PP::false,
+             layers_checksum_ok => scalar(grep { $_->{checksum_ok} } @$ls), layers => scalar @$ls);
+    $r{layer_table} = $ls if $o{layers};
+    out(\%r);
+}
+
+sub cmd_profiles (@args) {
+    my %o; GetOptionsFromArray(\@args, \%o, 'printer=s', 'resin=s') or usage();
+    my $prof = profiles_or_refuse();
+    if ($o{printer}) { out(with_refusal(sub { $prof->printer($o{printer}) })); return }
+    if ($o{resin})   { out(with_refusal(sub { $prof->resin($o{resin}) })); return }
+    out({ dir => $prof->dir, printers => [$prof->list('printers')], resins => [$prof->list('resins')] });
+}
+
+my $cmd = shift @ARGV // usage();
+my %cmds = (slice => \&cmd_slice, info => \&cmd_info, decode => \&cmd_decode, profiles => \&cmd_profiles);
+my $f = $cmds{$cmd} // do { usage() };
+eval { $f->(@ARGV); 1 } or do {
+    my $e = $@; chomp $e;
+    print STDERR "stl2goo: $e\n";
+    print $JSON->encode({ error => { reason => "internal error: $e" } });
+    exit 1;
+};
+exit 0;

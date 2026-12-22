@@ -15,6 +15,7 @@
   "mirror": { "x": false, "y": true },
   "light_pwm_max": 255,
   "release": "tilt",
+  "raster": { "flip_rows": false, "flip_cols": false, "verified": "pixel-matched against the Lychee whistle file (IoU 0.997, no flips)" },
   "two_stage_motion": true,
   "z_speed_mm_min_max": null,
   "unconfirmed": ["goo.printer_name", "goo.printer_type", "mirror", "z_speed_mm_min_max", "firmware_version"]

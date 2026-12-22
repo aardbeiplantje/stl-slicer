@@ -52,3 +52,9 @@ models/
 .vscode/
 .idea/
 *.lys
+
+# build outputs
+*.a
+tools/goo-compare
+t/tmp/
+STLSlicer.c

@@ -1,0 +1,83 @@
+use v5.36;
+use Test::More;
+use lib 'blib/lib', 'blib/arch', 'lib', 't/lib';
+use File::Path qw(make_path remove_tree);
+use TestSTL qw(box_tris write_stl run_cli);
+use STLSlicer;
+use STLSlicer::Goo;
+
+my $T = 't/tmp'; remove_tree($T); make_path($T);
+my $PXA = (218.88 / 11520) * (122.88 / 5120);
+
+sub layer_areas ($goo) {
+    my $g = STLSlicer::Goo::read($goo, layers => 1, rle => 1);
+    my @a;
+    for my $l (@{$g->{layers}}) {
+        my ($n, $lit, $cov) = STLSlicer::Goo::rle_stats($l->{rle});
+        die "pixel count $n" unless $n == 11520 * 5120;
+        push @a, $cov * $PXA;
+    }
+    return ($g, \@a);
+}
+
+# 1. a 10 mm cube
+write_stl("$T/cube.stl", box_tris(0, 0, 0, 10, 10, 10));
+my ($rc, $j) = run_cli('slice', '--stl', "$T/cube.stl", '--out', "$T/cube.goo", '--created', '2026-12-22T00:00:00Z');
+is $rc, 0, 'cube slices' or diag explain $j;
+is $j->{layers}, 334, '10 mm at 0.03 mm = 334 layers (ceil)';
+my ($g, $a) = layer_areas("$T/cube.goo");
+is scalar(grep { $_->{checksum_ok} } @{$g->{layers}}), 334, 'all checksums ok';
+ok $g->{trailer_ok}, 'trailer ok';
+is $g->{header}{software}, 'stl2goo', 'software string';
+is $g->{header}{created}, '2026-12-22T00:00:00Z', 'created timestamp from --created';
+is $g->{header}{printer_name}, 'Elegoo Saturn 4', 'printer name';
+is $g->{header}{y_mirror}, 1, 'y mirror flag';
+cmp_ok abs($a->[$_] - 100), '<', 0.5, "cube layer $_ area ~100 mm2 ($a->[$_])" for 0, 100, 332;
+is $a->[333], 0, "last layer (sampled at 10.005 mm) is empty, as in Lychee";
+is $g->{layers}[0]{exposure_s}, 40, 'bottom exposure on layer 0';
+is $g->{layers}[5]{exposure_s}, 32.52, 'transition layer 1 exposure (linear ramp)';
+is $g->{layers}[9]{exposure_s}, 2.6, 'normal exposure after the ramp';
+is $g->{layers}[0]{after_retract_s}, 3, 'bottom waits on bottom layers';
+is $g->{layers}[5]{after_retract_s}, 1, 'normal waits on transition layers';
+cmp_ok abs($g->{layers}[0]{z} - 0.03), '<', 1e-6, 'first layer z = one layer height';
+cmp_ok abs($j->{resin_ml} - 1.0), '<', 0.01, 'volume ~1 ml';
+
+# 2. determinism: same input + same timestamp = same bytes
+($rc, $j) = run_cli('slice', '--stl', "$T/cube.stl", '--out', "$T/cube2.goo", '--created', '2026-12-22T00:00:00Z');
+is $rc, 0, 'second slice ok';
+{ local $/; open my $x, '<:raw', "$T/cube.goo"; open my $y, '<:raw', "$T/cube2.goo"; ok <$x> eq <$y>, 'byte-identical output' }
+
+# 3. enclosed cavity (inner shell with inward normals) is a hole in the cross-section
+write_stl("$T/cavity.stl", box_tris(0, 0, 0, 10, 10, 10), box_tris(3, 3, 3, 7, 7, 7, 1));
+($rc, $j) = run_cli('slice', '--stl', "$T/cavity.stl", '--out', "$T/cavity.goo");
+is $rc, 0, 'cavity slices';
+(undef, $a) = layer_areas("$T/cavity.goo");
+cmp_ok abs($a->[50] - 100), '<', 0.5, 'below the cavity: full 100 mm2';
+cmp_ok abs($a->[166] - 84), '<', 0.5, "through the cavity: 100 - 16 = 84 mm2 ($a->[166])";
+
+# 4. overlapping shells (self-intersecting union) fill as the union (non-zero rule)
+write_stl("$T/overlap.stl", box_tris(0, 0, 0, 10, 10, 5), box_tris(5, 5, 0, 15, 15, 5));
+($rc, $j) = run_cli('slice', '--stl', "$T/overlap.stl", '--out', "$T/overlap.goo");
+is $rc, 0, 'overlap slices';
+(undef, $a) = layer_areas("$T/overlap.goo");
+cmp_ok abs($a->[80] - 175), '<', 0.7, "union area 100 + 100 - 25 = 175 mm2 ($a->[80])";
+
+# 5. refusals: exit 2 with a reason
+($rc, $j) = run_cli('slice', '--stl', "$T/missing.stl", '--out', "$T/x.goo");
+is $rc, 2, 'missing STL refused';
+like $j->{error}{reason}, qr/does not exist/, 'reason given';
+($rc, $j) = run_cli('slice', '--stl', "$T/cube.stl", '--out', "$T/x.goo", '--resin', 'nope');
+is $rc, 2, 'unknown resin refused';
+ok ref $j->{error}{options} eq 'ARRAY', 'options listed';
+write_stl("$T/big.stl", box_tris(0, 0, 0, 230, 10, 10));
+($rc, $j) = run_cli('slice', '--stl', "$T/big.stl", '--out', "$T/x.goo");
+is $rc, 2, 'too large model refused';
+like $j->{error}{reason}, qr/platform/, 'mentions the platform';
+($rc, $j) = run_cli('slice', '--stl', "$T/cube.stl", '--out', "$T/x.goo", '--at', '1,1');
+is $rc, 2, 'placement off the plate refused';
+($rc, $j) = run_cli('info', '--stl', "$T/cube.stl");
+is $rc, 0, 'info ok';
+is_deeply $j->{size_mm}, [10, 10, 10], 'info size';
+
+remove_tree($T);
+done_testing;
