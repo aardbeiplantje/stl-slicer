@@ -1,0 +1,53 @@
+# Outputs
+*.goo
+*.ctb
+*.png
+!docs/**/*.png
+out/
+work/
+report/
+
+# Input meshes are large; only small fixtures under t/data are tracked
+*.stl
+*.3mf
+*.obj
+!t/data/**
+
+# Local profiles / secrets
+profiles/local/
+.env
+*.local.json
+
+# Perl build artifacts
+blib/
+_build/
+Build
+Build.bat
+MYMETA.*
+Makefile
+Makefile.old
+pm_to_blib
+*.bs
+*.o
+*.so
+*.c.inc
+cover_db/
+nytprof*
+local/
+.carton/
+
+# HIP / native
+*.co
+*.hsaco
+build/
+
+# AI models
+*.gguf
+models/
+
+# Editors / OS
+*~
+*.swp
+.DS_Store
+.vscode/
+.idea/
