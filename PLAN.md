@@ -13,6 +13,7 @@ Status: M1 done (STL → GOO works, not yet test-printed). Date: 2026-12-22.
 | 2026-12-22 | Pushed to GitHub (`aardbeiplantje/stl-slicer`, branch `main`), MIT licence. |
 | 2026-12-22 | Test run from a clean build: 52 tests pass. Whistle sliced in 22 s with 21 MB RSS; byte-identical on re-run; all 1963 layers decode and checksum; pixel volume 38177 mm³ vs Lychee 38213 (−0.1 %); per-layer settings identical; mean IoU 0.998. Refusals return exit 2. `goo-dump` no longer reports undecoded (sampled) layers as bad. Not yet test-printed. |
 | 2026-12-22 | Second reference job: Lina Maze (obj_2, 172k tris) and Maze Cover (obj_1, 18.5k tris), sliced together by Lychee as `kerst_puzzle_dooske.goo` (3169 layers, raft + supports, binary pixels although the header says aa 8). stl2goo slices each part alone in 29 s / 37 s, valid and byte-identical on re-run. The maze stands upright on the plate in Lychee's job; our slice at the same spot matches it with mean IoU 0.995 over 3120 layers (min 0.985, edge pixels only). Cup prototype on Lychee's job: the upright maze holds a plate-sealed cup of ~707 mm² over its whole height; the tilted cover adds up to ~1670 mm² (z 2–67 mm), so peak FEP load ≈ 3100 mm² (about twice the whistle). The cover's inner pin tip floats free for 2 layers at z 89.4 mm. Gaps shown: one STL per job (no scenes), no supports/raft (M4). Print running, result pending. |
+| 2026-12-22 | aicli `main` (c53174a) now has per-tool job timeouts (`timeout =>`, `AI_<TOOL>_TIMEOUT`) and several offered files per result (`[aicli file]` lines), §8.2 items 1–2. Still open there: live progress lines, GPU devices in compose. |
 
 Next: a test print of the re-sliced whistle (same settings as the Lychee
 print), then M2 (aicli tools v0) or M4 (supports, needed for the whistle on
@@ -445,21 +446,28 @@ set, that is a `tools::job`, which `jobs::start` runs through `loop::spawn`.
 The model to copy is `convert_5d1a` / `_magick_run`, the only job that runs a
 local program. No shell, and the result is the CLI's JSON turned into text.
 
-What the patch has to add or change in aicli:
-1. **Timeout**: `_run` uses `AI_TOOL_TIMEOUT` (120 s). The slice tools set
-   their own `$job->{timeout}` (e.g. `AI_SLICE_TIMEOUT`, default 30 min).
-2. **Offering several files**: `offered_file()` offers one file per call,
-   for tools in `%tools::WRITES` / `%NAMED_BY_RESULT`, from a leading
-   `wrote NAME: ...` line. The slice tools write renders, `report.html` and the
-   `.goo`, so `offered_file` must take a list (e.g. several `wrote` lines, or
-   the `[aicli file] NAME` lines that today only `bash` gets). Small change.
-3. **Progress** (nice to have): `loop::spawn` keeps the child's output until
+What the patch has to add or change in aicli (items 1 and 2 are on aicli
+`main` since c53174a, 2026-12-22):
+1. **Timeout** (done in aicli): a job row can set `timeout => SECONDS`, and
+   `AI_<TOOL>_TIMEOUT` overrides it (e.g. `AI_SLICE_EXPORT_TIMEOUT`, 0 = no
+   limit). Without either, a job gets `AI_TOOL_TIMEOUT` (120 s). Our rows set
+   e.g. `timeout => 1800` for `slice_export`. Test: aicli `t/203_job_timeout.t`.
+2. **Several files per call** (done in aicli): after the main text, a result
+   may list files with `[aicli file] RELATIVE/PATH` lines, one per line.
+   `tools::offered_files()` offers each one, in order and once, after checking
+   it is an existing file inside the project. The model still sees the lines;
+   the page hides them. The job record keeps them all in `files`. A tool in
+   `%tools::WRITES` / `%NAMED_BY_RESULT` still has its `wrote NAME:` file
+   offered first. So a slice tool returns `wrote slices/x/report.html: ...`
+   plus `[aicli file] slices/x/renders/view_01.png` and
+   `[aicli file] slices/x/x.goo`. Test: aicli `t/204_multi_files.t`.
+3. **Progress** (nice to have, not built yet): `loop::spawn` keeps the child's output until
    it exits, so there are no live notes. A small `on_line` hook in
    `loop::spawn` and a custom job `start` that feeds
    `$note->(progress => ...)` would show `stl2goo`'s stderr lines
    (`progress: support verify 2/4`, `progress: layer 312/1200`) on the page's
    job list. That is the same mechanism the 3D and image jobs use.
-4. **GPU** (only for `--gpu`): `AI_SANDBOX_WRITE=/dev/kfd:/dev/dri` (opening
+4. **GPU** (only for `--gpu`, not built yet): `AI_SANDBOX_WRITE=/dev/kfd:/dev/dri` (opening
    a device read-write needs write rights; Landlock there does not restrict
    ioctls), and the `agent` service in `docker-compose.yaml` needs
    `devices: [/dev/kfd, /dev/dri]` and the video/render groups.
