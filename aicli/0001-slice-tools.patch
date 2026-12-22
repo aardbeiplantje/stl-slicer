@@ -1,0 +1,470 @@
+From 412a51712cf815092b85a5226f869e17d6bc8979 Mon Sep 17 00:00:00 2001
+From: Tim Aerts <aardbeiplantje@gmail.com>
+Date: Tue, 22 Dec 2026 21:38:36 +0100
+Subject: [PATCH] slice tools: slice_inspect, slice_plan, slice_export run
+ stl2goo as jobs
+
+A resin print (.goo for the Elegoo Saturn 4) from .stl files of the
+workspace, in three steps with the model's judgement between them:
+inspect (orientations, scored, with pictures), plan (the choices, checked,
+a report and a plan_hash) and export (the .goo for a clean plan only).
+stl2goo runs in a forked child through _run, paths through _path; its
+refusals (exit 2) come back with their options. Offered only where
+stl2goo is installed (AI_STL2GOO or the PATH).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ AGENTS.md           |   2 +
+ README.md           |   5 +-
+ ai.pl               |  11 +++
+ ai.pm               | 185 ++++++++++++++++++++++++++++++++++++++++++++
+ t/206_slice_tools.t | 162 ++++++++++++++++++++++++++++++++++++++
+ 5 files changed, 364 insertions(+), 1 deletion(-)
+ create mode 100644 t/206_slice_tools.t
+
+diff --git a/AGENTS.md b/AGENTS.md
+index e312b95..521ec46 100644
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -856,6 +856,7 @@ How they run:
+ | models, model | `models`: `all_models()` and `model_about()` (what each model is: the `kind` of the list, kept in `%MODEL_KIND` by `fetch_models()`, else its capabilities; the tool that uses a generator's model) (`fetch_models()` of every provider: Anthropic pages its list, `after_id`), the filter as a regex on the ids, the context from `MODEL_CONTEXT`; `model`: a choice must be in the list (`resolve_model()`, which also takes a unique part of the id), then it waits in `$PENDING_MODEL` and `apply_pending_model()` (at the start of `chat_completion()`) calls `set_model()`, which writes the session's model and provider files and emits a `model` event. Both are main chat only (`available` is false for sub-agents): a sub-agent cannot wait for the list, and does not switch the model. A model that is not a chat model (`chat_model_error()`) is refused by `model` and `set_model()` (the page, `/model`), and the page's choices (`ui::_models_data`) leave it out |
+ | devel | a probe per language in `%DEVEL_PROFILE`: `perl` reads the `$VERSION` of each `.pm` under `@INC` (nothing is loaded), `bash` looks at the PATH, the others run their list tool (`python3`, `luarocks`, `pkg-config`) through `_run`; the list is cached per process in `%DEVEL_CACHE`, and a missing program is an answer, not an error. The count is of entries: the first line of a list with `header` (python's and perl's version) is not one, a line matching the profile's `absent` (bash's "not on the PATH") is shown but not counted, and the count names the unit (`unit`: packages, modules, rocks, programs). The system prompt does not carry it, the model asks |
+ | convert | ImageMagick (`magick` or `convert`, `_magick()`) in a forked child through `_run` (`_magick_run`, `_magick_args`): the colour (`gray`, `sepia`) is `-colorspace Gray` or `-sepia-tone 80%`, given only when asked for; the output goes to `free_name()`'s next name when that one is taken, and the result is `wrote NAME: converted ...`; a list, no shell, the input checked by its first bytes (`_picture_ok()`), the output written to a temp name and renamed when it worked, `_changing(..., binary => 1)` for the journal. Works for sub-agents too (a job). Its child's limit is its own (`timeout => 600` in its row, `AI_CONVERT_TIMEOUT`), not `AI_TOOL_TIMEOUT` |
++| slice_inspect, slice_plan, slice_export | stl2goo (`_stl2goo()`: `AI_STL2GOO`, else `_program('stl2goo')`) in a forked child through `_run` (`_stl2goo_run`), in the workspace, with `STL2GOO_PROFILES` from `AI_STL2GOO_PROFILES` set in the child only; jobs (`timeout` 900, 900 and 3600). Every path goes through `_path()` and is made absolute (`_slice_path`); a job is a name in `slices/` or a folder with a `job.json` (`_slice_job`). The arguments are checked before anything runs (ids, sides, `supports`, `hollow`, the 16 hex digits of a plan_hash); slice_plan's fields become stl2goo's choices JSON (or the model's `choices` object as it is). stl2goo prints one JSON object: the result is it, compact, without its `files`, plus an `[aicli file]` line per file (renders, report, .goo; offered by `offered_files`). Its exit 2 is a refusal: the error is the reason and the options. The engine never calls a model: the judgement is the model's, between the steps |
+ | grep | `_run` → `exec grep -rn -e <pattern> -- <path>` |
+ | bash | temp file, `_run` → `exec bash <file>`; on the web page the workspace's pictures and sounds (`workspace_pictures()`) are looked at before and after the call, and the new or changed ones (`picture_changes()`) are added to the result as `[aicli file] NAME` lines (the model sees them; `result_files()`, `without_result_files()`), offered like the other files with their `file_version()`. Any tool's result may name files so (a `perl` call that prints the lines, a job's text): `tools::offered_files()` offers each one that is a file of the workspace (`_offer_rel`: where it leads, `_resolve`; not out of it, once, in order), and every display drops the lines |
+ | perl | `_run` → `eval` in package `aicli::tool`, or `Safe->reval` (`AI_PERL_SAFE`) |
+@@ -1113,6 +1114,7 @@ Other APIs are reached through an OpenAI compatible gateway, such as LiteLLM or
+ | `t/194_qr_totp.t` | the QR login's second step: `qr/new` is 403 for an account with no TOTP (no ticket kept), 200 for one with it; redeem without a code or with a wrong one is 401 and uses the ticket up; the right code gives the phone its session; a code step is used once; an account that lost its TOTP is refused (403) and keeps the ticket; five wrong codes make the throttle's 429 with Retry-After and keep the ticket, which works after the wait. Skipped unless the accounts `daemon` and `nobody` exist |
+ | `t/201_totp_crypt.t` | the encrypted two-step secrets file: the key (64 hex digits), seal and open (a new IV each time, the MAC refuses a changed byte, a wrong or missing key opens nothing and seals nothing), the file's bytes (IV, ciphertext, MAC), the logins refused while the file cannot be opened, a file in clear encrypted at the start (and left alone without the key), its RFC code still checked after that, and the default token lifetime (seven days) |
+ | `t/203_job_timeout.t` | the time limit of a job tool's child (`tools::tool_timeout`): `convert` runs a stand-in that sleeps 2 s past AI_TOOL_TIMEOUT=1 under the tool's 10 s (the chat's job and a sub-agent's call), AI_CONVERT_TIMEOUT wins over the row and stops it with the timeout as its reason, 0 is no limit, a value that is no number is not taken; bash keeps AI_TOOL_TIMEOUT (AI_BASH_TIMEOUT is not read); `_run`'s own `timeout` option (1 s, 0 for none, in the job it hands back) |
++| `t/206_slice_tools.t` | the slice tools with a stand-in stl2goo: jobs, offered only with the program (PATH or `AI_STL2GOO`); stl2goo's arguments (absolute paths in the workspace, the slices folder made), `STL2GOO_PROFILES` in the child and no `AI_` variable; the result's JSON without `files` and an `[aicli file]` line each (one out of the workspace not offered); slice_plan's fields as the choices JSON, or `choices` as given; a refusal (exit 2) as the error with its options; the tool's own refusals before stl2goo runs (a missing job, a path out of the workspace, bad ids, sides, supports, hollow, hash, name, printer, layer). With `STL2GOO` set to the real program, a cube through all three steps |
+ | `t/202_logout_page.t` | the chat page's logout: it asks `POST /auth/logout`, then goes to the login page with `location.replace`, so back after a logout does not show the chat (no `location.href` to the login page anywhere in the page) |
+ | `t/198_totp_setup.t` | the two-step login set up on the page (auth.pl): `GET /auth/me` (401 without a login; `totp` and `fresh` by the account and the sign-in's age, `AI_AUTH_FRESH`); `POST /auth/totp/setup` (401 without a login, 403 for a sign-in that is not recent, 409 when the account has a second step; the secret, its otpauth link and QR code, `Cache-Control: no-store`; nothing kept before the code); `POST /auth/totp/confirm` (401 without a login, 403 for an old sign-in even with the right code, 400 with no set-up under way or one of ten minutes and more, 401 for a wrong code (kept nothing, still under way), 401 for five digits, 200 for the app's code: the secret kept at 0600, the QR login then works, 409 after) |
+ | `t/197_login_providers.t` | the login page's sign-in buttons: `GET /auth/providers` says which of Google and GitHub are set up (none, one, both: `true` only for a sign-in with its client ID, secret and redirect), no secret or client ID in the answer, answered without a login; the page's buttons and divider start hidden, its script shows the ones the server sets up, and no answer means no buttons; nginx's `/auth/` has no login gate |
+diff --git a/README.md b/README.md
+index c5607f5..ee48885 100644
+--- a/README.md
++++ b/README.md
+@@ -302,7 +302,7 @@ WRITE_edf5
+ In text mode the result goes back as the next message, `[WRITE_edf5 RESULT_d170 ... RESULT_d170]`
+ or `[WRITE_edf5 ERROR_9a78 ... ERROR_9a78]`. In native mode it is a tool message.
+ 
+-The slow tools (`convert`, `generate_image`, `speech`, `generate_audio`, `generate_3d`) are jobs: the call answers the job's id at once, and the result comes into the chat when the job is done. Several run at once (`AI_MAX_JOBS`, 8 by default). `job` lists them and cancels one (an HTTP job's transfer is stopped, a running 3D model is cancelled in its service). The page's jobs panel has the running jobs, and the archived ones (ok, exited badly, or stopped); a click opens a job's detail: its input, its output, its stats and its files. A session keeps its jobs in its directory, so they are there after aicli restarts; a revert takes the jobs of the reverted exchange out. A job still running when aicli ends is stopped; a running 3D model is cancelled in its service then, since nothing would collect its model.
++The slow tools (`convert`, `slice_inspect`, `slice_plan`, `slice_export`, `generate_image`, `speech`, `generate_audio`, `generate_3d`) are jobs: the call answers the job's id at once, and the result comes into the chat when the job is done. Several run at once (`AI_MAX_JOBS`, 8 by default). `job` lists them and cancels one (an HTTP job's transfer is stopped, a running 3D model is cancelled in its service). The page's jobs panel has the running jobs, and the archived ones (ok, exited badly, or stopped); a click opens a job's detail: its input, its output, its stats and its files. A session keeps its jobs in its directory, so they are there after aicli restarts; a revert takes the jobs of the reverted exchange out. A job still running when aicli ends is stopped; a running 3D model is cancelled in its service then, since nothing would collect its model.
+ 
+ | Tool | What it does | How it runs |
+ |------|--------------|-------------|
+@@ -333,6 +333,7 @@ The slow tools (`convert`, `generate_image`, `speech`, `generate_audio`, `genera
+ | `ask_medical` | a medical question to a model the server lists with the capability `medical` (MedGemma): the question alone, no history and no tools, and a workspace picture with it when that model sees pictures (`vision`); the first medical model listed, or one named (a loose name such as `medgemma` is enough). It asks with thinking off (`AI_MEDICAL_THINKING`: off, on, low, medium, high), whatever the session's thinking is. Offered only when the list has a medical model and the chat's model is not one itself; not to sub-agents | the medical model's answer, in-process |
+ | `translate` | a text translated by a model the server lists with the capability `translation` (TranslateGemma): the text alone, no history, no tools and thinking off, sent in TranslateGemma's own form (the text with its source and target language codes). The languages are codes (`nl`, `de-DE`, `pt_BR`) or English names (`Dutch`, `German (Germany)`); with no source (empty, `auto`) it goes as the instruction TranslateGemma's template writes, in a plain turn. The first translation model listed, or one named (a loose name such as `translategemma`). Offered only when the list has a translation model and the chat's model is not one itself; not to sub-agents | the translation, in-process |
+ | `convert` | a picture converted with ImageMagick: a smaller size, a crop, a turn, another format by the output name (png, jpg, gif, webp, bmp, tif), the quality, and the colours: `gray` (black and white) or `sepia` (nothing else changes the colours). Metadata is removed. A file of the output name already there is kept: the picture goes to the first free name (`name-2.jpg`, ...). Only offered where ImageMagick is installed | ImageMagick in a forked child, no shell, with `ai/imagemagick/policy.xml` |
++| `slice_inspect`, `slice_plan`, `slice_export` | a resin print (`.goo` for an Elegoo Saturn 4) from `.stl` files of the workspace, in three steps, each a job: `slice_inspect` makes the job folder `slices/NAME` with each part's orientations, scored and measured, and a picture of each; `slice_plan` takes the model's choices (an orientation per part, the sides to keep smooth, supports, hollowing, its notes), checks them and writes `slices/NAME/report.html` and, for a clean plan, a `plan_hash`; `slice_export` writes `slices/NAME/NAME.goo` for that hash only. The pictures, the report and the `.goo` are offered in the chat. A refusal names the reason and the valid options. Only offered where stl2goo (github.com/aardbeiplantje/stl-slicer) is installed: `AI_STL2GOO`, else on the PATH | stl2goo in a forked child, no shell; the paths checked in the workspace first |
+ | `qr_encode` | a text written as a QR code: a PNG in the workspace (the page shows it). The pixels per square (1 to 32, 8 by default) and the error correction (`L`, `M` (default), `Q`, `H`). Arguments after `--`, so a text starting with `-` is a text. A file of the name already there is kept (`qr-2.png`, ...). Only offered where `qrencode` is installed (the dev image has it) | qrencode in a forked child, no shell; written to a temp file, renamed when whole |
+ | `qr_decode` | the text of the QR codes in a picture of the workspace (PNG, JPEG, GIF, BMP, TIFF), one per line. No code is an error, said as such. Only offered where `zbarimg` is installed (the `zbar-tools` package in the dev image) | zbarimg in a forked child, no shell; exit 4 (none found) is the answer "no code" |
+ | `ocr` | the text in a picture of the workspace (PNG, JPEG, GIF, BMP, TIFF) read by Tesseract: printed text such as scans, screenshots and documents. The language is `eng` (the default), `nld`, `deu`, `fra`, or several joined with `+`; the page mode (0 to 13, 3 by default) tells how the page is laid out. Handwriting and poor photos are read badly: a vision model (the `image` tool) does better. Only offered where tesseract is installed (the dev image has it, with the English, Dutch, German and French data) | tesseract in a forked child, no shell; it writes its text to a temp file, which is read and removed |
+@@ -817,6 +818,8 @@ Environment variables, or `AI_...=value` lines in `~/.aicli/config`:
+ | `AI_AUDIO` | offer `generate_audio` (with `AI_AUDIO_URL`): `1` always, `0` never; unset, when the server's model list has a model with the capability `audio` | unset |
+ | `AI_IMAGE_MAX` | largest picture the `image` tool sends, in bytes; a bigger one is made smaller (0 for no limit) | 5242880 |
+ | `AI_CONVERT_MAX` | largest input of the `convert` tool, in bytes (0 for no limit) | 52428800 |
++| `AI_STL2GOO` | the stl2goo program of the slice tools (stl-slicer's `bin/stl2goo`) | `stl2goo` on the PATH |
++| `AI_STL2GOO_PROFILES` | stl2goo's profile folder (`STL2GOO_PROFILES` in its child only) | stl2goo's own `profiles` |
+ | `AI_IMAGE_URL` | base address of the image service for `generate_image`, as the agent reaches it (e.g. `http://host:8000`); empty: no tool | none |
+ | `AI_IMAGE_TIMEOUT` | seconds to wait for a picture (the service makes one at a time; a qwen-image-1 job is given up on after this, and the service is asked to stop it) | 3600 |
+ | `AI_IMAGE_POLL` | seconds between the state polls of a qwen-image-1 job, which is followed until its PNG is written | 5 |
+diff --git a/ai.pl b/ai.pl
+index 50e01bf..4628cfb 100644
+--- a/ai.pl
++++ b/ai.pl
+@@ -1172,6 +1172,17 @@ no limit.
+ Largest input of the B<convert> tool, in bytes. Default: 52428800 (50 MB), 0 for
+ no limit.
+ 
++=item B<AI_STL2GOO>
++
++The stl2goo program of the slice tools (B<slice_inspect>, B<slice_plan>,
++B<slice_export>: a resin print from F<.stl> files). Default: B<stl2goo> on the
++PATH; without it the tools are not offered.
++
++=item B<AI_STL2GOO_PROFILES>
++
++stl2goo's profile folder, given to its child as B<STL2GOO_PROFILES>. Default:
++stl2goo's own.
++
+ =item B<AI_RAW>
+ 
+ Use the raw F</v1/completions> endpoint with a prompt formatted here (for
+diff --git a/ai.pm b/ai.pm
+index 4954b9c..484ff3e 100644
+--- a/ai.pm
++++ b/ai.pm
+@@ -6688,6 +6688,51 @@ EOb
+         # only where the ImageMagick program is installed
+         available => sub {tools::_magick() ? 1 : 0},
+     },
++    slice_inspect => {
++        job => 1, # stl2goo runs in the background (package jobs)
++        timeout => 900, # seconds for stl2goo's child (AI_SLICE_INSPECT_TIMEOUT)
++        description => "first step of making a resin print (.goo for an Elegoo Saturn 4) from .stl files of the workspace: stl2goo makes a job folder slices/NAME with the orientations it can print each part in, scored (lower is better), with numbers it measured (supports needed, trapped resin, suction cups, base contact, hours) and a picture per orientation. Look at the pictures (the image tool) and the numbers, then call slice_plan with your choice; the engine adds no supports and no drain holes yet, so prefer an orientation that is printable_now. A part's holes are never closed",
++        syntax => "///SLICE_INSPECT_7a3e+EO_41c9+EO_8d2b+EO_c5f0+EO_19e7+EO_b2a4+EO_6e3d\n{{stl}}\nEO_41c9[LENGTH({{stl}})]\n{{scene}}\nEO_8d2b[LENGTH({{scene}})]\n{{name}}\nEO_c5f0[LENGTH({{name}})]\n{{printer}}\nEO_19e7[LENGTH({{printer}})]\n{{resin}}\nEO_b2a4[LENGTH({{resin}})]\n{{layer}}\nEO_6e3d[LENGTH({{layer}})]\nSLICE_INSPECT_7a3e",
++        properties  => {
++            "stl"     => {type => "string", description => "The .stl file of the part; several parts on one plate: one file per line"},
++            "scene"   => {type => "string", description => "Instead of stl: a scene .json file (parts, copies, rotations); empty for none"},
++            "name"    => {type => "string", description => "The job's name (letters, digits, . _ -); empty for the first file's name"},
++            "printer" => {type => "string", description => "The printer profile; empty for elegoo-saturn-4 (or elegoo-saturn-4-ultra)"},
++            "resin"   => {type => "string", description => "The resin profile; empty for default"},
++            "layer"   => {type => "string", description => "The layer height in mm; empty for the resin's (0.05)"},
++        },
++        required => ["stl"],
++        available => sub {tools::_stl2goo() ? 1 : 0},
++    },
++    slice_plan => {
++        job => 1,
++        timeout => 900, # AI_SLICE_PLAN_TIMEOUT
++        description => "second step of a resin print: the choices for a job of slice_inspect. stl2goo places the parts, checks the plan and writes slices/NAME/report.html, which tells the user the one thing to check and why. A clean plan has a plan_hash for slice_export; a plan with problems names them: choose again. Show the user the report and export only when they agree",
++        syntax => "///SLICE_PLAN_2c8f+EO_a71d+EO_5b3e+EO_e90c+EO_37f4+EO_c4a2+EO_8f61+EO_0d5b\n{{job}}\nEO_a71d[LENGTH({{job}})]\n{{orient}}\nEO_5b3e[LENGTH({{orient}})]\n{{cosmetic}}\nEO_e90c[LENGTH({{cosmetic}})]\n{{supports}}\nEO_37f4[LENGTH({{supports}})]\n{{hollow}}\nEO_c4a2[LENGTH({{hollow}})]\n{{notes}}\nEO_8f61[LENGTH({{notes}})]\n{{choices}}\nEO_0d5b[LENGTH({{choices}})]\nSLICE_PLAN_2c8f",
++        properties  => {
++            "job"      => {type => "string", description => "The job: its name (a folder in slices/) or its folder"},
++            "orient"   => {type => "string", description => "The orientation id of each part (c0, c3, ...), comma separated in the order of the parts, or auto; empty for auto"},
++            "cosmetic" => {type => "string", description => "Sides of the part that must stay smooth (no plate contact, no supports): +x -x +y -y +z -z, comma separated, for every part; empty for none"},
++            "supports" => {type => "string", description => "auto, none, or presupported (the file has its own supports); empty for auto"},
++            "hollow"   => {type => "string", description => "auto, yes or no; empty for auto"},
++            "notes"    => {type => "string", description => "Why you chose this, in a few sentences, for the report (shown as your rationale)"},
++            "choices"  => {type => "string", description => "Instead of the fields above, all choices as a JSON object: {\"parts\":[{\"orient\":\"c1\",\"cosmetic\":[\"+z\"]}],\"supports\":\"auto\",\"hollow\":\"auto\",\"notes\":\"...\"}; empty for none"},
++        },
++        required => ["job"],
++        available => sub {tools::_stl2goo() ? 1 : 0},
++    },
++    slice_export => {
++        job => 1,
++        timeout => 3600, # AI_SLICE_EXPORT_TIMEOUT: slicing a full plate takes minutes
++        description => "last step of a resin print: slice the job's checked plan into slices/NAME/NAME.goo for the printer. Needs the plan_hash slice_plan gave for a clean plan; give it only after the user agreed to the report. The result has the layers, the print time and the resin used",
++        syntax => "///SLICE_EXPORT_e5b1+EO_9c47+EO_2a8e\n{{job}}\nEO_9c47[LENGTH({{job}})]\n{{plan_hash}}\nEO_2a8e[LENGTH({{plan_hash}})]\nSLICE_EXPORT_e5b1",
++        properties  => {
++            "job"       => {type => "string", description => "The job: its name (a folder in slices/) or its folder"},
++            "plan_hash" => {type => "string", description => "The plan_hash of the clean plan, as slice_plan gave it"},
++        },
++        required => ["job", "plan_hash"],
++        available => sub {tools::_stl2goo() ? 1 : 0},
++    },
+     qr_decode => {
+         description => "read the QR codes in a picture of the workspace (PNG, JPEG, GIF, BMP or TIFF): the text each code holds, one per line. A picture with no QR code is an error. A small or blurred one can be read after a convert to a bigger size, or to gray",
+         syntax => "///QR_DECODE_3b1e+EO_5a0c\n{{input}}\nEO_5a0c[LENGTH({{input}})]\nQR_DECODE_3b1e",
+@@ -8840,6 +8885,146 @@ sub convert_5d1a {
+     return $run;
+ }
+ 
++# The slice tools: stl2goo (github.com/aardbeiplantje/stl-slicer) makes a resin print from .stl files in three steps,
++# each a job: slice_inspect (a job folder slices/NAME with the orientations, scored, and their pictures), slice_plan
++# (the model's choices, checked: a report and a plan_hash) and slice_export (the .goo, only for a clean plan's hash).
++# The program is AI_STL2GOO, else stl2goo on the PATH; it prints one JSON object, exits 2 for a refusal (a reason and
++# the valid options, for the model to choose again). The engine never calls a model. AI_STL2GOO_PROFILES is its
++# profile folder (STL2GOO_PROFILES in the child only).
++sub _stl2goo {
++    my $p = $::ORIG_ENV{AI_STL2GOO};
++    return (-f $p and -x _) ? $p : undef if defined $p and length $p;
++    return _program('stl2goo');
++}
++
++# a path of the workspace, checked by _path, made absolute for stl2goo (which runs in the workspace too)
++sub _slice_path {
++    my ($p) = @_;
++    utils::load_cpan("File::Spec");
++    return File::Spec->rel2abs(_path($p), $ai::WORKSPACE);
++}
++
++# the job folder of slice_plan and slice_export: a name in slices/, or a folder of the workspace
++sub _slice_job {
++    my ($job) = @_;
++    die "no job is given: the name slice_inspect gave\n" unless length $job;
++    my $dir = _slice_path($job =~ m{/} ? $job : "slices/$job");
++    die "no job folder $dir (no job.json): make it with slice_inspect\n" unless -f "$dir/job.json";
++    return $dir;
++}
++
++# run stl2goo with its arguments in the workspace; the result is its JSON (compact, without the files list) and an
++# "[aicli file]" line for each file it names, so the page offers them. A refusal is the error, with its options.
++sub _stl2goo_run {
++    my (@args) = @_;
++    my $program = _stl2goo() or die "stl2goo is not installed (AI_STL2GOO or the PATH)\n";
++    my $ws = $ai::WORKSPACE;
++    my $profiles = $::ORIG_ENV{AI_STL2GOO_PROFILES};
++    my $run = _run(sub {
++        chdir($ws) if length($ws // '');
++        $ENV{STL2GOO_PROFILES} = $profiles if length($profiles // '');
++        exec {$program} $program, @args
++            or die "cannot exec $program: $!\n";
++    }, exit_ok => [2]);
++    my $read = sub {
++        my ($out) = @_;
++        my ($json) = $out =~ m/(\{.*\})/s;
++        my $r = defined $json ? eval {$::JSON->decode($json)} : undef;
++        die "stl2goo gave no JSON: $out\n" unless ref $r eq 'HASH';
++        if(my $e = $r->{error}){
++            my $opts = $e->{options};
++            $opts = join(', ', map {ref $_ ? $::JSON->encode($_) : $_} @$opts) if ref $opts eq 'ARRAY';
++            die "stl2goo refused: $e->{reason}".(defined $opts ? "; options: ".(ref $opts ? $::JSON->encode($opts) : $opts) : '')."\n";
++        }
++        my @files = @{delete $r->{files} // []};
++        my $text = $::JSON->encode($r);
++        $text .= "\n[aicli file] $_" for @files;
++        return $text;
++    };
++    return $read->($run) unless ref($run) eq 'tools::job';
++    my $inner = $run->{finish};
++    $run->{finish} = sub { return $read->($inner->(@_)) };
++    return $run;
++}
++
++# slice_inspect: the job folder with the orientations of each part
++sub slice_inspect_7a3e {
++    my ($t_args) = @_;
++    my ($stl, $scene, $name, $printer, $resin, $layer) = map {utils::trim($t_args->[$_] // '')} 0 .. 5;
++    my @args = ('inspect');
++    if(length $scene){
++        die "give stl or scene, not both\n" if length $stl;
++        my $f = _slice_path($scene);
++        die "not a file: $f\n" unless -f $f;
++        push @args, '--scene', $f;
++    } else {
++        my @stl = grep {length} map {utils::trim($_)} split m/\n/, $stl;
++        die "no .stl file is given\n" unless @stl;
++        die "at most 20 files on one plate\n" if @stl > 20;
++        for my $s (@stl){
++            my $f = _slice_path($s);
++            die "not a file: $f\n" unless -f $f;
++            push @args, '--stl', $f;
++        }
++    }
++    die "the name must be 1-64 letters, digits, '.', '_' or '-': $name\n"
++        if length $name and $name !~ m/\A[A-Za-z0-9._-]{1,64}\z/ || $name =~ m/\A\./;
++    die "the printer must be a profile id such as elegoo-saturn-4: $printer\n" if length $printer and $printer !~ m/\A[a-z0-9._-]{1,64}\z/;
++    die "the resin must be a profile id such as default: $resin\n" if length $resin and $resin !~ m/\A[a-z0-9._-]{1,64}\z/;
++    die "the layer must be from 0.01 to 0.2 mm: $layer\n" if length $layer and ($layer !~ m/\A\d*\.?\d+\z/ or $layer < 0.01 or $layer > 0.2);
++    my $slices = _slice_path("slices");
++    die "slices is not a folder: $slices\n" if -e $slices and !-d $slices;
++    mkdir($slices) or die "cannot make $slices: $!\n" unless -d $slices;
++    push @args, '--dir', $slices;
++    push @args, '--name', $name if length $name;
++    push @args, '--printer', $printer if length $printer;
++    push @args, '--resin', $resin if length $resin;
++    push @args, '--layer', $layer if length $layer;
++    return _stl2goo_run(@args);
++}
++
++# slice_plan: the choices, checked by stl2goo; a clean plan has a plan_hash
++sub slice_plan_2c8f {
++    my ($t_args) = @_;
++    my ($job, $orient, $cosmetic, $supports, $hollow, $notes, $choices) = map {utils::trim($t_args->[$_] // '')} 0 .. 6;
++    my $dir = _slice_job($job);
++    my $ch = {};
++    if(length $choices){
++        $ch = eval {$::JSON->decode($choices)};
++        die "choices is not a JSON object: $choices\n" unless ref $ch eq 'HASH';
++    }
++    my @cos = grep {length} map {utils::trim($_)} split m/,/, $cosmetic;
++    for (@cos){ die "a cosmetic side is +x, -x, +y, -y, +z or -z: $_\n" unless m/\A[+-][xyz]\z/ }
++    my @orient = grep {length} map {utils::trim($_)} split m/,/, $orient;
++    for (@orient){ die "an orientation is auto or an id of slice_inspect (c0, c3, ...): $_\n" unless m/\A(?:auto|c\d{1,3})\z/ }
++    if(@orient or @cos){
++        my $n = scalar @{(eval {$::JSON->decode(_read_bytes("$dir/job.json"))} // {})->{parts} // []} || 1;
++        die "orient names ".scalar(@orient)." parts, the job has $n: one id per part, or one for all\n" if @orient > 1 and @orient != $n;
++        $ch->{parts} //= [];
++        for my $i (0 .. $n - 1){
++            $ch->{parts}[$i]{orient} //= $orient[@orient > 1 ? $i : 0] if @orient;
++            $ch->{parts}[$i]{cosmetic} //= [@cos] if @cos;
++        }
++    }
++    for ([supports => $supports, qr/\A(?:auto|none|presupported)\z/], [hollow => $hollow, qr/\A(?:auto|yes|no)\z/]){
++        my ($k, $v, $rx) = @$_;
++        next unless length $v;
++        die "$k is ".($k eq 'supports' ? 'auto, none or presupported' : 'auto, yes or no').": $v\n" unless $v =~ $rx;
++        $ch->{$k} = $v;
++    }
++    $ch->{notes} = $notes if length $notes;
++    return _stl2goo_run('plan', '--job', $dir, '--choices', $::JSON->encode($ch));
++}
++
++# slice_export: the .goo of a clean plan
++sub slice_export_e5b1 {
++    my ($t_args) = @_;
++    my ($job, $hash) = map {utils::trim($t_args->[$_] // '')} 0 .. 1;
++    my $dir = _slice_job($job);
++    die "the plan_hash is the 16 hex digits slice_plan gave: $hash\n" unless $hash =~ m/\A[0-9a-f]{16}\z/;
++    return _stl2goo_run('export', '--job', $dir, '--plan-hash', $hash);
++}
++
+ # devel: what a development language has installed, with versions, for the model
+ # to look at instead of guessing. A probe runs in a forked child (through _run),
+ # and the list it gives is kept for the rest of the process.
+diff --git a/t/206_slice_tools.t b/t/206_slice_tools.t
+new file mode 100644
+index 0000000..577acdf
+--- /dev/null
++++ b/t/206_slice_tools.t
+@@ -0,0 +1,162 @@
++#!/usr/bin/perl
++# the slice tools (slice_inspect, slice_plan, slice_export): stl2goo in a forked child, as a job. A stand-in program
++# logs its arguments and answers JSON: the arguments, the files offered ([aicli file] lines), a refusal (exit 2, the
++# reason and the options) as the error, and the checks before anything runs. With STL2GOO set to the real program
++# (stl-slicer's bin/stl2goo), a cube goes through all three steps.
++use strict; use warnings;
++
++use Test::More;
++use FindBin;
++use lib "$FindBin::Bin/..", "$FindBin::Bin/lib";
++no warnings 'once';
++
++$::DEBUG = 0;
++use ai;
++use TestAI;
++use File::Temp ();
++
++sub exec_tool { return TestAI::finish_job(ai::execute_tool(@_)) }
++sub write_file { my ($p, $b) = @_; open(my $h, '>:raw', $p) or die "$p: $!"; print {$h} $b; close $h; return $p }
++sub slurp { my ($p) = @_; open(my $h, '<:raw', $p) or return ''; local $/; my $c = <$h>; close $h; return $c }
++
++# the stand-in: its arguments to ./stub.log (one per line); a job folder for inspect; a refusal for a name with "refuse"
++my $STUB = <<'SH';
++#!/bin/sh
++printf '%s\n' "$@" > ./stub.log
++env | sed 's/^/ENV /' >> ./stub.log
++case "$*" in *refuse*) printf '{"error":{"reason":"no such orientation c9","options":["c0","c1"]}}\n'; exit 2 ;; esac
++case "$1" in
++inspect) mkdir -p slices/cube/renders; printf x > slices/cube/renders/part0_c0.png; printf '{}' > slices/cube/job.json
++  printf '{\n "files": ["%s/slices/cube/renders/part0_c0.png", "/etc/passwd"],\n "job": "slices/cube", "ok": true\n}\n' "$PWD" ;;
++plan) printf '{"ok":true,"clean":true,"plan_hash":"0123456789abcdef","files":["slices/cube/report.html"]}\n'; printf r > slices/cube/report.html ;;
++export) printf '{"ok":true,"layers":10,"files":["slices/cube/cube.goo"]}\n'; printf g > slices/cube/cube.goo ;;
++esac
++SH
++
++my ($bin, $ws);
++sub fresh {
++    my (%env) = @_;
++    $bin = File::Temp::tempdir(CLEANUP => 1, TMPDIR => 1);
++    write_file("$bin/stl2goo", $STUB);
++    chmod 0755, "$bin/stl2goo";
++    TestAI::setup(AI_TOOL_CALLS => 'native', PATH => "$bin:$ENV{PATH}", %env);
++    $ws = File::Temp::tempdir(CLEANUP => 1, TMPDIR => 1);
++    $ai::WORKSPACE = $ws;
++    chdir($ws);
++    write_file("$ws/cube.stl", "solid");
++    write_file("$ws/b.stl", "solid");
++    return $ws;
++}
++sub args_of { return [grep {!/\AENV /} split m/\n/, slurp("$ws/stub.log")] }
++
++# 1. the rows: jobs, with their own limits, offered when stl2goo is there
++{
++    fresh();
++    for my $t (qw(slice_inspect slice_plan slice_export)){
++        ok($tools::TOOLS->{$t}{job}, "$t is a job");
++        ok(tools::available($t), "$t is offered with stl2goo on the PATH");
++    }
++    is(tools::tool_timeout('slice_export'), 3600, "export has an hour");
++    fresh(PATH => '/nonexistent');
++    ok(!tools::available('slice_inspect'), "not offered without stl2goo");
++    fresh(PATH => '/nonexistent', AI_STL2GOO => "$bin/stl2goo");
++    ok(tools::available('slice_plan'), "AI_STL2GOO names the program");
++}
++
++# 2. inspect: the files as absolute paths, the slices folder made, the files offered, one outside left out
++{
++    fresh(AI_STL2GOO_PROFILES => '/some/profiles');
++    my ($res, $err) = exec_tool('slice_inspect', 'SLICE_INSPECT_7a3e', ["cube.stl\nb.stl", '', 'cube', '', '', '0.05']);
++    is($err, undef, "inspect ran") or diag $err;
++    is_deeply(args_of(), ['inspect', '--stl', "$ws/cube.stl", '--stl', "$ws/b.stl", '--dir', "$ws/slices", '--name', 'cube', '--layer', '0.05'],
++        "stl2goo's arguments: absolute paths in the workspace");
++    like(slurp("$ws/stub.log"), qr/^ENV STL2GOO_PROFILES=\/some\/profiles$/m, "the profile folder in the child");
++    unlike(slurp("$ws/stub.log"), qr/^ENV AI_/m, "no AI_ variable in the child");
++    like($res, qr/"job":"slices\/cube"/, "the JSON, compact");
++    unlike($res, qr/"files"/, "without its files list");
++    like($res, qr/^\[aicli file\] \Q$ws\E\/slices\/cube\/renders\/part0_c0\.png$/m, "a file line per file");
++    is_deeply([tools::offered_files('slice_inspect', [], $ws, $res)], ['slices/cube/renders/part0_c0.png'], "the render is offered, /etc/passwd not");
++}
++
++# 3. plan: the fields become the choices JSON; refusals of stl2goo and of the tool
++{
++    my ($res, $err) = exec_tool('slice_plan', 'SLICE_PLAN_2c8f', ['cube', 'c1', '+z, -x', 'none', '', 'flat base <b>', '']);
++    is($err, undef, "plan ran") or diag $err;
++    my $a = args_of();
++    is_deeply([@$a[0 .. 2]], ['plan', '--job', "$ws/slices/cube"], "the job folder");
++    is_deeply($::JSON->decode($a->[4]), {parts => [{orient => 'c1', cosmetic => ['+z', '-x']}], supports => 'none', notes => 'flat base <b>'},
++        "the choices");
++    like($res, qr/"plan_hash":"0123456789abcdef"/, "the hash in the result");
++    is_deeply([tools::offered_files('slice_plan', [], $ws, $res)], ['slices/cube/report.html'], "the report is offered");
++
++    ($res, $err) = exec_tool('slice_plan', 'SLICE_PLAN_2c8f', ['cube', '', '', '', '', 'refuse', '']);
++    like($err // '', qr/stl2goo refused: no such orientation c9; options: c0, c1/, "a refusal: the reason and the options");
++    ($res, $err) = exec_tool('slice_plan', 'SLICE_PLAN_2c8f', ['cube', '', '', '', '', '', '{"parts":[{"orient":"c0"}],"hollow":"no"}']);
++    is_deeply($::JSON->decode(args_of()->[4]), {parts => [{orient => 'c0'}], hollow => 'no'}, "choices as JSON, as given");
++
++    for my $bad (
++        [['nojob'], qr/no job folder/, "a job that is not there"],
++        [['../x'], qr/outside of the workspace|no job folder/, "a job out of the workspace"],
++        [['cube', 'c1;rm'], qr/an orientation is auto or an id/, "a bad orientation"],
++        [['cube', 'c0,c1'], qr/orient names 2 parts, the job has 1/, "more ids than parts"],
++        [['cube', '', 'top'], qr/a cosmetic side is/, "a bad side"],
++        [['cube', '', '', 'all'], qr/supports is auto, none or presupported/, "bad supports"],
++        [['cube', '', '', '', 'maybe'], qr/hollow is auto, yes or no/, "bad hollow"],
++        [['cube', '', '', '', '', '', '[1]'], qr/choices is not a JSON object/, "choices not an object"],
++    ){
++        unlink "$ws/stub.log";
++        my (undef, $e) = exec_tool('slice_plan', 'SLICE_PLAN_2c8f', [@{$bad->[0]}, ('') x (7 - @{$bad->[0]})]);
++        like($e // '', $bad->[1], $bad->[2]);
++        ok(!-e "$ws/stub.log", "$bad->[2]: stl2goo did not run");
++    }
++}
++
++# 4. export: the hash checked, the .goo offered
++{
++    my (undef, $err) = exec_tool('slice_export', 'SLICE_EXPORT_e5b1', ['cube', 'xyz']);
++    like($err // '', qr/16 hex digits/, "a bad hash is refused before stl2goo");
++    my $res;
++    ($res, $err) = exec_tool('slice_export', 'SLICE_EXPORT_e5b1', ['slices/cube', '0123456789abcdef']);
++    is($err, undef, "export ran") or diag $err;
++    is_deeply(args_of(), ['export', '--job', "$ws/slices/cube", '--plan-hash', '0123456789abcdef'], "export's arguments");
++    is_deeply([tools::offered_files('slice_export', [], $ws, $res)], ['slices/cube/cube.goo'], "the .goo is offered");
++}
++
++# 5. inspect's own checks
++{
++    for my $bad (
++        [['missing.stl'], qr/not a file/, "a file that is not there"],
++        [['/etc/hostname'], qr/outside of the workspace/, "a file out of the workspace"],
++        [['cube.stl', 'scene.json'], qr/stl or scene, not both/, "both"],
++        [['cube.stl', '', 'a b'], qr/the name must be/, "a bad name"],
++        [['cube.stl', '', '', 'Saturn 4'], qr/the printer must be a profile id/, "a bad printer"],
++        [['cube.stl', '', '', '', '', '1'], qr/the layer must be from 0.01 to 0.2 mm/, "a bad layer"],
++    ){
++        unlink "$ws/stub.log";
++        my (undef, $e) = exec_tool('slice_inspect', 'SLICE_INSPECT_7a3e', [@{$bad->[0]}, ('') x (6 - @{$bad->[0]})]);
++        like($e // '', $bad->[1], $bad->[2]);
++        ok(!-e "$ws/stub.log", "$bad->[2]: stl2goo did not run");
++    }
++}
++
++# 6. the real stl2goo: a 10 mm cube through inspect, plan and export
++SKIP: {
++    my $real = $ENV{STL2GOO};
++    skip "STL2GOO is not set to stl-slicer's bin/stl2goo", 6 unless $real and -x $real;
++    fresh(PATH => $ENV{PATH}, AI_STL2GOO => $real);
++    my @v = ([0,0,0],[10,0,0],[10,10,0],[0,10,0],[0,0,10],[10,0,10],[10,10,10],[0,10,10]);
++    my @f = ([0,2,1],[0,3,2],[4,5,6],[4,6,7],[0,1,5],[0,5,4],[1,2,6],[1,6,5],[2,3,7],[2,7,6],[3,0,4],[3,4,7]);
++    write_file("$ws/cube.stl", ("\0" x 80).pack('V', scalar @f).join('', map {pack('f<3', 0, 0, 0).join('', map {pack('f<3', @{$v[$_]})} @$_)."\0\0"} @f));
++    my ($res, $err) = exec_tool('slice_inspect', 'SLICE_INSPECT_7a3e', ['cube.stl', '', '', '', '', '']);
++    is($err, undef, "inspect") or diag $err;
++    ok(scalar(tools::offered_files('slice_inspect', [], $ws, $res)) >= 1, "renders offered");
++    ($res, $err) = exec_tool('slice_plan', 'SLICE_PLAN_2c8f', ['cube', 'auto', '', '', '', 'a cube prints flat', '']);
++    is($err, undef, "plan") or diag $err;
++    my ($hash) = ($res // '') =~ m/"plan_hash":"([0-9a-f]{16})"/;
++    ok($hash, "a clean plan's hash");
++    ($res, $err) = exec_tool('slice_export', 'SLICE_EXPORT_e5b1', ['cube', $hash // '']);
++    is($err, undef, "export") or diag $err;
++    ok(-s "$ws/slices/cube/cube.goo", "the .goo is written");
++}
++
++done_testing();
+-- 
+2.43.0
+

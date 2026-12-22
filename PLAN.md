@@ -17,10 +17,11 @@ Status: M1 done (STL → GOO works, not yet test-printed). Date: 2026-12-22.
 | 2026-12-22 | **M3 engine done** (§5.3): `stl2goo orient` ranks ~25 candidate orientations per part with engine numbers (islands, 3 mm cantilever, shallow overhang, suction cups, trapped resin, peel load) and writes PNG renders for the VLM; `slice --orient auto` takes the best one that needs no supports; `cosmetic` sides stay off the plate; every slice lists each part's risks. Calibrated on the whistle (prints as given). **Fixed a raster bug**: an edge shared by two triangles was interpolated from opposite ends, so a row sample exactly on the shared point could drop a whole row (found on a synthetic hollow box; the whistle and maze outputs were not affected). **Print time** now matches Lychee within 8 s (lift2/retract are total distances). 139 tests. |
 | 2026-12-22 | **M2 engine side**: job dirs with `stl2goo inspect` (parts, hashes, ranked orientations, renders), `plan` (choices JSON: per-part orient/cosmetic/at, supports, hollow, gap, notes → layout, verify, `plan.json`, `plan_hash`, `report.html` with the single human check written from engine flags), `export` (only with the current hash of a clean plan, inputs unchanged), `replay` (byte-identical rebuild). **Slicer ~2.6× faster**, byte-identical output: runs between span edges instead of per pixel, edge table kept in x order (whistle 22 → 9 s, maze plate 88 → 31 s). 176 tests. |
 | 2026-12-22 | aicli `main` (c53174a) now has per-tool job timeouts (`timeout =>`, `AI_<TOOL>_TIMEOUT`) and several offered files per result (`[aicli file]` lines), §8.2 items 1–2. Still open there: live progress lines, GPU devices in compose. |
+| 2026-12-22 | **M2 aicli patch** (`aicli/0001-slice-tools.patch` against aicli fbf20e7, `git am`): job tools `slice_inspect`, `slice_plan`, `slice_export` run `stl2goo` through `tools::_run`, paths through `_path`, refusals back with their options, renders/report/.goo offered as `[aicli file]` lines. Offered only when stl2goo is found (`AI_STL2GOO` or PATH). aicli test `t/206_slice_tools.t`: 62 tests (stand-in program, plus a cube through all three steps with the real engine). aicli's own suite: no new failures. Not applied to aicli `main` yet. |
 
-Next: a test print of the re-sliced whistle (same settings as the Lychee
-print), then M2 (aicli tools v0) or M4 (supports, needed for the whistle on
-rim supports).
+Next: apply the aicli patch and run the model eval (§8.5) on the user's
+machine; a test print of the re-sliced whistle; M4 (supports) and M5
+(hollowing, drains) in the engine.
 
 ## 1. Goal
 
@@ -686,7 +687,9 @@ general VLMs.
 3. **M2 – aicli tools v0**: `slice_inspect`/`slice_plan`/`slice_export` with
    only repair + analysis + report. The chat flow works end to end on
    presupported models. **Engine side done 2026-12-22** (`inspect`, `plan`,
-   `export`, `replay`, `report.html`); the aicli patch (`aicli/`) is next.
+   `export`, `replay`, `report.html`); **aicli patch done 2026-12-22**
+   (`aicli/0001-slice-tools.patch`, `aicli/README.md`). Open: apply it to
+   aicli `main`, and the model eval of §8.5 (needs the models, on the host).
 4. **M3 – orientation** (deterministic scoring, renders), with the model
    picking in aicli. **Engine side done 2026-12-22** (§5.3): candidates,
    islands, cantilever and shallow-overhang checks, suction, trapped resin,
