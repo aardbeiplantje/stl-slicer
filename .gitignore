@@ -58,3 +58,4 @@ models/
 tools/goo-compare
 t/tmp/
 STLSlicer.c
+areas.csv
