@@ -748,7 +748,7 @@ general VLMs.
    RLE, GOO writer and decoder, previews. **Done 2026-12-22**: header and all
    per-layer settings identical to the Lychee whistle file, pixels at IoU
    0.995–0.999, 52 tests. Single-threaded, about 22 s for the whistle on x86.
-   Still open: a test print on the Saturn 4, and slicing layers in parallel.
+   Still open: a test print on the Saturn 4 (layers are sliced in parallel since 2026-12-23).
 3. **M1b – multi-part plates** (§5.9), **done 2026-12-22**: several STLs and copies in one job,
    deterministic layout with gap and collision checks, `--stl` repeated or
    `--scene`, summed per-layer load in the report. At first for parts placed
@@ -758,8 +758,8 @@ general VLMs.
    only repair + analysis + report. The chat flow works end to end on
    presupported models. **Engine side done 2026-12-22** (`inspect`, `plan`,
    `export`, `replay`, `report.html`); **aicli patch done 2026-12-22**
-   (`aicli/0001-slice-tools.patch`, `aicli/README.md`). Open: apply it to
-   aicli `main`, and the model eval of §8.5 (needs the models, on the host).
+   (`aicli/0001-slice-tools.patch`, `aicli/README.md`). On aicli `main` since
+   2026-12-23 (1486867, d6f834e, d98596a). Open: the model eval of §8.5 (needs the models, on the host).
 4. **M3 – orientation** (deterministic scoring, renders), with the model
    picking in aicli. **Engine side done 2026-12-22** (§5.3): candidates,
    islands, cantilever and shallow-overhang checks, suction, trapped resin,
@@ -767,9 +767,9 @@ general VLMs.
    model's pick arrives with M2.
 5. **M4 – supports**: island and cantilever model, routing, raft, verify loop.
    **v0 done 2026-12-22** (§5.5 as built). Open: routing around the part
-   instead of standing on it, branching, avoiding cosmetic faces for tips,
-   tip size from the load, raft chamfer, exact footprints in the layout, a
-   full-resolution check of each tip's contact, and calibrating
+   instead of standing on it, branching (tips on cosmetic sides are counted and avoided
+   by orientation since 2026-12-23), tip size from the load, raft chamfer, exact footprints in the layout
+   (each tip's contact is checked on the exact mesh since 2026-12-23), and calibrating
    `tip_area_per_load` and the cantilever limit from prints (§8.4).
 6. **M5 – hollowing (always offered), drain holes, cup detection.**
    **v0 done 2026-12-22** (§5.4 as built). Open: a lattice instead of
