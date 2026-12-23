@@ -96,6 +96,11 @@ sub expect_items ($v, $plan) {
     push @e, sprintf("Orientation %s was tried first but %s (%s); this is the next one that keeps the cosmetic sides up.", esc($_->{orient}),
                      $_->{clean} ? 'its supports touch a cosmetic side' : 'supports did not fix it', esc(join(', ', @{ $_->{left} })))
         for @{ $v->{orient_skipped} // [] };
+    if (my $t = $v->{cosmetic_tilt}) {
+        my @s = map { my $a = $t->{$_}; sprintf('%s %s', esc($_), $a <= 10 ? 'faces up (no layer steps)' : abs($a - 90) <= 10 ? 'is a vertical wall (fine layer lines, no steps)'
+                                                       : $a < 90 ? "leans $a&deg; from up (fine layer steps show)" : sprintf('faces %d&deg; below level (rougher steps)', $a - 90)) } sort keys %$t;
+        push @e, 'Cosmetic sides: ' . join('; ', @s) . '.' if @s;
+    }
     if (my $o = $v->{hollow_offer}) {
         push @e, $o->{chosen}
             ? sprintf("Hollowing was chosen because %s.", esc($o->{why}))
@@ -141,6 +146,7 @@ code{background:#eef1f4;padding:0 4px;border-radius:3px} footer{margin-top:28px;
 CSS
     $h .= '<h1>' . esc("Print plan: $job->{name}") . "</h1>\n";
     $h .= '<p class="meta">' . esc(sprintf('%s, resin %s, %.3f mm layers, about %.1f h. Plan %s.', $plan->{printer}, $plan->{resin}, $plan->{layer_mm}, $plan->{hours}, $plan->{plan_hash})) . "</p>\n";
+    $h .= '<p class="meta">' . esc('Layer lines: ' . $plan->{layer_advice}{why} . '.') . "</p>\n" if $plan->{layer_advice};
 
     $h .= '<div class="check' . ($clean ? '' : ' bad') . '"><h2 style="margin-top:0">' . ($clean ? 'One check before printing' : 'Not ready to print') . "</h2>\n";
     if ($clean) {

@@ -219,9 +219,43 @@ sub cosmetic_down ($cand, $dirs) {
     return 0;
 }
 
+# how each cosmetic side leans in a candidate: degrees from straight up (0 = faces up, 90 = a vertical wall)
+sub cosmetic_tilts ($cand, $list) {
+    my $dirs = cosmetic_dirs($list);
+    my %t;
+    for my $k (0 .. $#$dirs) {
+        my $d = $dirs->[$k];
+        my $up = -($d->[0] * $cand->{down}[0] + $d->[1] * $cand->{down}[1] + $d->[2] * $cand->{down}[2]);
+        $up = 1 if $up > 1; $up = -1 if $up < -1;
+        my $name = ref $list->[$k] ? JSON::PP->new->canonical->encode($list->[$k]) : $list->[$k];
+        $t{$name} = 0 + sprintf('%.0f', atan2(sqrt(1 - $up * $up), $up) * 45 / atan2(1, 1));
+    }
+    return \%t;
+}
+
+# layer lines on a cosmetic side: none facing straight up or as a vertical wall, steps in between (worst near
+# 45 deg), and rougher still when it leans down; each side adds up to $COSMETIC_W to the score when ranking
+our $COSMETIC_W = 25;
+sub cosmetic_cost ($cand, $dirs) {
+    my $cost = 0;
+    for my $d (@$dirs) {
+        my $up = -($d->[0] * $cand->{down}[0] + $d->[1] * $cand->{down}[1] + $d->[2] * $cand->{down}[2]);
+        $up = 1 if $up > 1; $up = -1 if $up < -1;
+        my $a = atan2(sqrt(1 - $up * $up), $up);                  # radians from up
+        $cost += $up >= 0 ? sin(2 * $a) : 1 - $up;               # sin(2a): 0 at up and at a wall, 1 at 45 deg
+    }
+    return $cost * $COSMETIC_W;
+}
+
 sub pick ($an, $want, %o) {
     my $cos = cosmetic_dirs($o{cosmetic});
     my @c = grep { !cosmetic_down($_, $cos) } @{ $an->{candidates} };
+    # with cosmetic sides, rank by score plus how much layer steps show on them (a stable sort keeps ties in order)
+    if (@$cos) {
+        my $i = 0;
+        @c = map { $_->[2] } sort { $a->[0] <=> $b->[0] || $a->[1] <=> $b->[1] }
+             map { [0 + sprintf('%.3f', $_->{score} + cosmetic_cost($_, $cos)), $i++, $_] } @c;
+    }
     # auto skips candidates already tried that supports could not fix (Job::plan)
     @c = grep { !$o{skip}{ $_->{id} } } @c if $o{skip} && $want eq 'auto';
     die { reason => "every candidate orientation of '$an->{stl}' turns a cosmetic side down", options => [sort keys %SIDES] } unless @c;

@@ -133,6 +133,24 @@ sub plan_hash ($plan) {
     return substr(Digest::SHA::sha256_hex($CANON->encode(\%h)), 0, 16);
 }
 
+# a cosmetic side that leans (layer steps show on it) and a thinner layer the resin has a calibrated exposure for:
+# say so, with the print time at that layer (same layer count ratio, that layer's seconds per layer)
+sub _leans ($a) { ($a > 10 && $a < 80) || $a > 100 }
+sub layer_advice ($job, $p, $vparts, $hours) {
+    my %sides;
+    for my $v (@$vparts) { $sides{$_} = 1 for grep { _leans($v->{cosmetic_tilt}{$_}) } keys %{ $v->{cosmetic_tilt} // {} } }
+    return undef unless %sides && $job->{printer} && $job->{resin};
+    my $prof = eval { STLSlicer::Profile->new } or return undef;
+    my $fam = eval { $prof->resin($job->{resin})->{families}{ $job->{printer} } } or return undef;
+    my ($thin) = sort { $a <=> $b } grep { $_ < $job->{layer_mm} - 1e-6 } map { 0 + $_ } keys %{ $fam->{layers} // {} };
+    return undef unless defined $thin;
+    my $pt = eval { $prof->params($job->{printer}, $job->{resin}, $thin) } or return undef;
+    my $h = $hours * ($job->{layer_mm} / $thin) * STLSlicer::Orient::_seconds_per_layer($pt) / STLSlicer::Orient::_seconds_per_layer($p);
+    return { layer_mm => $thin, hours => 0 + sprintf('%.1f', $h), sides => [sort keys %sides],
+             why => sprintf('cosmetic side(s) %s lean, so layer lines show as steps there; %s mm layers make them finer (about %.1f h instead of %.1f h); inspect again with --layer %s',
+                            join(', ', sort keys %sides), $thin, $h, $hours, $thin) };
+}
+
 sub plan (%o) {
     my $jd = $o{job} or _refuse("job is required");
     my $job = load_job($jd);
@@ -268,6 +286,7 @@ sub plan (%o) {
                         z_mm => $in->{z_mm}, size_mm => [map { 0 + sprintf('%.3f', $_) } @{ $in->{size} }],
                         score => $j->{score}, flags => $j->{flags}, metrics => $j->{metrics},
                         cosmetic => $cos_sides[$i] // [],
+                        ($cos_sides[$i] && @{ $cos_sides[$i] } ? (cosmetic_tilt => STLSlicer::Orient::cosmetic_tilts($j, $cos_sides[$i])) : ()),
                         hollow_offer => $offers[$i],
                         small_openings => $open[$i],
                         ($skips[$i] && @{ $skips[$i] } ? (orient_skipped => $skips[$i]) : ()),
@@ -282,6 +301,7 @@ sub plan (%o) {
                          $p->{exposure_s}, $job->{layer_mm}, $p->{exposure_source})
         unless ($p->{exposure_source} // '') =~ m/\Aprinted/;
     push @risks, map { "resin: $_" } STLSlicer::Profile::datasheet_warnings($p);
+    my $advice = layer_advice($job, $p, \@vparts, $hours);
     my $plan = {
         job => $job->{name}, engine => $STLSlicer::VERSION, created => $job->{created},
         printer => $job->{printer}, resin => $job->{resin}, layer_mm => $job->{layer_mm},
@@ -291,6 +311,7 @@ sub plan (%o) {
         verify => { clean => @problems ? JSON::PP::false : JSON::PP::true, problems => \@problems, risks => \@risks },
         notes => defined $ch->{notes} ? "$ch->{notes}" : '',
         hours => 0 + sprintf('%.2f', $hours),
+        ($advice ? (layer_advice => $advice) : ()),
     };
     $plan->{plan_hash} = plan_hash($plan);
     _write_json("$jd/plan.json", $plan);
