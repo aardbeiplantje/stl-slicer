@@ -1,40 +1,37 @@
-From c9c5ba27937c9292baf39199d396dafe3b87b011 Mon Sep 17 00:00:00 2001
+From f5c194fdb23e4f4e47a14a4d1d9e3afeecd8214d Mon Sep 17 00:00:00 2001
 From: Tim Aerts <aardbeiplantje@gmail.com>
 Date: Tue, 22 Dec 2026 21:38:36 +0100
 Subject: [PATCH] slice tools: slice_inspect, slice_plan, slice_export run
- stl2goo as jobs
+ stl2goo as jobs; slice_profile
 
-A resin print (.goo for the Elegoo Saturn 4) from .stl files of the
-workspace, in three steps with the model's judgement between them:
-inspect (orientations, scored, with pictures), plan (the choices, checked,
-a report and a plan_hash) and export (the .goo for a clean plan only).
-stl2goo runs in a forked child through _run, paths through _path; its
-refusals (exit 2) come back with their options. Offered only where
-stl2goo is installed (AI_STL2GOO or the PATH).
+slice_profile lists and shows the printer and resin profiles and makes a new
+resin profile from a datasheet's values (checked by stl2goo). New profiles are
+kept in slices/profiles of the workspace unless AI_STL2GOO_PROFILES is set.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- AGENTS.md           |   2 +
- README.md           |   5 +-
- ai.pl               |  11 +++
- ai.pm               | 185 ++++++++++++++++++++++++++++++++++++++++++++
- t/206_slice_tools.t | 162 ++++++++++++++++++++++++++++++++++++++
- 5 files changed, 364 insertions(+), 1 deletion(-)
+ AGENTS.md           |   3 +
+ README.md           |   6 +-
+ ai.pl               |  13 +++
+ ai.pm               | 220 ++++++++++++++++++++++++++++++++++++++++++++
+ t/206_slice_tools.t | 198 +++++++++++++++++++++++++++++++++++++++
+ 5 files changed, 439 insertions(+), 1 deletion(-)
  create mode 100644 t/206_slice_tools.t
 
 diff --git a/AGENTS.md b/AGENTS.md
-index e312b95..521ec46 100644
+index e312b95..7fa5148 100644
 --- a/AGENTS.md
 +++ b/AGENTS.md
-@@ -856,6 +856,7 @@ How they run:
+@@ -856,6 +856,8 @@ How they run:
  | models, model | `models`: `all_models()` and `model_about()` (what each model is: the `kind` of the list, kept in `%MODEL_KIND` by `fetch_models()`, else its capabilities; the tool that uses a generator's model) (`fetch_models()` of every provider: Anthropic pages its list, `after_id`), the filter as a regex on the ids, the context from `MODEL_CONTEXT`; `model`: a choice must be in the list (`resolve_model()`, which also takes a unique part of the id), then it waits in `$PENDING_MODEL` and `apply_pending_model()` (at the start of `chat_completion()`) calls `set_model()`, which writes the session's model and provider files and emits a `model` event. Both are main chat only (`available` is false for sub-agents): a sub-agent cannot wait for the list, and does not switch the model. A model that is not a chat model (`chat_model_error()`) is refused by `model` and `set_model()` (the page, `/model`), and the page's choices (`ui::_models_data`) leave it out |
  | devel | a probe per language in `%DEVEL_PROFILE`: `perl` reads the `$VERSION` of each `.pm` under `@INC` (nothing is loaded), `bash` looks at the PATH, the others run their list tool (`python3`, `luarocks`, `pkg-config`) through `_run`; the list is cached per process in `%DEVEL_CACHE`, and a missing program is an answer, not an error. The count is of entries: the first line of a list with `header` (python's and perl's version) is not one, a line matching the profile's `absent` (bash's "not on the PATH") is shown but not counted, and the count names the unit (`unit`: packages, modules, rocks, programs). The system prompt does not carry it, the model asks |
  | convert | ImageMagick (`magick` or `convert`, `_magick()`) in a forked child through `_run` (`_magick_run`, `_magick_args`): the colour (`gray`, `sepia`) is `-colorspace Gray` or `-sepia-tone 80%`, given only when asked for; the output goes to `free_name()`'s next name when that one is taken, and the result is `wrote NAME: converted ...`; a list, no shell, the input checked by its first bytes (`_picture_ok()`), the output written to a temp name and renamed when it worked, `_changing(..., binary => 1)` for the journal. Works for sub-agents too (a job). Its child's limit is its own (`timeout => 600` in its row, `AI_CONVERT_TIMEOUT`), not `AI_TOOL_TIMEOUT` |
-+| slice_inspect, slice_plan, slice_export | stl2goo (`_stl2goo()`: `AI_STL2GOO`, else `_program('stl2goo')`) in a forked child through `_run` (`_stl2goo_run`), in the workspace, with `STL2GOO_PROFILES` from `AI_STL2GOO_PROFILES` set in the child only; jobs (`timeout` 900, 900 and 3600). Every path goes through `_path()` and is made absolute (`_slice_path`); a job is a name in `slices/` or a folder with a `job.json` (`_slice_job`). The arguments are checked before anything runs (ids, sides, `supports`, `hollow`, the 16 hex digits of a plan_hash); slice_plan's fields become stl2goo's choices JSON (or the model's `choices` object as it is). stl2goo prints one JSON object: the result is it, compact, without its `files`, plus an `[aicli file]` line per file (renders, report, .goo; offered by `offered_files`). Its exit 2 is a refusal: the error is the reason and the options. The engine never calls a model: the judgement is the model's, between the steps |
++| slice_inspect, slice_plan, slice_export | stl2goo (`_stl2goo()`: `AI_STL2GOO`, else `_program('stl2goo')`) in a forked child through `_run` (`_stl2goo_run`), in the workspace, with `STL2GOO_PROFILES` set in the child only (`AI_STL2GOO_PROFILES`, else the workspace's `slices/profiles`); jobs (`timeout` 900, 900 and 3600). Every path goes through `_path()` and is made absolute (`_slice_path`); a job is a name in `slices/` or a folder with a `job.json` (`_slice_job`). The arguments are checked before anything runs (ids, sides, `supports`, `hollow`, the 16 hex digits of a plan_hash); slice_plan's fields become stl2goo's choices JSON (or the model's `choices` object as it is). stl2goo prints one JSON object: the result is it, compact, without its `files`, plus an `[aicli file]` line per file (renders, report, .goo; offered by `offered_files`). Its exit 2 is a refusal: the error is the reason and the options. The engine never calls a model: the judgement is the model's, between the steps |
++| slice_profile | `_stl2goo_run('profiles', ...)`, not a job (`timeout` 60): list, show a printer or resin, or `--new ID --from BASE --data JSON [--replace]` for a resin from a datasheet; the action, ids and the data's JSON are checked first, stl2goo checks every value against the profiles' limits and writes the new resin in the first profile folder |
  | grep | `_run` → `exec grep -rn -e <pattern> -- <path>` |
  | bash | temp file, `_run` → `exec bash <file>`; on the web page the workspace's pictures and sounds (`workspace_pictures()`) are looked at before and after the call, and the new or changed ones (`picture_changes()`) are added to the result as `[aicli file] NAME` lines (the model sees them; `result_files()`, `without_result_files()`), offered like the other files with their `file_version()`. Any tool's result may name files so (a `perl` call that prints the lines, a job's text): `tools::offered_files()` offers each one that is a file of the workspace (`_offer_rel`: where it leads, `_resolve`; not out of it, once, in order), and every display drops the lines |
  | perl | `_run` → `eval` in package `aicli::tool`, or `Safe->reval` (`AI_PERL_SAFE`) |
-@@ -1113,6 +1114,7 @@ Other APIs are reached through an OpenAI compatible gateway, such as LiteLLM or
+@@ -1113,6 +1115,7 @@ Other APIs are reached through an OpenAI compatible gateway, such as LiteLLM or
  | `t/194_qr_totp.t` | the QR login's second step: `qr/new` is 403 for an account with no TOTP (no ticket kept), 200 for one with it; redeem without a code or with a wrong one is 401 and uses the ticket up; the right code gives the phone its session; a code step is used once; an account that lost its TOTP is refused (403) and keeps the ticket; five wrong codes make the throttle's 429 with Retry-After and keep the ticket, which works after the wait. Skipped unless the accounts `daemon` and `nobody` exist |
  | `t/201_totp_crypt.t` | the encrypted two-step secrets file: the key (64 hex digits), seal and open (a new IV each time, the MAC refuses a changed byte, a wrong or missing key opens nothing and seals nothing), the file's bytes (IV, ciphertext, MAC), the logins refused while the file cannot be opened, a file in clear encrypted at the start (and left alone without the key), its RFC code still checked after that, and the default token lifetime (seven days) |
  | `t/203_job_timeout.t` | the time limit of a job tool's child (`tools::tool_timeout`): `convert` runs a stand-in that sleeps 2 s past AI_TOOL_TIMEOUT=1 under the tool's 10 s (the chat's job and a sub-agent's call), AI_CONVERT_TIMEOUT wins over the row and stops it with the timeout as its reason, 0 is no limit, a value that is no number is not taken; bash keeps AI_TOOL_TIMEOUT (AI_BASH_TIMEOUT is not read); `_run`'s own `timeout` option (1 s, 0 for none, in the job it hands back) |
@@ -43,7 +40,7 @@ index e312b95..521ec46 100644
  | `t/198_totp_setup.t` | the two-step login set up on the page (auth.pl): `GET /auth/me` (401 without a login; `totp` and `fresh` by the account and the sign-in's age, `AI_AUTH_FRESH`); `POST /auth/totp/setup` (401 without a login, 403 for a sign-in that is not recent, 409 when the account has a second step; the secret, its otpauth link and QR code, `Cache-Control: no-store`; nothing kept before the code); `POST /auth/totp/confirm` (401 without a login, 403 for an old sign-in even with the right code, 400 with no set-up under way or one of ten minutes and more, 401 for a wrong code (kept nothing, still under way), 401 for five digits, 200 for the app's code: the secret kept at 0600, the QR login then works, 409 after) |
  | `t/197_login_providers.t` | the login page's sign-in buttons: `GET /auth/providers` says which of Google and GitHub are set up (none, one, both: `true` only for a sign-in with its client ID, secret and redirect), no secret or client ID in the answer, answered without a login; the page's buttons and divider start hidden, its script shows the ones the server sets up, and no answer means no buttons; nginx's `/auth/` has no login gate |
 diff --git a/README.md b/README.md
-index c5607f5..ee48885 100644
+index c5607f5..e629e69 100644
 --- a/README.md
 +++ b/README.md
 @@ -302,7 +302,7 @@ WRITE_edf5
@@ -55,15 +52,16 @@ index c5607f5..ee48885 100644
  
  | Tool | What it does | How it runs |
  |------|--------------|-------------|
-@@ -333,6 +333,7 @@ The slow tools (`convert`, `generate_image`, `speech`, `generate_audio`, `genera
+@@ -333,6 +333,8 @@ The slow tools (`convert`, `generate_image`, `speech`, `generate_audio`, `genera
  | `ask_medical` | a medical question to a model the server lists with the capability `medical` (MedGemma): the question alone, no history and no tools, and a workspace picture with it when that model sees pictures (`vision`); the first medical model listed, or one named (a loose name such as `medgemma` is enough). It asks with thinking off (`AI_MEDICAL_THINKING`: off, on, low, medium, high), whatever the session's thinking is. Offered only when the list has a medical model and the chat's model is not one itself; not to sub-agents | the medical model's answer, in-process |
  | `translate` | a text translated by a model the server lists with the capability `translation` (TranslateGemma): the text alone, no history, no tools and thinking off, sent in TranslateGemma's own form (the text with its source and target language codes). The languages are codes (`nl`, `de-DE`, `pt_BR`) or English names (`Dutch`, `German (Germany)`); with no source (empty, `auto`) it goes as the instruction TranslateGemma's template writes, in a plain turn. The first translation model listed, or one named (a loose name such as `translategemma`). Offered only when the list has a translation model and the chat's model is not one itself; not to sub-agents | the translation, in-process |
  | `convert` | a picture converted with ImageMagick: a smaller size, a crop, a turn, another format by the output name (png, jpg, gif, webp, bmp, tif), the quality, and the colours: `gray` (black and white) or `sepia` (nothing else changes the colours). Metadata is removed. A file of the output name already there is kept: the picture goes to the first free name (`name-2.jpg`, ...). Only offered where ImageMagick is installed | ImageMagick in a forked child, no shell, with `ai/imagemagick/policy.xml` |
 +| `slice_inspect`, `slice_plan`, `slice_export` | a resin print (`.goo` for an Elegoo Saturn 4) from `.stl` files of the workspace, in three steps, each a job: `slice_inspect` makes the job folder `slices/NAME` with each part's orientations, scored and measured, and a picture of each; `slice_plan` takes the model's choices (an orientation per part, the sides to keep smooth, supports, hollowing, its notes), checks them and writes `slices/NAME/report.html` and, for a clean plan, a `plan_hash`; `slice_export` writes `slices/NAME/NAME.goo` for that hash only. The pictures, the report and the `.goo` are offered in the chat. A refusal names the reason and the valid options. Only offered where stl2goo (github.com/aardbeiplantje/stl-slicer) is installed: `AI_STL2GOO`, else on the PATH | stl2goo in a forked child, no shell; the paths checked in the workspace first |
++| `slice_profile` | the printer and resin profiles of the slice tools: list, show one, or a new resin profile from the values of a resin's datasheet on top of a base resin, checked against the printer's limits; a datasheet exposure is marked not printed yet. New ones are kept in `slices/profiles` (or `AI_STL2GOO_PROFILES`) | stl2goo in a forked child, no shell |
  | `qr_encode` | a text written as a QR code: a PNG in the workspace (the page shows it). The pixels per square (1 to 32, 8 by default) and the error correction (`L`, `M` (default), `Q`, `H`). Arguments after `--`, so a text starting with `-` is a text. A file of the name already there is kept (`qr-2.png`, ...). Only offered where `qrencode` is installed (the dev image has it) | qrencode in a forked child, no shell; written to a temp file, renamed when whole |
  | `qr_decode` | the text of the QR codes in a picture of the workspace (PNG, JPEG, GIF, BMP, TIFF), one per line. No code is an error, said as such. Only offered where `zbarimg` is installed (the `zbar-tools` package in the dev image) | zbarimg in a forked child, no shell; exit 4 (none found) is the answer "no code" |
  | `ocr` | the text in a picture of the workspace (PNG, JPEG, GIF, BMP, TIFF) read by Tesseract: printed text such as scans, screenshots and documents. The language is `eng` (the default), `nld`, `deu`, `fra`, or several joined with `+`; the page mode (0 to 13, 3 by default) tells how the page is laid out. Handwriting and poor photos are read badly: a vision model (the `image` tool) does better. Only offered where tesseract is installed (the dev image has it, with the English, Dutch, German and French data) | tesseract in a forked child, no shell; it writes its text to a temp file, which is read and removed |
-@@ -817,6 +818,8 @@ Environment variables, or `AI_...=value` lines in `~/.aicli/config`:
+@@ -817,6 +819,8 @@ Environment variables, or `AI_...=value` lines in `~/.aicli/config`:
  | `AI_AUDIO` | offer `generate_audio` (with `AI_AUDIO_URL`): `1` always, `0` never; unset, when the server's model list has a model with the capability `audio` | unset |
  | `AI_IMAGE_MAX` | largest picture the `image` tool sends, in bytes; a bigger one is made smaller (0 for no limit) | 5242880 |
  | `AI_CONVERT_MAX` | largest input of the `convert` tool, in bytes (0 for no limit) | 52428800 |
@@ -73,32 +71,34 @@ index c5607f5..ee48885 100644
  | `AI_IMAGE_TIMEOUT` | seconds to wait for a picture (the service makes one at a time; a qwen-image-1 job is given up on after this, and the service is asked to stop it) | 3600 |
  | `AI_IMAGE_POLL` | seconds between the state polls of a qwen-image-1 job, which is followed until its PNG is written | 5 |
 diff --git a/ai.pl b/ai.pl
-index 50e01bf..4628cfb 100644
+index 50e01bf..bfc0043 100644
 --- a/ai.pl
 +++ b/ai.pl
-@@ -1172,6 +1172,17 @@ no limit.
+@@ -1172,6 +1172,19 @@ no limit.
  Largest input of the B<convert> tool, in bytes. Default: 52428800 (50 MB), 0 for
  no limit.
  
 +=item B<AI_STL2GOO>
 +
 +The stl2goo program of the slice tools (B<slice_inspect>, B<slice_plan>,
-+B<slice_export>: a resin print from F<.stl> files). Default: B<stl2goo> on the
++B<slice_export>: a resin print from F<.stl> files; B<slice_profile>: its
++profiles). Default: B<stl2goo> on the
 +PATH; without it the tools are not offered.
 +
 +=item B<AI_STL2GOO_PROFILES>
 +
-+stl2goo's profile folder, given to its child as B<STL2GOO_PROFILES>. Default:
-+stl2goo's own.
++stl2goo's profile folders (':'-separated; new resin profiles go to the first),
++given to its child as B<STL2GOO_PROFILES>. Default: F<slices/profiles> of the
++workspace; stl2goo's own profiles are always found after them.
 +
  =item B<AI_RAW>
  
  Use the raw F</v1/completions> endpoint with a prompt formatted here (for
 diff --git a/ai.pm b/ai.pm
-index 4954b9c..df0c16e 100644
+index 4954b9c..8d357da 100644
 --- a/ai.pm
 +++ b/ai.pm
-@@ -6688,6 +6688,51 @@ EOb
+@@ -6688,6 +6688,65 @@ EOb
          # only where the ImageMagick program is installed
          available => sub {tools::_magick() ? 1 : 0},
      },
@@ -147,10 +147,24 @@ index 4954b9c..df0c16e 100644
 +        required => ["job", "plan_hash"],
 +        available => sub {tools::_stl2goo() ? 1 : 0},
 +    },
++    slice_profile => {
++        timeout => 60, # AI_SLICE_PROFILE_TIMEOUT
++        description => "the printer and resin profiles of the slice tools: list them, show one, or make a new resin profile from a resin's datasheet (the values you read in it, as JSON, on top of a base resin). stl2goo checks every value against the printer's limits; an exposure from a datasheet is marked not printed yet, and plans with it say so until the calibration plate printed. New profiles are kept in slices/profiles of the workspace (or AI_STL2GOO_PROFILES); give the id as resin to slice_inspect",
++        syntax => "///SLICE_PROFILE_4d9a+EO_b13c+EO_7e52+EO_c08f+EO_2f6d+EO_91a4\n{{action}}\nEO_b13c[LENGTH({{action}})]\n{{id}}\nEO_7e52[LENGTH({{id}})]\n{{from}}\nEO_c08f[LENGTH({{from}})]\n{{data}}\nEO_2f6d[LENGTH({{data}})]\n{{replace}}\nEO_91a4[LENGTH({{replace}})]\nSLICE_PROFILE_4d9a",
++        properties  => {
++            "action"  => {type => "string", description => "list, printer (show a printer profile), resin (show a resin profile) or new (a new resin profile); empty for list"},
++            "id"      => {type => "string", description => "The profile id to show, or the new resin's id (lower case: a-z 0-9 . _ -, such as elegoo-abs-like-grey)"},
++            "from"    => {type => "string", description => "For new: the resin it starts from; empty for default"},
++            "data"    => {type => "string", description => "For new: the resin's fields as a JSON object, such as {\"name\":\"...\",\"resin\":\"...\",\"tds\":\"URL\",\"density_g_ml\":1.1,\"price_per_l\":30,\"families\":{\"elegoo-saturn-4\":{\"layers\":{\"0.05\":{\"exposure_s\":2.5}},\"bottom\":{\"layers\":5,\"exposure_s\":35}}}}. Only values the datasheet gives; the rest comes from the base"},
++            "replace" => {type => "string", description => "For new: yes to overwrite a profile with that id; empty for no"},
++        },
++        required => [],
++        available => sub {tools::_stl2goo() ? 1 : 0},
++    },
      qr_decode => {
          description => "read the QR codes in a picture of the workspace (PNG, JPEG, GIF, BMP or TIFF): the text each code holds, one per line. A picture with no QR code is an error. A small or blurred one can be read after a convert to a bigger size, or to gray",
          syntax => "///QR_DECODE_3b1e+EO_5a0c\n{{input}}\nEO_5a0c[LENGTH({{input}})]\nQR_DECODE_3b1e",
-@@ -8840,6 +8885,146 @@ sub convert_5d1a {
+@@ -8840,6 +8899,167 @@ sub convert_5d1a {
      return $run;
  }
  
@@ -188,10 +202,12 @@ index 4954b9c..df0c16e 100644
 +    my (@args) = @_;
 +    my $program = _stl2goo() or die "stl2goo is not installed (AI_STL2GOO or the PATH)\n";
 +    my $ws = $ai::WORKSPACE;
++    # the profiles: AI_STL2GOO_PROFILES, else slices/profiles of the workspace (new resins go there), then stl2goo's own
 +    my $profiles = $::ORIG_ENV{AI_STL2GOO_PROFILES};
++    $profiles = _slice_path("slices/profiles") unless length($profiles // '');
 +    my $run = _run(sub {
 +        chdir($ws) if length($ws // '');
-+        $ENV{STL2GOO_PROFILES} = $profiles if length($profiles // '');
++        $ENV{STL2GOO_PROFILES} = $profiles;
 +        exec {$program} $program, @args
 +            or die "cannot exec $program: $!\n";
 +    }, exit_ok => [2]);
@@ -285,6 +301,25 @@ index 4954b9c..df0c16e 100644
 +    return _stl2goo_run('plan', '--job', $dir, '--choices', $::JSON->encode($ch));
 +}
 +
++# slice_profile: list, show, or a new resin from a datasheet (checked by stl2goo)
++sub slice_profile_4d9a {
++    my ($t_args) = @_;
++    my ($action, $id, $from, $data, $replace) = map {utils::trim($t_args->[$_] // '')} 0 .. 4;
++    $action = lc($action || 'list');
++    die "action is list, printer, resin or new: $action\n" unless $action =~ m/\A(?:list|printer|resin|new)\z/;
++    die "the id is a profile id (a-z 0-9 . _ -): $id\n" if length $id and $id !~ m/\A[a-z0-9][a-z0-9._-]{0,63}\z/;
++    die "the base is a resin profile id (a-z 0-9 . _ -): $from\n" if length $from and $from !~ m/\A[a-z0-9][a-z0-9._-]{0,63}\z/;
++    return _stl2goo_run('profiles') if $action eq 'list';
++    die "give the id of the $action profile (slice_profile list names them)\n" unless length $id;
++    return _stl2goo_run('profiles', "--$action", $id) unless $action eq 'new';
++    die "give data: the resin's fields from its datasheet, as a JSON object\n" unless length $data;
++    my $d = eval {$::JSON->decode($data)};
++    die "data is not a JSON object: $data\n" unless ref $d eq 'HASH';
++    die "replace is yes or empty: $replace\n" if length $replace and $replace !~ m/\A(?:yes|no)\z/i;
++    return _stl2goo_run('profiles', '--new', $id, (length $from ? ('--from', $from) : ()), '--data', $::JSON->encode($d),
++                        (lc($replace) eq 'yes' ? '--replace' : ()));
++}
++
 +# slice_export: the .goo of a clean plan
 +sub slice_export_e5b1 {
 +    my ($t_args) = @_;
@@ -299,10 +334,10 @@ index 4954b9c..df0c16e 100644
  # and the list it gives is kept for the rest of the process.
 diff --git a/t/206_slice_tools.t b/t/206_slice_tools.t
 new file mode 100644
-index 0000000..577acdf
+index 0000000..5a78614
 --- /dev/null
 +++ b/t/206_slice_tools.t
-@@ -0,0 +1,162 @@
+@@ -0,0 +1,198 @@
 +#!/usr/bin/perl
 +# the slice tools (slice_inspect, slice_plan, slice_export): stl2goo in a forked child, as a job. A stand-in program
 +# logs its arguments and answers JSON: the arguments, the files offered ([aicli file] lines), a refusal (exit 2, the
@@ -335,6 +370,7 @@ index 0000000..577acdf
 +  printf '{\n "files": ["%s/slices/cube/renders/part0_c0.png", "/etc/passwd"],\n "job": "slices/cube", "ok": true\n}\n' "$PWD" ;;
 +plan) printf '{"ok":true,"clean":true,"plan_hash":"0123456789abcdef","files":["slices/cube/report.html"]}\n'; printf r > slices/cube/report.html ;;
 +export) printf '{"ok":true,"layers":10,"files":["slices/cube/cube.goo"]}\n'; printf g > slices/cube/cube.goo ;;
++profiles) printf '{"ok":true,"resins":["default"]}\n' ;;
 +esac
 +SH
 +
@@ -444,10 +480,40 @@ index 0000000..577acdf
 +    }
 +}
 +
++# 5b. slice_profile: not a job; list, show and new become stl2goo's arguments; the profiles of the workspace
++{
++    fresh();
++    ok(!$tools::TOOLS->{slice_profile}{job}, "slice_profile is not a job");
++    ok(tools::available('slice_profile'), "slice_profile is offered");
++    my ($res, $err) = exec_tool('slice_profile', 'SLICE_PROFILE_4d9a', ['', '', '', '', '']);
++    is($err, undef, "list") or diag $err;
++    is_deeply(args_of(), ['profiles'], "list: profiles");
++    like(slurp("$ws/stub.log"), qr/^ENV STL2GOO_PROFILES=\Q$ws\E\/slices\/profiles$/m, "the workspace's profiles by default");
++    ($res, $err) = exec_tool('slice_profile', 'SLICE_PROFILE_4d9a', ['resin', 'default', '', '', '']);
++    is_deeply(args_of(), ['profiles', '--resin', 'default'], "show a resin");
++    ($res, $err) = exec_tool('slice_profile', 'SLICE_PROFILE_4d9a', ['new', 'my-abs', 'default', '{"name":"x","density_g_ml":1.1}', 'yes']);
++    is($err, undef, "new") or diag $err;
++    is_deeply(args_of(), ['profiles', '--new', 'my-abs', '--from', 'default', '--data', '{"density_g_ml":1.1,"name":"x"}', '--replace'], "new: the data as JSON");
++    for my $bad (
++        [['drop'], qr/action is list, printer, resin or new/],
++        [['resin', ''], qr/give the id/],
++        [['resin', '../x'], qr/profile id/],
++        [['new', 'a', '', ''], qr/give data/],
++        [['new', 'a', '', '[1]'], qr/not a JSON object/],
++        [['new', 'a', 'B A', '{}'], qr/base is a resin profile id/],
++        [['new', 'a', '', '{}', 'maybe'], qr/replace is yes/],
++    ){
++        unlink "$ws/stub.log";
++        my (undef, $e) = exec_tool('slice_profile', 'SLICE_PROFILE_4d9a', [@{$bad->[0]}, ('') x (5 - @{$bad->[0]})]);
++        like($e // '', $bad->[1], "refused: @{$bad->[0]}");
++        ok(!-e "$ws/stub.log", "nothing ran for @{$bad->[0]}");
++    }
++}
++
 +# 6. the real stl2goo: a 10 mm cube through inspect, plan and export
 +SKIP: {
 +    my $real = $ENV{STL2GOO};
-+    skip "STL2GOO is not set to stl-slicer's bin/stl2goo", 6 unless $real and -x $real;
++    skip "STL2GOO is not set to stl-slicer's bin/stl2goo", 9 unless $real and -x $real;
 +    fresh(PATH => $ENV{PATH}, AI_STL2GOO => $real);
 +    my @v = ([0,0,0],[10,0,0],[10,10,0],[0,10,0],[0,0,10],[10,0,10],[10,10,10],[0,10,10]);
 +    my @f = ([0,2,1],[0,3,2],[4,5,6],[4,6,7],[0,1,5],[0,5,4],[1,2,6],[1,6,5],[2,3,7],[2,7,6],[3,0,4],[3,4,7]);
@@ -462,6 +528,11 @@ index 0000000..577acdf
 +    ($res, $err) = exec_tool('slice_export', 'SLICE_EXPORT_e5b1', ['cube', $hash // '']);
 +    is($err, undef, "export") or diag $err;
 +    ok(-s "$ws/slices/cube/cube.goo", "the .goo is written");
++    ($res, $err) = exec_tool('slice_profile', 'SLICE_PROFILE_4d9a', ['new', 'my-abs', '', '{"name":"my abs","families":{"elegoo-saturn-4":{"layers":{"0.05":{"exposure_s":2.4}}}}}', '']);
++    is($err, undef, "a new resin") or diag $err;
++    ok(-f "$ws/slices/profiles/resins/my-abs.json", "kept in the workspace");
++    ($res, $err) = exec_tool('slice_profile', 'SLICE_PROFILE_4d9a', ['new', 'my-abs', '', '{"name":"again"}', '']);
++    like($err // '', qr/stl2goo refused: .*exists/, "an existing id is refused");
 +}
 +
 +done_testing();

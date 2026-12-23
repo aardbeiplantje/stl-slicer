@@ -20,10 +20,12 @@ Status: M1 done (STL → GOO works, not yet test-printed). Date: 2026-12-22.
 | 2026-12-22 | **M2 aicli patch** (`aicli/0001-slice-tools.patch` against aicli fbf20e7, `git am`): job tools `slice_inspect`, `slice_plan`, `slice_export` run `stl2goo` through `tools::_run`, paths through `_path`, refusals back with their options, renders/report/.goo offered as `[aicli file]` lines. Offered only when stl2goo is found (`AI_STL2GOO` or PATH). aicli test `t/206_slice_tools.t`: 62 tests (stand-in program, plus a cube through all three steps with the real engine). aicli's own suite: no new failures. Not applied to aicli `main` yet. |
 | 2026-12-22 | **M4 v0 (supports)** (§5.5): `src/support.c` plans tips layer by layer on a voxel grid (islands, cantilever beyond 3 mm, shallow overhangs over the flag limit, peel load of a lifted part) with a greedy cover, builds base cone + shaft + tip cone (12-sided, literal corner table) and a convex-hull raft as closed meshes that union with the part under the non-zero rule, and checks the supported part with the orientation measures on the same grid. `plan` (supports auto) tries the part on the plate first, then lifted 5 mm on a raft; the supported part is a binary STL in the job dir, its sha256 in the plan, checked by export. `auto` orientation falls back to the best candidate that needs supports. Report: how many supports and why, lift/raft, marks, resin. The maze cover with its relief kept up (+z cosmetic): tilted 45°, 8 supports, raft 680 mm², 0.8 ml, check clean, 3358 layers in 10 s, replay identical. The whistle as given: 0 supports. Whistle slice byte-identical to before. 221 tests. |
 | 2026-12-22 | **M5 v0 (hollowing, drain holes)** (§5.4): `src/hollow.c` erodes the part by the wall (2 mm) with an exact 3-D squared distance transform on a voxel grid; the cavity (pieces ≥ 1 ml) becomes an inward-facing voxel shell added to the mesh, so the non-zero rule removes it everywhere (slicing, checks, support planning) and supports inside it, which hold the inner roof, still print (flagged internal: no visible mark). Drain planning finds air that cannot reach the outside (the plate is a wall): a drain at the lowest layer and a vent at the highest, the shortest way through the wall, sides unless the part is lifted, not in front of a support; holes are cylinders the rasterizer cuts from each sub-row span (exact), also in the checks. Existing openings count (an open cup gets none). `plan`: hollow auto/yes/no, the offer (solid vs hollow ml) always in the report, auto when it saves ≥ 10 ml and a quarter; closed voids in the model get holes without hollowing. A 40×40×30 block: hollow, 15.3 ml instead of 48, 56 internal supports, 2 side holes, clean; sliced pixels checked (hole open, wall solid, cavity empty). The puzzle: maze stays solid (would save 2.2 ml), cover too thin. Whistle byte-identical. 251 tests. |
+| 2026-12-22 | **M6 v0 (resin profiles from datasheets)**: `stl2goo profiles --new ID [--from BASE] --data JSON|--data-file F [--replace]` merges a datasheet's values onto a base resin; only known keys, each within its limits, every printer and layer height validated as a job would use it; the result is written to the first profile folder. Datasheet exposures are marked `datasheet (not printed yet)`, warned on stderr, and a plan with such an exposure lists the risk. `STL2GOO_PROFILES` takes several folders (built-ins last). A resin's `support_model.cantilever_max_mm` (or `supports.cantilever_mm`) feeds the orientation and support checks; `hollow`/`drains`/`supports` blocks reach Prepare. aicli patch: `slice_profile` (list/show/new; new resins go to `slices/profiles` of the workspace), aicli test 87. 284 tests. |
 
 Next: apply the aicli patch and run the model eval (§8.5) on the user's
 machine; test prints of the re-sliced whistle, a supported part and a hollow
-part; then M6 (profiles from datasheets) and M7 (the calibration loop).
+part; print the calibration plate for a datasheet resin; then M7 (the
+calibration loop).
 
 ## 1. Goal
 
@@ -566,7 +568,7 @@ result when the child ends, and the files they write are offered on the page.
 | `slice_inspect` | `stl` (one path, or a list of parts with `copies`, §5.9), `printer`, `resin`, `layer_mm`, `name` | repair, analyse, orientation candidates, renders | summary, candidates table, holes/cavities, render file names |
 | `slice_plan` | `job`, per part: `orientation`, `cosmetic[]`, `keep_clear[]`, `hollow` (auto/yes/no), `wall_mm`, `drains[]`, `supports` (auto/none/presupported), `notes` (the model's rationale for the report); plate: `layout` (auto, or `at` per part) | hollow, drains, supports, verify, report | numbers, risks, `report.html`, `plan_hash` |
 | `slice_export` | `job`, `plan_hash` | encode GOO and previews | `name.goo`, size, time, resin |
-| `slice_profile` | `action` (list/show/check/save), `kind`, `json` | profile listing and validation; save only after `check` passes | errors or the stored profile |
+| `slice_profile` | `action` (list/printer/resin/new), `id`, `from`, `data` (JSON), `replace` | profile listing, one profile, or a new resin: stl2goo validates every value and every printer/layer before it writes (built: not a job) | the refusal with its options, or the stored profile and warnings |
 | `slice_calibrate` | `printer`, `resin`, `layer_mm`, or `job` + `survived` (after the photo) | make the calibration plate, or write the measured constants | `calib.goo`, or a profile diff |
 
 Tool code in aicli (confirmed against aicli `main` b5ca85e): each tool is a
@@ -761,7 +763,11 @@ general VLMs.
    uniform wall thickness at the voxel steps, and the cup model calibrated
    on the maze print.
 7. **M6 – profiles from datasheets** (`slice_profile`), thicker bottom layers
-   after the firmware test, adaptive lift.
+   after the firmware test, adaptive lift. **v0 done 2026-12-22**: datasheet
+   resins (`profiles --new`), validation, the not-printed risk, profile
+   folders, the calibrated cantilever wired in, aicli `slice_profile`. Open:
+   thicker bottom layers (firmware test), adaptive lift, reading the TDS PDF
+   (the model reads it and passes the values).
 8. **M7 – calibration loop**: generated plate, photo reading, profile update.
 9. **M8 – HIP helper**, memory budget next to inference, CPU/GPU equivalence.
 10. **M9 – more printers** (other GOO machines as profiles, then other

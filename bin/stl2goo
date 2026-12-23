@@ -37,6 +37,7 @@ usage:
   stl2goo info --stl FILE
   stl2goo decode --goo FILE [--layers]
   stl2goo profiles [--printer ID] [--resin ID]
+  stl2goo profiles --new ID [--from RESIN] (--data JSON | --data-file FILE) [--replace]
 
   defaults: --printer elegoo-saturn-4 --resin default, the resin's first
   calibrated layer height, model centred on the plate and standing on it.
@@ -300,11 +301,23 @@ sub cmd_decode (@args) {
 }
 
 sub cmd_profiles (@args) {
-    my %o; GetOptionsFromArray(\@args, \%o, 'printer=s', 'resin=s') or usage();
+    my %o; GetOptionsFromArray(\@args, \%o, 'printer=s', 'resin=s', 'new=s', 'from=s', 'data=s', 'data-file=s', 'replace') or usage();
     my $prof = profiles_or_refuse();
+    if (defined $o{new}) {
+        refuse('give --data JSON or --data-file FILE (the resin fields from the datasheet)') unless defined $o{data} || defined $o{'data-file'};
+        my $txt = $o{data};
+        if (!defined $txt) {
+            open my $fh, '<:raw', $o{'data-file'} or refuse("cannot read $o{'data-file'}: $!");
+            local $/; $txt = <$fh>; close $fh;
+        }
+        my $d = eval { JSON::PP->new->decode($txt) } // refuse("data is not valid JSON: " . ($@ =~ s/ at \S+ line \d+.*//sr));
+        my $r = with_refusal(sub { $prof->new_resin($o{new}, base => $o{from}, data => $d, replace => $o{replace}) });
+        print STDERR "stl2goo: warning: $_\n" for @{ $r->{warnings} };
+        out($r); return;
+    }
     if ($o{printer}) { out(with_refusal(sub { $prof->printer($o{printer}) })); return }
     if ($o{resin})   { out(with_refusal(sub { $prof->resin($o{resin}) })); return }
-    out({ dir => $prof->dir, printers => [$prof->list('printers')], resins => [$prof->list('resins')] });
+    out({ dir => $prof->dir, dirs => [$prof->dirs], printers => [$prof->list('printers')], resins => [$prof->list('resins')] });
 }
 
 my $cmd = shift @ARGV // usage();

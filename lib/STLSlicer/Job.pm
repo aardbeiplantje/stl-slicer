@@ -239,6 +239,9 @@ sub plan (%o) {
     }
     my %u; @problems = grep { !$u{$_}++ } @problems;
     push @risks, sprintf("plate: up to %.0f mm2 pulled at one peel if the parts' peaks coincide (sum of per-part peaks)", $load) if @$inst > 1;
+    push @risks, sprintf("resin: the exposure %.2f s at %s mm is '%s', not a printed result: print the calibration plate first or expect failed layers",
+                         $p->{exposure_s}, $job->{layer_mm}, $p->{exposure_source})
+        unless ($p->{exposure_source} // '') =~ m/\Aprinted/;
     my $plan = {
         job => $job->{name}, engine => $STLSlicer::VERSION, created => $job->{created},
         printer => $job->{printer}, resin => $job->{resin}, layer_mm => $job->{layer_mm},

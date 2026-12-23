@@ -5,19 +5,29 @@ use JSON::PP ();
 use File::Spec;
 use File::Basename qw(dirname);
 
+# profile directories: dir => '...' or STL2GOO_PROFILES (a ':'-separated list,
+# first match wins; new profiles go to the first), then the built-in ones
 sub new ($class, %o) {
-    my $dir = $o{dir} // $ENV{STL2GOO_PROFILES}
-        // File::Spec->catdir(dirname(File::Spec->rel2abs(__FILE__)), File::Spec->updir, File::Spec->updir, 'profiles');
-    return bless { dir => $dir }, $class;
+    my $builtin = File::Spec->catdir(dirname(File::Spec->rel2abs(__FILE__)), File::Spec->updir, File::Spec->updir, 'profiles');
+    my @dirs = grep { length } split m/:/, ($o{dir} // $ENV{STL2GOO_PROFILES} // '');
+    push @dirs, $builtin unless grep { File::Spec->rel2abs($_) eq File::Spec->rel2abs($builtin) } @dirs;
+    return bless { dirs => \@dirs }, $class;
 }
 
-sub dir ($self) { $self->{dir} }
+sub dir ($self) { $self->{dirs}[0] }
+sub dirs ($self) { @{ $self->{dirs} } }
+
+sub _id_ok ($id) { defined $id && $id =~ m/\A[a-z0-9][a-z0-9._-]{0,63}\z/ }
+
+sub path ($self, $kind, $id) {
+    for my $d (@{ $self->{dirs} }) { my $f = File::Spec->catfile($d, $kind, "$id.json"); return $f if -f $f }
+    return undef;
+}
 
 sub _read ($self, $kind, $id) {
-    die { reason => "profile id must be a lower-case word: '$id'", options => [$self->list($kind)] }
-        unless $id =~ m/\A[a-z0-9][a-z0-9._-]{0,63}\z/;
-    my $f = File::Spec->catfile($self->{dir}, $kind, "$id.json");
-    open my $fh, '<:raw', $f or die { reason => "no $kind profile '$id'", options => [$self->list($kind)] };
+    die { reason => "profile id must be a lower-case word: '$id'", options => [$self->list($kind)] } unless _id_ok($id);
+    my $f = $self->path($kind, $id);
+    open my $fh, '<:raw', ($f // '/nonexistent') or die { reason => "no $kind profile '$id'", options => [$self->list($kind)] };
     local $/; my $txt = <$fh>; close $fh;
     my $j = eval { JSON::PP->new->relaxed(0)->decode($txt) };
     die { reason => "$kind profile '$id' is not valid JSON: $@" } unless $j;
@@ -25,8 +35,12 @@ sub _read ($self, $kind, $id) {
 }
 
 sub list ($self, $kind) {
-    opendir my $dh, File::Spec->catdir($self->{dir}, $kind) or return ();
-    return sort map { s/\.json\z//r } grep { m/\A[a-z0-9][a-z0-9._-]*\.json\z/ } readdir $dh;
+    my %ids;
+    for my $d (@{ $self->{dirs} }) {
+        opendir my $dh, File::Spec->catdir($d, $kind) or next;
+        $ids{$_} = 1 for map { s/\.json\z//r } grep { m/\A[a-z0-9][a-z0-9._-]*\.json\z/ } readdir $dh;
+    }
+    return sort keys %ids;
 }
 
 sub printer ($self, $id) { $self->_read('printers', $id) }
@@ -96,7 +110,95 @@ sub params ($self, $printer_id, $resin_id, $layer_mm = undef) {
         currency => $rs->{currency} // 'EUR',
         volume_in_mm3 => 1,
     );
+    # what the support, hollow and drain stages take from the resin (STLSlicer::Prepare)
+    my %sup = %{ $rs->{supports} // {} };
+    my $sm = $rs->{support_model} // {};
+    $sup{cantilever_mm} //= _num($sm->{cantilever_max_mm}, 'cantilever limit', 0.5, 20) if defined $sm->{cantilever_max_mm};
+    $p{supports} = \%sup if %sup;
+    $p{hollow} = $rs->{hollow} if ref $rs->{hollow} eq 'HASH';
+    $p{drains} = $rs->{drains} if ref $rs->{drains} eq 'HASH';
+    # where the exposure comes from: 'printed ...' once a print confirmed it
+    $p{exposure_source} = $L->{calibrated} // 'unknown';
     return \%p;
+}
+
+# --- new profiles (M6): a base resin plus values from a datasheet ----------
+# the keys the model may set, with their limits; families.<printer>.* paths
+# are checked by params() for every printer and layer height afterwards
+my %TOP = (name => 'text', resin => 'text', tds => 'text', source => 'text', currency => 'text',
+           density_g_ml => [0.8, 2.5], price_per_l => [0, 1000],
+           viscosity_mpas_25c => 'range', density_solid_g_ml => 'range', volumetric_shrinkage_pct => 'range',
+           hollow => 'hash', drains => 'hash', supports => 'hash', support_model => 'hash', families => 'hash');
+
+sub _merge ($a, $b) {
+    return $b unless ref $a eq 'HASH' && ref $b eq 'HASH';
+    my %r = %$a;
+    $r{$_} = _merge($a->{$_}, $b->{$_}) for keys %$b;
+    return \%r;
+}
+
+# new_resin($id, base => ID, data => {...}, replace => 0) -> { path, profile, warnings, changed }
+sub new_resin ($self, $id, %o) {
+    die { reason => "profile id must be a lower-case word (a-z 0-9 . _ -), such as 'elegoo-abs-like-grey'" } unless _id_ok($id);
+    my $data = $o{data} // {};
+    die { reason => 'data must be an object (the resin fields to set)' } unless ref $data eq 'HASH';
+    my @bad = grep { !$TOP{$_} } sort keys %$data;
+    die { reason => "unknown resin key '$bad[0]'", options => [sort keys %TOP] } if @bad;
+    for my $k (sort keys %$data) {
+        my $t = $TOP{$k}; my $v = $data->{$k};
+        if ($t eq 'text') { die { reason => "$k must be text" } if ref $v || !defined $v; die { reason => "$k is too long" } if length $v > 300 }
+        elsif ($t eq 'hash') { die { reason => "$k must be an object" } unless ref $v eq 'HASH' }
+        elsif ($t eq 'range') { die { reason => "$k must be [low, high]" } unless ref $v eq 'ARRAY' && @$v == 2 && !grep { !defined || ref || !m/\A\d+(?:\.\d+)?\z/ } @$v }
+        else { _num($v, $k, @$t) }
+    }
+    my $existing = $self->path('resins', $id);
+    die { reason => "resin profile '$id' exists ($existing); give replace to overwrite it, or another id", options => [$self->list('resins')] }
+        if $existing && !$o{replace};
+    my $base_id = $o{base} // 'default';
+    my $base = $self->resin($base_id);
+    my $new = _merge($base, $data);
+    $new->{id} = $id;
+    $new->{derived_from} = $base_id;
+    delete $new->{unconfirmed};
+    # every exposure the data set is from a datasheet until a print confirms it
+    my @warn;
+    for my $pr (sort keys %{ $data->{families} // {} }) {
+        die { reason => "families.$pr: no printer profile '$pr'", options => [$self->list('printers')] } unless $self->path('printers', $pr);
+        my $fam = $data->{families}{$pr};
+        die { reason => "families.$pr must be an object" } unless ref $fam eq 'HASH';
+        for my $h (sort keys %{ $fam->{layers} // {} }) {
+            die { reason => "families.$pr.layers: '$h' is not a layer height in mm" } unless $h =~ m/\A0\.\d+\z/;
+            my $L = $new->{families}{$pr}{layers}{$h};
+            $L->{calibrated} = 'datasheet (not printed yet)' unless ($fam->{layers}{$h}{calibrated} // '') =~ m/\Aprinted/;
+            push @warn, sprintf("exposure %s s for %s mm on %s is from the datasheet: print the calibration plate before relying on it", $L->{exposure_s} // '?', $h, $pr)
+                unless $L->{calibrated} =~ m/\Aprinted/;
+        }
+    }
+    push @warn, 'nothing but the name changed: the base settings are used' unless grep { $_ ne 'name' } keys %$data;
+    # check it the way a job would use it: every printer and layer height
+    for my $pr (sort keys %{ $new->{families} // {} }) {
+        next unless $self->path('printers', $pr);
+        for my $h (sort keys %{ $new->{families}{$pr}{layers} // {} }) {
+            eval { $self->_params_with($pr, $new, $h); 1 } or do {
+                my $e = $@; die { reason => "the new profile does not work for $pr at $h mm: " . (ref $e ? $e->{reason} : $e) };
+            };
+        }
+    }
+    my $dir = File::Spec->catdir($self->dir, 'resins');
+    require File::Path; File::Path::make_path($dir) unless -d $dir;
+    my $path = File::Spec->catfile($dir, "$id.json");
+    open my $fh, '>:raw', "$path.tmp" or die { reason => "cannot write $path: $!" };
+    print $fh JSON::PP->new->canonical->pretty->encode($new);
+    close $fh or die { reason => "cannot write $path: $!" };
+    rename "$path.tmp", $path or die { reason => "cannot write $path: $!" };
+    return { id => $id, path => $path, base => $base_id, profile => $new, warnings => \@warn, changed => [sort keys %$data] };
+}
+
+# params() for a resin object that is not on disk yet
+sub _params_with ($self, $printer_id, $rs, $layer_mm) {
+    no warnings 'redefine';
+    local *resin = sub ($s, $id) { $rs };
+    return $self->params($printer_id, $rs->{id}, $layer_mm);
 }
 
 1;

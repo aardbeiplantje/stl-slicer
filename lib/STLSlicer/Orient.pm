@@ -161,8 +161,11 @@ sub metrics_out ($m) {
 }
 
 # evaluate one fixed rotation (matrix or undef): { metrics, flags, risks, score, ... }
+# engine options from the resin: a calibrated cantilever limit replaces the default
+sub _engine ($params) { my $c = ($params->{supports} // {})->{cantilever_mm}; defined $c ? { cantilever_mm => $c } : {} }
+
 sub evaluate ($stl, $matrix, $params, %o) {
-    my $m = STLSlicer::_orient($stl, [$matrix], $o{engine} // {})->[0];
+    my $m = STLSlicer::_orient($stl, [$matrix], $o{engine} // _engine($params))->[0];
     my $j = judge($m, $params);
     return { %$j, metrics => metrics_out($m), cell_mm => $m->{cell_mm} };
 }
@@ -170,7 +173,7 @@ sub evaluate ($stl, $matrix, $params, %o) {
 # analyse all candidates; sorted by score (ties by id order)
 sub analyse ($stl, $params, %o) {
     my $c = candidates($stl);
-    my $res = STLSlicer::_orient($stl, [map { $_->{matrix} } @$c], $o{engine} // {});
+    my $res = STLSlicer::_orient($stl, [map { $_->{matrix} } @$c], $o{engine} // _engine($params));
     my @out;
     for my $i (0 .. $#$c) {
         my $j = judge($res->[$i], $params);

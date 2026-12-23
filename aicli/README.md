@@ -1,6 +1,6 @@
 # aicli slice tools
 
-`0001-slice-tools.patch` adds three job tools to aicli (made against aicli
+`0001-slice-tools.patch` adds three job tools and one quick tool to aicli (made against aicli
 `fbf20e7`; apply with `git am`):
 
 | tool | runs | gives the model |
@@ -8,8 +8,9 @@
 | `slice_inspect` | `stl2goo inspect --dir <ws>/slices` | the job's name, each part's orientation candidates (id, label, score, hours, `printable_now`, flags, measured numbers, risks), a picture per candidate |
 | `slice_plan` | `stl2goo plan --job ... --choices JSON` | `clean`, the problems if not, `plan_hash`, risks; `slices/NAME/report.html` |
 | `slice_export` | `stl2goo export --job ... --plan-hash H` | layers, print time, resin used; `slices/NAME/NAME.goo` |
+| `slice_profile` (not a job) | `stl2goo profiles [--printer ID \| --resin ID \| --new ID --from BASE --data JSON]` | the profile list, one profile, or the new resin (path, warnings) |
 
-Each tool runs as a job: it answers at once, and the result comes into the chat
+The first three run as jobs: it answers at once, and the result comes into the chat
 when it is done. The files stl2goo names come back as `[aicli file]` lines, so
 the page shows the renders and the report and offers the `.goo` for download.
 An stl2goo refusal (exit 2) is the tool's error, with the reason and the valid
@@ -20,7 +21,7 @@ options, so the model can choose again. The engine never calls a model.
 ```
 cd stl-slicer && perl Makefile.PL && make         # builds blib/ (XS)
 export AI_STL2GOO=$PWD/bin/stl2goo                # or put bin/ on the PATH
-# optional: export AI_STL2GOO_PROFILES=/path/to/profiles
+# optional: export AI_STL2GOO_PROFILES=/path/to/profiles   (default: <workspace>/slices/profiles)
 ```
 
 The tools are offered only when the program is found. Time limits:

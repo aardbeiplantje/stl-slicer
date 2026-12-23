@@ -46,8 +46,14 @@ lifted part), standing on the plate or lifting the part on a raft, then checks
 the supported part again. **M5 v0 (hollowing, drain holes)**: hollowing is
 always offered (solid against hollow resin in the report) and taken on `auto`
 when it saves enough; every closed cavity gets a drain and a vent hole, cut
-by the rasterizer; supports inside a hollow hold its inner roof. Next:
-profiles from datasheets and the calibration loop (PLAN.md §10).
+by the rasterizer; supports inside a hollow hold its inner roof. **M6 v0
+(resin profiles from datasheets)**: `stl2goo profiles --new ID --data JSON`
+makes a resin profile from a datasheet's values on top of a base resin, checks
+it against every printer and layer height, and marks its exposures "datasheet
+(not printed yet)"; plans with such a resin carry that risk. `STL2GOO_PROFILES`
+is a ':'-separated list of profile folders (new ones go to the first; the
+built-in ones always come last). A calibrated cantilever limit in a resin
+replaces the 3 mm default. Next: the calibration loop (PLAN.md §10).
 
 ## Build and use
 
@@ -66,6 +72,8 @@ bin/stl2goo export --job slices/plate --plan-hash HASH                    # slic
 bin/stl2goo info --stl model.stl
 bin/stl2goo decode --goo model.goo [--layers]
 bin/stl2goo profiles [--printer ID | --resin ID]
+bin/stl2goo profiles --new my-abs --from default --data '{"name":"My ABS","tds":"URL","density_g_ml":1.08,
+    "families":{"elegoo-saturn-4":{"layers":{"0.05":{"exposure_s":2.4}}}}}'   # or --data-file F, --replace
 ```
 
 A scene file sets per-part copies, rotation (degrees about x, then y, then z),
