@@ -60,3 +60,13 @@ t/tmp*/
 STLSlicer.c
 areas.csv
 out/
+
+# reference jobs (downloaded models and vendor-sliced files): never commit,
+# listed by name so they stay ignored if the patterns above change
+/Aztec Death Whistle.stl
+/Aztec Death Whistle.lys
+/Aztec_Death_Whistle.goo
+/stl2goo_whistle.goo
+/obj_1_Lina Maze Cover v2.step.stl
+/obj_2_Lina Maze v2.step.stl
+/kerst_puzzle_dooske.goo
