@@ -59,10 +59,16 @@ sub expect_items ($v, $plan) {
         push @e, sprintf("<b>%d supports inside the hollow</b> hold up its inner roof; they stay inside and cannot be seen. Nothing outside is supported.", $sp->{internal})
             if $sp->{internal} && $outside == 0;
         push @e, $sp->{lift_mm} > 0
-            ? sprintf("It is lifted %.1f mm off the plate on a raft of %.0f mm&sup2;, so the raft holds the plate, not the part. Take the raft off the plate, then snap or clip the supports off the part; the tips are %.1f mm and leave small dots on the side that faces down.", $sp->{lift_mm}, $sp->{raft_mm2}, 0.4)
+            ? sprintf("It is lifted %.1f mm off the plate on a raft of %.0f mm&sup2;, so the raft holds the plate, not the part. Take the raft off the plate, then snap or clip the supports off the part; the tips are %.1f mm and leave small dots on the side that faces down.", $sp->{lift_mm}, $sp->{raft_mm2}, $sp->{tip_d_mm} // 0.4)
             : $outside > 0 ? sprintf("It still stands on the plate on its own base (%.0f mm&sup2;); the supports stand on the plate next to it. Clip them off after washing; the tips leave small dots.", $m->{base_area_mm2})
             : sprintf("It stands directly on the plate on %.0f mm&sup2;; loosen it with a scraper held flat.", $m->{base_area_mm2});
         push @e, sprintf("<b>%d support(s) stand on the part itself</b> (no straight way down to the plate); they leave marks on the surface below them too.", $sp->{on_part}) if $sp->{on_part};
+        if (my $ct = $sp->{contacts}) {
+            push @e, sprintf("Every tip was checked on the exact surface (moved at most %.2f mm from the planning grid).", $ct->{max_snap_mm})
+                unless $ct->{no_contact} || $ct->{through_part};
+            push @e, sprintf("<b>%d tip(s) found no surface</b> right above them on the exact mesh and may end in air: look at the supports in the preview.", $ct->{no_contact}) if $ct->{no_contact};
+            push @e, sprintf("<b>%d support(s) pass through the part</b> on the way down and fuse into it there.", $ct->{through_part}) if $ct->{through_part};
+        }
         push @e, sprintf("The supports%s use about %.1f ml of resin.", ($sp->{lift_mm} > 0 ? ' and raft' : ''), $sp->{support_ml}) if $outside > 0;
     }
     if (my $h = $v->{prepared} && $v->{hollow}) {

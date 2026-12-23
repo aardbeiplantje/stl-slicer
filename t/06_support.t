@@ -29,7 +29,17 @@ is $r->{info}{on_part}, 0, '... all on the plate';
 ok !grep({ $_->{z_top} != 8 } @{ $r->{points} }), '... all touching the cap underside (z 8)';
 is $r->{check}{unsupported_mm2}, 0, '... nothing unsupported after';
 is $r->{check}{islands}, 0, '... no islands after';
+is $r->{info}{no_contact}, 0, '... every tip found the cap on the exact mesh';
+is $r->{info}{through_part}, 0, '... no shaft through the part';
 ok -s "$T/mush_sup.stl" > 84, '... the supported part is written';
+
+# a cap underside off the planning grid (z 8.3): the tips are moved onto it exactly
+write_stl("$T/mush3.stl", box_tris(8, 8, 0, 12, 12, 8.3), box_tris(0, 0, 8.3, 20, 20, 10.3));
+my $r3 = sup("$T/mush3.stl");
+ok $r3->{info}{points} > 0, "off-grid cap: $r3->{info}{points} supports";
+ok !grep({ abs($_->{z_top} - 8.3) > 1e-5 } @{ $r3->{points} }), '... every tip exactly on the underside (z 8.3)';
+ok $r3->{info}{snapped} > 0 && $r3->{info}{max_snap_mm} <= $r3->{info}{cell_mm} / 2 + 1e-9, "... moved at most half a cell ($r3->{info}{max_snap_mm} mm)";
+is $r3->{info}{no_contact}, 0, '... none in air';
 my $h1 = sha("$T/mush_sup.stl");
 sup("$T/mush.stl", out => "$T/mush_sup2.stl");
 is sha("$T/mush_sup2.stl"), $h1, '... byte-identical on a second run';

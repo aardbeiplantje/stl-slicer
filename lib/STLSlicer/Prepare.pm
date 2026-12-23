@@ -116,6 +116,9 @@ sub part ($stl, $cand, $params, $out_stl, %o) {
                 on_part => $i->{on_part} - $i->{internal}, internal => $i->{internal},
                 raft_mm2 => _r1($i->{raft_mm2}), cell_mm => _r2($i->{cell_mm}),
                 support_ml => _r2($r->{volume_mm3} / 1000 - $part_ml),
+                tip_d_mm => $so->{tip_d_mm},
+                contacts => { snapped => $i->{snapped}, max_snap_mm => _r2($i->{max_snap_mm}),
+                              no_contact => $i->{no_contact}, through_part => $i->{through_part} },
             };
         }
         if ($hollow) {

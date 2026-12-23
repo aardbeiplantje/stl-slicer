@@ -72,6 +72,94 @@ static int push_pt(ss_support_pt **pts, size_t *n, size_t *cap, ss_support_pt p,
     return 0;
 }
 
+/* ---- exact contacts ----
+ * The grid puts a tip at a cell boundary, up to half a cell from the real
+ * underside. A vertical ray through each tip finds the mesh surfaces at that
+ * (x, y): the tip moves to the underside nearest it (a face whose normal points
+ * down), an on-part foot to the top surface nearest it, and a surface between
+ * the two means the shaft would run through the part. Triangles are matched to
+ * points through the planning grid's cells, in a fixed order. */
+typedef struct { double best_t, best_b; int has_t, has_b; } snap_t;
+
+static int ray_z(const double *t, double x, double y, int flip, double *z, int *down) {
+    double x0 = t[0], y0 = t[1], x1 = t[3], y1 = t[4], x2 = t[6], y2 = t[7];
+    double a = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0);
+    if (a == 0) return 0;                                   /* vertical face */
+    double w0 = (x1 - x) * (y2 - y) - (x2 - x) * (y1 - y);
+    double w1 = (x2 - x) * (y0 - y) - (x0 - x) * (y2 - y);
+    double w2 = (x0 - x) * (y1 - y) - (x1 - x) * (y0 - y);
+    if (a > 0 ? (w0 < 0 || w1 < 0 || w2 < 0) : (w0 > 0 || w1 > 0 || w2 > 0)) return 0;
+    *z = (w0 * t[2] + w1 * t[5] + w2 * t[8]) / a;
+    *down = flip ? a > 0 : a < 0;                           /* normal z < 0: the underside */
+    return 1;
+}
+
+static int snap_contacts(const ss_mesh *m, ss_support_pt *pts, size_t np, double c, ss_support_info *info, char *err) {
+    double ox = info->origin_x, oy = info->origin_y, z0 = m->min[2];
+    int gw = (int)ceil((m->max[0] - ox) / c) + 2, gh = (int)ceil((m->max[1] - oy) / c) + 2;
+    int32_t *head = malloc((size_t)gw * gh * sizeof *head), *nxt = malloc(np * sizeof *nxt);
+    snap_t *sn = calloc(np, sizeof *sn);
+    if (!head || !nxt || !sn) { free(head); free(nxt); free(sn); snprintf(err, SS_ERRLEN, "out of memory (support contacts)"); return -1; }
+    for (size_t q = 0; q < (size_t)gw * gh; q++) head[q] = -1;
+    for (size_t i = np; i-- > 0;) {                          /* lists in point order */
+        int px = (int)floor((pts[i].x - ox) / c), py = (int)floor((pts[i].y - oy) / c);
+        px = px < 0 ? 0 : px >= gw ? gw - 1 : px;
+        py = py < 0 ? 0 : py >= gh ? gh - 1 : py;
+        size_t q = (size_t)py * gw + px;
+        nxt[i] = head[q]; head[q] = (int32_t)i;
+    }
+    int flip = ss_mesh_volume(m) < 0;
+    for (int pass = 0; pass < 2; pass++) {
+        for (size_t k = 0; k < m->ntri; k++) {
+            const double *t = m->v + k * 9;
+            double bx0 = fmin(t[0], fmin(t[3], t[6])), bx1 = fmax(t[0], fmax(t[3], t[6]));
+            double by0 = fmin(t[1], fmin(t[4], t[7])), by1 = fmax(t[1], fmax(t[4], t[7]));
+            int u0 = (int)floor((bx0 - ox) / c), u1 = (int)floor((bx1 - ox) / c);
+            int v0 = (int)floor((by0 - oy) / c), v1 = (int)floor((by1 - oy) / c);
+            u0 = u0 < 0 ? 0 : u0; v0 = v0 < 0 ? 0 : v0;
+            u1 = u1 >= gw ? gw - 1 : u1; v1 = v1 >= gh ? gh - 1 : v1;
+            for (int v = v0; v <= v1; v++) for (int u = u0; u <= u1; u++)
+                for (int32_t i = head[(size_t)v * gw + u]; i >= 0; i = nxt[i]) {
+                    ss_support_pt *s = &pts[i];
+                    double z; int down;
+                    if (!ray_z(t, s->x, s->y, flip, &z, &down)) continue;
+                    z -= z0;
+                    if (pass == 0) {
+                        if (down && fabs(z - s->z_top) <= c && (!sn[i].has_t || fabs(z - s->z_top) < fabs(sn[i].best_t - s->z_top)
+                                                                || (fabs(z - s->z_top) == fabs(sn[i].best_t - s->z_top) && z < sn[i].best_t))) {
+                            sn[i].best_t = z; sn[i].has_t = 1;
+                        }
+                        if (s->on_part && !down && fabs(z - s->z_base) <= c && (!sn[i].has_b || fabs(z - s->z_base) < fabs(sn[i].best_b - s->z_base)
+                                                                                || (fabs(z - s->z_base) == fabs(sn[i].best_b - s->z_base) && z > sn[i].best_b))) {
+                            sn[i].best_b = z; sn[i].has_b = 1;
+                        }
+                    } else if (z > s->z_base + 0.05 && z < s->z_top - 0.05) {
+                        sn[i].has_b |= 2;                       /* a surface between foot and tip */
+                    }
+                }
+        }
+        if (pass == 0) {
+            for (size_t i = 0; i < np; i++) {
+                ss_support_pt *s = &pts[i];
+                if (sn[i].has_t) {
+                    double d = fabs(sn[i].best_t - s->z_top);
+                    if (d > 1e-9) { info->snapped++; if (d > info->max_snap_mm) info->max_snap_mm = d; }
+                    s->z_top = sn[i].best_t;
+                } else info->no_contact++;
+                if (sn[i].has_b) {
+                    double d = fabs(sn[i].best_b - s->z_base);
+                    if (d > 1e-9) { info->snapped++; if (d > info->max_snap_mm) info->max_snap_mm = d; }
+                    s->z_base = sn[i].best_b;
+                }
+                sn[i].has_b = 0;
+            }
+        }
+    }
+    for (size_t i = 0; i < np; i++) if (sn[i].has_b & 2) info->through_part++;
+    free(head); free(nxt); free(sn);
+    return 0;
+}
+
 int ss_support_plan(const ss_mesh *m0, const ss_support_opts *o, ss_support_pt **pts_out,
                     ss_support_info *info, char *err) {
     memset(info, 0, sizeof *info);
@@ -314,6 +402,7 @@ int ss_support_plan(const ss_mesh *m0, const ss_support_opts *o, ss_support_pt *
             if (bad) goto done;
         }
     }
+    if (np && snap_contacts(m0, pts, np, c, info, err)) goto done;
     info->npts = np;
     *pts_out = pts; pts = NULL;
     rc = 0;

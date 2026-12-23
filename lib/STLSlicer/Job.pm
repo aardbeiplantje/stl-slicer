@@ -226,6 +226,10 @@ sub plan (%o) {
             push @risks, map { "part $i: $_" } @{ $use->{risks} };
             push @risks, sprintf("part %d: %d support(s) stand on the part itself and leave marks there", $i, $s->{supports}{on_part})
                 if $s && $s->{clean} && $s->{supports} && $s->{supports}{on_part};
+            if ($s && $s->{clean} && $s->{supports} && (my $ct = $s->{supports}{contacts})) {
+                push @risks, sprintf("part %d: %d support tip(s) found no underside within a grid cell on the exact mesh; they may end in air", $i, $ct->{no_contact}) if $ct->{no_contact};
+                push @risks, sprintf("part %d: %d support(s) pass through the part on their way down; they fuse into it there", $i, $ct->{through_part}) if $ct->{through_part};
+            }
         }
         push @vparts, { part => $i, copy => $in->{copy}, stl => $in->{stl}, (defined $in->{name} ? (name => $in->{name}) : ()),
                         orient => $j->{id}, label => $j->{label}, rotate => $in->{rotate}, at => [map { 0 + sprintf('%.4f', $_) } @{ $in->{at} }],

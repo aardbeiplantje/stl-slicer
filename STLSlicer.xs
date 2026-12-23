@@ -386,6 +386,8 @@ _prepare(stl, rotation, opts, oopts, out_stl)
     }
     hv_stores(ih, "cell_mm", newSVnv(info.cell_mm));
     hv_stores(ih, "points", newSViv((IV)info.npts));
+    hv_stores(ih, "snapped", newSViv(info.snapped)); hv_stores(ih, "max_snap_mm", newSVnv(info.max_snap_mm));
+    hv_stores(ih, "no_contact", newSViv(info.no_contact)); hv_stores(ih, "through_part", newSViv(info.through_part));
     hv_stores(ih, "island", newSViv(info.by_reason[1])); hv_stores(ih, "cantilever", newSViv(info.by_reason[2]));
     hv_stores(ih, "shallow", newSViv(info.by_reason[3])); hv_stores(ih, "base", newSViv(info.by_reason[4]));
     hv_stores(ih, "peel", newSViv(info.by_reason[5]));

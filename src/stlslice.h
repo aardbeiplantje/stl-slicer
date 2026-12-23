@@ -185,6 +185,11 @@ typedef struct {
     int    by_reason[6];
     int    on_part, internal;
     double raft_mm2;
+    /* exact contacts (a vertical ray through each tip on the mesh, after the grid plan) */
+    int    snapped;         /* tips and feet moved onto the mesh surface */
+    double max_snap_mm;     /* the largest such move */
+    int    no_contact;      /* tips with no underside within a cell: they would end in air */
+    int    through_part;    /* supports whose shaft would pass through the part */
 } ss_support_info;
 void ss_support_opts_default(ss_support_opts *o);
 /* plan for m (already rotated; any position: the frame is m's own, shifted so
