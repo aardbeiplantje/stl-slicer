@@ -8,7 +8,10 @@ use File::Basename qw(dirname);
 # profile directories: dir => '...' or STL2GOO_PROFILES (a ':'-separated list,
 # first match wins; new profiles go to the first), then the built-in ones
 sub new ($class, %o) {
-    my $builtin = File::Spec->catdir(dirname(File::Spec->rel2abs(__FILE__)), File::Spec->updir, File::Spec->updir, 'profiles');
+    # the repo's profiles/, from lib/STLSlicer/ or from blib/lib/STLSlicer/ after make
+    my $here = dirname(File::Spec->rel2abs(__FILE__));
+    my ($builtin) = grep { -d } map { File::Spec->catdir($here, (File::Spec->updir) x $_, 'profiles') } 2, 3;
+    $builtin //= File::Spec->catdir($here, File::Spec->updir, File::Spec->updir, 'profiles');
     my @dirs = grep { length } split m/:/, ($o{dir} // $ENV{STL2GOO_PROFILES} // '');
     push @dirs, $builtin unless grep { File::Spec->rel2abs($_) eq File::Spec->rel2abs($builtin) } @dirs;
     return bless { dirs => \@dirs }, $class;
@@ -184,14 +187,21 @@ sub new_resin ($self, $id, %o) {
             };
         }
     }
+    my $path = $self->save_resin($id, $new);
+    return { id => $id, path => $path, base => $base_id, profile => $new, warnings => \@warn, changed => [sort keys %$data] };
+}
+
+# write a resin profile to the first profile folder (it then hides one of the same id further down the list)
+sub save_resin ($self, $id, $obj) {
+    die { reason => "profile id must be a lower-case word: '$id'" } unless _id_ok($id);
     my $dir = File::Spec->catdir($self->dir, 'resins');
     require File::Path; File::Path::make_path($dir) unless -d $dir;
     my $path = File::Spec->catfile($dir, "$id.json");
     open my $fh, '>:raw', "$path.tmp" or die { reason => "cannot write $path: $!" };
-    print $fh JSON::PP->new->canonical->pretty->encode($new);
+    print $fh JSON::PP->new->canonical->pretty->encode($obj);
     close $fh or die { reason => "cannot write $path: $!" };
     rename "$path.tmp", $path or die { reason => "cannot write $path: $!" };
-    return { id => $id, path => $path, base => $base_id, profile => $new, warnings => \@warn, changed => [sort keys %$data] };
+    return $path;
 }
 
 # params() for a resin object that is not on disk yet

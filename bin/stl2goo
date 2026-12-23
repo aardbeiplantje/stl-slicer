@@ -37,6 +37,8 @@ usage:
   stl2goo info --stl FILE
   stl2goo decode --goo FILE [--layers]
   stl2goo profiles [--printer ID] [--resin ID]
+  stl2goo calibrate [--printer ID] [--resin ID] [--layer MM] [--dir DIR] [--name NAME]
+  stl2goo calibrate --job DIR --survived '{"cantilever_mm":4,"pin_d_mm":0.5,"hole_d_mm":0.8,"plate":"ok","notes":"..."}'
   stl2goo profiles --new ID [--from RESIN] (--data JSON | --data-file FILE) [--replace]
 
   defaults: --printer elegoo-saturn-4 --resin default, the resin's first
@@ -320,9 +322,31 @@ sub cmd_profiles (@args) {
     out({ dir => $prof->dir, dirs => [$prof->dirs], printers => [$prof->list('printers')], resins => [$prof->list('resins')] });
 }
 
+sub cmd_calibrate (@args) {
+    my %o = (printer => 'elegoo-saturn-4', resin => 'default', dir => 'slices');
+    GetOptionsFromArray(\@args, \%o, 'printer=s', 'resin=s', 'layer=f', 'dir=s', 'name=s', 'created=s',
+                        'job=s', 'survived=s', 'date=s') or usage();
+    require STLSlicer::Calibrate;
+    my $prof = profiles_or_refuse();
+    if (defined $o{job}) {
+        refuse('--survived JSON is required with --job (what the photo shows)', ['{"cantilever_mm":4,"pin_d_mm":0.5,"hole_d_mm":0.8,"plate":"ok"}'])
+            unless defined $o{survived};
+        my $s = eval { JSON::PP->new->decode($o{survived}) } // refuse('--survived is not valid JSON');
+        refuse("--date must be YYYY-MM-DD") if defined $o{date} && $o{date} !~ m/\A\d{4}-\d\d-\d\d\z/;
+        my $r = with_refusal(sub { STLSlicer::Calibrate::apply(job => $o{job}, survived => $s, profiles => $prof, date => $o{date}) });
+        print STDERR "stl2goo: warning: $_\n" for @{ $r->{warnings} };
+        out({ ok => JSON::PP::true, %$r, files => [$r->{report}] }); return;
+    }
+    my $p = with_refusal(sub { $prof->params($o{printer}, $o{resin}, $o{layer}) });
+    my $r = with_refusal(sub { STLSlicer::Calibrate::make(dir => $o{dir}, name => $o{name}, printer => $o{printer}, resin => $o{resin},
+                                                          params => $p, created => do { require STLSlicer::Job; STLSlicer::Job::_created(\%o) }) });
+    out({ ok => JSON::PP::true, %$r, files => [$r->{report}, $r->{goo}] });
+}
+
 my $cmd = shift @ARGV // usage();
 my %cmds = (slice => \&cmd_slice, orient => \&cmd_orient, inspect => \&cmd_inspect, plan => \&cmd_plan, export => \&cmd_export,
-            replay => \&cmd_replay, info => \&cmd_info, decode => \&cmd_decode, profiles => \&cmd_profiles);
+            replay => \&cmd_replay, info => \&cmd_info, decode => \&cmd_decode, profiles => \&cmd_profiles,
+            calibrate => \&cmd_calibrate);
 my $f = $cmds{$cmd} // do { usage() };
 eval { $f->(@ARGV); 1 } or do {
     my $e = $@; chomp $e;

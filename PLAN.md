@@ -21,11 +21,13 @@ Status: M1 done (STL → GOO works, not yet test-printed). Date: 2026-12-22.
 | 2026-12-22 | **M4 v0 (supports)** (§5.5): `src/support.c` plans tips layer by layer on a voxel grid (islands, cantilever beyond 3 mm, shallow overhangs over the flag limit, peel load of a lifted part) with a greedy cover, builds base cone + shaft + tip cone (12-sided, literal corner table) and a convex-hull raft as closed meshes that union with the part under the non-zero rule, and checks the supported part with the orientation measures on the same grid. `plan` (supports auto) tries the part on the plate first, then lifted 5 mm on a raft; the supported part is a binary STL in the job dir, its sha256 in the plan, checked by export. `auto` orientation falls back to the best candidate that needs supports. Report: how many supports and why, lift/raft, marks, resin. The maze cover with its relief kept up (+z cosmetic): tilted 45°, 8 supports, raft 680 mm², 0.8 ml, check clean, 3358 layers in 10 s, replay identical. The whistle as given: 0 supports. Whistle slice byte-identical to before. 221 tests. |
 | 2026-12-22 | **M5 v0 (hollowing, drain holes)** (§5.4): `src/hollow.c` erodes the part by the wall (2 mm) with an exact 3-D squared distance transform on a voxel grid; the cavity (pieces ≥ 1 ml) becomes an inward-facing voxel shell added to the mesh, so the non-zero rule removes it everywhere (slicing, checks, support planning) and supports inside it, which hold the inner roof, still print (flagged internal: no visible mark). Drain planning finds air that cannot reach the outside (the plate is a wall): a drain at the lowest layer and a vent at the highest, the shortest way through the wall, sides unless the part is lifted, not in front of a support; holes are cylinders the rasterizer cuts from each sub-row span (exact), also in the checks. Existing openings count (an open cup gets none). `plan`: hollow auto/yes/no, the offer (solid vs hollow ml) always in the report, auto when it saves ≥ 10 ml and a quarter; closed voids in the model get holes without hollowing. A 40×40×30 block: hollow, 15.3 ml instead of 48, 56 internal supports, 2 side holes, clean; sliced pixels checked (hole open, wall solid, cavity empty). The puzzle: maze stays solid (would save 2.2 ml), cover too thin. Whistle byte-identical. 251 tests. |
 | 2026-12-22 | **M6 v0 (resin profiles from datasheets)**: `stl2goo profiles --new ID [--from BASE] --data JSON|--data-file F [--replace]` merges a datasheet's values onto a base resin; only known keys, each within its limits, every printer and layer height validated as a job would use it; the result is written to the first profile folder. Datasheet exposures are marked `datasheet (not printed yet)`, warned on stderr, and a plan with such an exposure lists the risk. `STL2GOO_PROFILES` takes several folders (built-ins last). A resin's `support_model.cantilever_max_mm` (or `supports.cantilever_mm`) feeds the orientation and support checks; `hollow`/`drains`/`supports` blocks reach Prepare. aicli patch: `slice_profile` (list/show/new; new resins go to `slices/profiles` of the workspace), aicli test 87. 284 tests. |
+| 2026-12-23 | **M7 v0 (calibration plate)** (§8.4): `stl2goo calibrate [--printer --resin --layer]` generates a 70×34 mm plate (row A: posts with flat arms of 1–10 mm, the engine measures them as cantilevers up to 10 mm and no islands; row B: pins Ø 0.3–1.5 mm; row C: vertical holes Ø 0.5–2.5 mm cut by the rasterizer; a key block), slices it as it is (no supports) in about 1 s (400 layers at 0.03 mm, about 1h19m, 6.4 ml), byte-identical on re-run, and writes `calib.json` (every feature, its size and place) and `report.html` with a labelled SVG drawing and what to photograph. `calibrate --job D --survived JSON` takes thresholds (each must be a size on the plate, or none) and the plate result: ok writes `support_model.cantilever_max_mm`, `supports.tip_d_mm` (never below 0.4), `support_model.hole_min_d_mm`, marks the exposure `printed ok (calibration plate ...)` and appends to `calibration[]`; under/over change the exposure by +15 %/−13 %, adhesion the bottom exposure by +25 %, all marked not printed. A plate made with another exposure is refused. Profiles are written to the first profile folder. aicli: `slice_calibrate` (job), aicli test 107. 327 tests. |
 
 Next: apply the aicli patch and run the model eval (§8.5) on the user's
 machine; test prints of the re-sliced whistle, a supported part and a hollow
-part; print the calibration plate for a datasheet resin; then M7 (the
-calibration loop).
+part; print the calibration plate (`stl2goo calibrate`) for the default
+resin to check the loop end to end; then parallel slicing and the M4/M5
+open items.
 
 ## 1. Goal
 
@@ -569,7 +571,7 @@ result when the child ends, and the files they write are offered on the page.
 | `slice_plan` | `job`, per part: `orientation`, `cosmetic[]`, `keep_clear[]`, `hollow` (auto/yes/no), `wall_mm`, `drains[]`, `supports` (auto/none/presupported), `notes` (the model's rationale for the report); plate: `layout` (auto, or `at` per part) | hollow, drains, supports, verify, report | numbers, risks, `report.html`, `plan_hash` |
 | `slice_export` | `job`, `plan_hash` | encode GOO and previews | `name.goo`, size, time, resin |
 | `slice_profile` | `action` (list/printer/resin/new), `id`, `from`, `data` (JSON), `replace` | profile listing, one profile, or a new resin: stl2goo validates every value and every printer/layer before it writes (built: not a job) | the refusal with its options, or the stored profile and warnings |
-| `slice_calibrate` | `printer`, `resin`, `layer_mm`, or `job` + `survived` (after the photo) | make the calibration plate, or write the measured constants | `calib.goo`, or a profile diff |
+| `slice_calibrate` | `printer`, `resin`, `layer`, or `job` + `cantilever_mm`, `pin_d_mm`, `hole_d_mm`, `plate`, `notes` (after the photo) | make the calibration plate, or write the measured constants (built: a job) | the plate's `.goo` and report, or the changes written to the resin |
 
 Tool code in aicli (confirmed against aicli `main` b5ca85e): each tool is a
 row in `$tools::TOOLS` with `job => 1`, plus a handler named after its tag
@@ -769,6 +771,13 @@ general VLMs.
    thicker bottom layers (firmware test), adaptive lift, reading the TDS PDF
    (the model reads it and passes the values).
 8. **M7 – calibration loop**: generated plate, photo reading, profile update.
+   **v0 done 2026-12-23**: the plate (arms, pins, holes), its drawing,
+   thresholds from the photo, the profile update and exposure steps, aicli
+   `slice_calibrate`. Open: arms at several overhang angles, islands of
+   increasing area, an exposure matrix (per-layer exposure bands or grey
+   levels), XY/hole compensation from measured sizes, a per-release plate
+   (Ultra tilt), and using `hole_min_d_mm` to warn about designed holes that
+   will close.
 9. **M8 – HIP helper**, memory budget next to inference, CPU/GPU equivalence.
 10. **M9 – more printers** (other GOO machines as profiles, then other
     encoders such as CTB behind the same interface), optional MCP wrapper,

@@ -53,7 +53,14 @@ it against every printer and layer height, and marks its exposures "datasheet
 (not printed yet)"; plans with such a resin carry that risk. `STL2GOO_PROFILES`
 is a ':'-separated list of profile folders (new ones go to the first; the
 built-in ones always come last). A calibrated cantilever limit in a resin
-replaces the 3 mm default. Next: the calibration loop (PLAN.md §10).
+replaces the 3 mm default. **M7 v0 (calibration plate)**: `stl2goo
+calibrate` makes a plate per resin and layer height (arms 1–10 mm, pins
+0.3–1.5 mm, holes 0.5–2.5 mm, a key block) with a labelled drawing; after
+the print, `calibrate --job ... --survived JSON` (read from the photo by the
+model, confirmed by the user) writes the cantilever limit, the tip diameter
+and the smallest open hole into the resin profile and marks the exposure
+printed, or changes the exposure for a new plate when it printed wrong.
+Next: test prints, the model eval, parallel slicing (PLAN.md §10).
 
 ## Build and use
 
@@ -72,6 +79,8 @@ bin/stl2goo export --job slices/plate --plan-hash HASH                    # slic
 bin/stl2goo info --stl model.stl
 bin/stl2goo decode --goo model.goo [--layers]
 bin/stl2goo profiles [--printer ID | --resin ID]
+bin/stl2goo calibrate --resin my-abs --layer 0.05 --dir slices            # slices/calib-my-abs-0.05/
+bin/stl2goo calibrate --job slices/calib-my-abs-0.05 --survived '{"cantilever_mm":4,"pin_d_mm":0.5,"hole_d_mm":0.8,"plate":"ok"}'
 bin/stl2goo profiles --new my-abs --from default --data '{"name":"My ABS","tds":"URL","density_g_ml":1.08,
     "families":{"elegoo-saturn-4":{"layers":{"0.05":{"exposure_s":2.4}}}}}'   # or --data-file F, --replace
 ```

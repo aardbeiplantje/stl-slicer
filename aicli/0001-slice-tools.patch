@@ -1,37 +1,40 @@
-From f5c194fdb23e4f4e47a14a4d1d9e3afeecd8214d Mon Sep 17 00:00:00 2001
+From 99ff2064300acb1e35cf0faf65eab8d7bca614ee Mon Sep 17 00:00:00 2001
 From: Tim Aerts <aardbeiplantje@gmail.com>
 Date: Tue, 22 Dec 2026 21:38:36 +0100
-Subject: [PATCH] slice tools: slice_inspect, slice_plan, slice_export run
- stl2goo as jobs; slice_profile
+Subject: [PATCH] slice tools: slice_inspect, slice_plan, slice_export,
+ slice_calibrate run stl2goo as jobs; slice_profile
 
-slice_profile lists and shows the printer and resin profiles and makes a new
-resin profile from a datasheet's values (checked by stl2goo). New profiles are
-kept in slices/profiles of the workspace unless AI_STL2GOO_PROFILES is set.
+slice_calibrate makes a resin's calibration plate and, after the user's photo,
+gives stl2goo what survived. slice_profile lists and shows the printer and
+resin profiles and makes a new resin profile from a datasheet's values. New
+and calibrated profiles are kept in slices/profiles of the workspace unless
+AI_STL2GOO_PROFILES is set.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- AGENTS.md           |   3 +
- README.md           |   6 +-
+ AGENTS.md           |   4 +
+ README.md           |   7 +-
  ai.pl               |  13 +++
- ai.pm               | 220 ++++++++++++++++++++++++++++++++++++++++++++
- t/206_slice_tools.t | 198 +++++++++++++++++++++++++++++++++++++++
- 5 files changed, 439 insertions(+), 1 deletion(-)
+ ai.pm               | 269 ++++++++++++++++++++++++++++++++++++++++++++
+ t/206_slice_tools.t | 230 +++++++++++++++++++++++++++++++++++++
+ 5 files changed, 522 insertions(+), 1 deletion(-)
  create mode 100644 t/206_slice_tools.t
 
 diff --git a/AGENTS.md b/AGENTS.md
-index e312b95..7fa5148 100644
+index e312b95..a3ace00 100644
 --- a/AGENTS.md
 +++ b/AGENTS.md
-@@ -856,6 +856,8 @@ How they run:
+@@ -856,6 +856,9 @@ How they run:
  | models, model | `models`: `all_models()` and `model_about()` (what each model is: the `kind` of the list, kept in `%MODEL_KIND` by `fetch_models()`, else its capabilities; the tool that uses a generator's model) (`fetch_models()` of every provider: Anthropic pages its list, `after_id`), the filter as a regex on the ids, the context from `MODEL_CONTEXT`; `model`: a choice must be in the list (`resolve_model()`, which also takes a unique part of the id), then it waits in `$PENDING_MODEL` and `apply_pending_model()` (at the start of `chat_completion()`) calls `set_model()`, which writes the session's model and provider files and emits a `model` event. Both are main chat only (`available` is false for sub-agents): a sub-agent cannot wait for the list, and does not switch the model. A model that is not a chat model (`chat_model_error()`) is refused by `model` and `set_model()` (the page, `/model`), and the page's choices (`ui::_models_data`) leave it out |
  | devel | a probe per language in `%DEVEL_PROFILE`: `perl` reads the `$VERSION` of each `.pm` under `@INC` (nothing is loaded), `bash` looks at the PATH, the others run their list tool (`python3`, `luarocks`, `pkg-config`) through `_run`; the list is cached per process in `%DEVEL_CACHE`, and a missing program is an answer, not an error. The count is of entries: the first line of a list with `header` (python's and perl's version) is not one, a line matching the profile's `absent` (bash's "not on the PATH") is shown but not counted, and the count names the unit (`unit`: packages, modules, rocks, programs). The system prompt does not carry it, the model asks |
  | convert | ImageMagick (`magick` or `convert`, `_magick()`) in a forked child through `_run` (`_magick_run`, `_magick_args`): the colour (`gray`, `sepia`) is `-colorspace Gray` or `-sepia-tone 80%`, given only when asked for; the output goes to `free_name()`'s next name when that one is taken, and the result is `wrote NAME: converted ...`; a list, no shell, the input checked by its first bytes (`_picture_ok()`), the output written to a temp name and renamed when it worked, `_changing(..., binary => 1)` for the journal. Works for sub-agents too (a job). Its child's limit is its own (`timeout => 600` in its row, `AI_CONVERT_TIMEOUT`), not `AI_TOOL_TIMEOUT` |
 +| slice_inspect, slice_plan, slice_export | stl2goo (`_stl2goo()`: `AI_STL2GOO`, else `_program('stl2goo')`) in a forked child through `_run` (`_stl2goo_run`), in the workspace, with `STL2GOO_PROFILES` set in the child only (`AI_STL2GOO_PROFILES`, else the workspace's `slices/profiles`); jobs (`timeout` 900, 900 and 3600). Every path goes through `_path()` and is made absolute (`_slice_path`); a job is a name in `slices/` or a folder with a `job.json` (`_slice_job`). The arguments are checked before anything runs (ids, sides, `supports`, `hollow`, the 16 hex digits of a plan_hash); slice_plan's fields become stl2goo's choices JSON (or the model's `choices` object as it is). stl2goo prints one JSON object: the result is it, compact, without its `files`, plus an `[aicli file]` line per file (renders, report, .goo; offered by `offered_files`). Its exit 2 is a refusal: the error is the reason and the options. The engine never calls a model: the judgement is the model's, between the steps |
++| slice_calibrate | `_stl2goo_run('calibrate', ...)`, a job (`timeout` 900): without `job` it makes the plate in `slices/` (`--printer/--resin/--layer` checked first); with `job` (a folder with `calib.json`) the thresholds and the plate result become `--survived` JSON (sizes are numbers or `none`, plate is ok/under/over/adhesion; stl2goo checks each is on the plate) |
 +| slice_profile | `_stl2goo_run('profiles', ...)`, not a job (`timeout` 60): list, show a printer or resin, or `--new ID --from BASE --data JSON [--replace]` for a resin from a datasheet; the action, ids and the data's JSON are checked first, stl2goo checks every value against the profiles' limits and writes the new resin in the first profile folder |
  | grep | `_run` → `exec grep -rn -e <pattern> -- <path>` |
  | bash | temp file, `_run` → `exec bash <file>`; on the web page the workspace's pictures and sounds (`workspace_pictures()`) are looked at before and after the call, and the new or changed ones (`picture_changes()`) are added to the result as `[aicli file] NAME` lines (the model sees them; `result_files()`, `without_result_files()`), offered like the other files with their `file_version()`. Any tool's result may name files so (a `perl` call that prints the lines, a job's text): `tools::offered_files()` offers each one that is a file of the workspace (`_offer_rel`: where it leads, `_resolve`; not out of it, once, in order), and every display drops the lines |
  | perl | `_run` → `eval` in package `aicli::tool`, or `Safe->reval` (`AI_PERL_SAFE`) |
-@@ -1113,6 +1115,7 @@ Other APIs are reached through an OpenAI compatible gateway, such as LiteLLM or
+@@ -1113,6 +1116,7 @@ Other APIs are reached through an OpenAI compatible gateway, such as LiteLLM or
  | `t/194_qr_totp.t` | the QR login's second step: `qr/new` is 403 for an account with no TOTP (no ticket kept), 200 for one with it; redeem without a code or with a wrong one is 401 and uses the ticket up; the right code gives the phone its session; a code step is used once; an account that lost its TOTP is refused (403) and keeps the ticket; five wrong codes make the throttle's 429 with Retry-After and keep the ticket, which works after the wait. Skipped unless the accounts `daemon` and `nobody` exist |
  | `t/201_totp_crypt.t` | the encrypted two-step secrets file: the key (64 hex digits), seal and open (a new IV each time, the MAC refuses a changed byte, a wrong or missing key opens nothing and seals nothing), the file's bytes (IV, ciphertext, MAC), the logins refused while the file cannot be opened, a file in clear encrypted at the start (and left alone without the key), its RFC code still checked after that, and the default token lifetime (seven days) |
  | `t/203_job_timeout.t` | the time limit of a job tool's child (`tools::tool_timeout`): `convert` runs a stand-in that sleeps 2 s past AI_TOOL_TIMEOUT=1 under the tool's 10 s (the chat's job and a sub-agent's call), AI_CONVERT_TIMEOUT wins over the row and stops it with the timeout as its reason, 0 is no limit, a value that is no number is not taken; bash keeps AI_TOOL_TIMEOUT (AI_BASH_TIMEOUT is not read); `_run`'s own `timeout` option (1 s, 0 for none, in the job it hands back) |
@@ -40,7 +43,7 @@ index e312b95..7fa5148 100644
  | `t/198_totp_setup.t` | the two-step login set up on the page (auth.pl): `GET /auth/me` (401 without a login; `totp` and `fresh` by the account and the sign-in's age, `AI_AUTH_FRESH`); `POST /auth/totp/setup` (401 without a login, 403 for a sign-in that is not recent, 409 when the account has a second step; the secret, its otpauth link and QR code, `Cache-Control: no-store`; nothing kept before the code); `POST /auth/totp/confirm` (401 without a login, 403 for an old sign-in even with the right code, 400 with no set-up under way or one of ten minutes and more, 401 for a wrong code (kept nothing, still under way), 401 for five digits, 200 for the app's code: the secret kept at 0600, the QR login then works, 409 after) |
  | `t/197_login_providers.t` | the login page's sign-in buttons: `GET /auth/providers` says which of Google and GitHub are set up (none, one, both: `true` only for a sign-in with its client ID, secret and redirect), no secret or client ID in the answer, answered without a login; the page's buttons and divider start hidden, its script shows the ones the server sets up, and no answer means no buttons; nginx's `/auth/` has no login gate |
 diff --git a/README.md b/README.md
-index c5607f5..e629e69 100644
+index c5607f5..54040b6 100644
 --- a/README.md
 +++ b/README.md
 @@ -302,7 +302,7 @@ WRITE_edf5
@@ -48,20 +51,21 @@ index c5607f5..e629e69 100644
  or `[WRITE_edf5 ERROR_9a78 ... ERROR_9a78]`. In native mode it is a tool message.
  
 -The slow tools (`convert`, `generate_image`, `speech`, `generate_audio`, `generate_3d`) are jobs: the call answers the job's id at once, and the result comes into the chat when the job is done. Several run at once (`AI_MAX_JOBS`, 8 by default). `job` lists them and cancels one (an HTTP job's transfer is stopped, a running 3D model is cancelled in its service). The page's jobs panel has the running jobs, and the archived ones (ok, exited badly, or stopped); a click opens a job's detail: its input, its output, its stats and its files. A session keeps its jobs in its directory, so they are there after aicli restarts; a revert takes the jobs of the reverted exchange out. A job still running when aicli ends is stopped; a running 3D model is cancelled in its service then, since nothing would collect its model.
-+The slow tools (`convert`, `slice_inspect`, `slice_plan`, `slice_export`, `generate_image`, `speech`, `generate_audio`, `generate_3d`) are jobs: the call answers the job's id at once, and the result comes into the chat when the job is done. Several run at once (`AI_MAX_JOBS`, 8 by default). `job` lists them and cancels one (an HTTP job's transfer is stopped, a running 3D model is cancelled in its service). The page's jobs panel has the running jobs, and the archived ones (ok, exited badly, or stopped); a click opens a job's detail: its input, its output, its stats and its files. A session keeps its jobs in its directory, so they are there after aicli restarts; a revert takes the jobs of the reverted exchange out. A job still running when aicli ends is stopped; a running 3D model is cancelled in its service then, since nothing would collect its model.
++The slow tools (`convert`, `slice_inspect`, `slice_plan`, `slice_export`, `slice_calibrate`, `generate_image`, `speech`, `generate_audio`, `generate_3d`) are jobs: the call answers the job's id at once, and the result comes into the chat when the job is done. Several run at once (`AI_MAX_JOBS`, 8 by default). `job` lists them and cancels one (an HTTP job's transfer is stopped, a running 3D model is cancelled in its service). The page's jobs panel has the running jobs, and the archived ones (ok, exited badly, or stopped); a click opens a job's detail: its input, its output, its stats and its files. A session keeps its jobs in its directory, so they are there after aicli restarts; a revert takes the jobs of the reverted exchange out. A job still running when aicli ends is stopped; a running 3D model is cancelled in its service then, since nothing would collect its model.
  
  | Tool | What it does | How it runs |
  |------|--------------|-------------|
-@@ -333,6 +333,8 @@ The slow tools (`convert`, `generate_image`, `speech`, `generate_audio`, `genera
+@@ -333,6 +333,9 @@ The slow tools (`convert`, `generate_image`, `speech`, `generate_audio`, `genera
  | `ask_medical` | a medical question to a model the server lists with the capability `medical` (MedGemma): the question alone, no history and no tools, and a workspace picture with it when that model sees pictures (`vision`); the first medical model listed, or one named (a loose name such as `medgemma` is enough). It asks with thinking off (`AI_MEDICAL_THINKING`: off, on, low, medium, high), whatever the session's thinking is. Offered only when the list has a medical model and the chat's model is not one itself; not to sub-agents | the medical model's answer, in-process |
  | `translate` | a text translated by a model the server lists with the capability `translation` (TranslateGemma): the text alone, no history, no tools and thinking off, sent in TranslateGemma's own form (the text with its source and target language codes). The languages are codes (`nl`, `de-DE`, `pt_BR`) or English names (`Dutch`, `German (Germany)`); with no source (empty, `auto`) it goes as the instruction TranslateGemma's template writes, in a plain turn. The first translation model listed, or one named (a loose name such as `translategemma`). Offered only when the list has a translation model and the chat's model is not one itself; not to sub-agents | the translation, in-process |
  | `convert` | a picture converted with ImageMagick: a smaller size, a crop, a turn, another format by the output name (png, jpg, gif, webp, bmp, tif), the quality, and the colours: `gray` (black and white) or `sepia` (nothing else changes the colours). Metadata is removed. A file of the output name already there is kept: the picture goes to the first free name (`name-2.jpg`, ...). Only offered where ImageMagick is installed | ImageMagick in a forked child, no shell, with `ai/imagemagick/policy.xml` |
 +| `slice_inspect`, `slice_plan`, `slice_export` | a resin print (`.goo` for an Elegoo Saturn 4) from `.stl` files of the workspace, in three steps, each a job: `slice_inspect` makes the job folder `slices/NAME` with each part's orientations, scored and measured, and a picture of each; `slice_plan` takes the model's choices (an orientation per part, the sides to keep smooth, supports, hollowing, its notes), checks them and writes `slices/NAME/report.html` and, for a clean plan, a `plan_hash`; `slice_export` writes `slices/NAME/NAME.goo` for that hash only. The pictures, the report and the `.goo` are offered in the chat. A refusal names the reason and the valid options. Only offered where stl2goo (github.com/aardbeiplantje/stl-slicer) is installed: `AI_STL2GOO`, else on the PATH | stl2goo in a forked child, no shell; the paths checked in the workspace first |
++| `slice_calibrate` | a resin's calibration plate, a job: the first call makes `slices/calib-RESIN-LAYER` (the `.goo` and a report with a labelled drawing); after the user's photo, the model gives what survived (the longest whole arm, the thinnest standing pin, the smallest open hole, how the plate printed) and stl2goo writes the constants into the resin profile, or changes the exposure for a new plate | stl2goo in a forked child, no shell |
 +| `slice_profile` | the printer and resin profiles of the slice tools: list, show one, or a new resin profile from the values of a resin's datasheet on top of a base resin, checked against the printer's limits; a datasheet exposure is marked not printed yet. New ones are kept in `slices/profiles` (or `AI_STL2GOO_PROFILES`) | stl2goo in a forked child, no shell |
  | `qr_encode` | a text written as a QR code: a PNG in the workspace (the page shows it). The pixels per square (1 to 32, 8 by default) and the error correction (`L`, `M` (default), `Q`, `H`). Arguments after `--`, so a text starting with `-` is a text. A file of the name already there is kept (`qr-2.png`, ...). Only offered where `qrencode` is installed (the dev image has it) | qrencode in a forked child, no shell; written to a temp file, renamed when whole |
  | `qr_decode` | the text of the QR codes in a picture of the workspace (PNG, JPEG, GIF, BMP, TIFF), one per line. No code is an error, said as such. Only offered where `zbarimg` is installed (the `zbar-tools` package in the dev image) | zbarimg in a forked child, no shell; exit 4 (none found) is the answer "no code" |
  | `ocr` | the text in a picture of the workspace (PNG, JPEG, GIF, BMP, TIFF) read by Tesseract: printed text such as scans, screenshots and documents. The language is `eng` (the default), `nld`, `deu`, `fra`, or several joined with `+`; the page mode (0 to 13, 3 by default) tells how the page is laid out. Handwriting and poor photos are read badly: a vision model (the `image` tool) does better. Only offered where tesseract is installed (the dev image has it, with the English, Dutch, German and French data) | tesseract in a forked child, no shell; it writes its text to a temp file, which is read and removed |
-@@ -817,6 +819,8 @@ Environment variables, or `AI_...=value` lines in `~/.aicli/config`:
+@@ -817,6 +820,8 @@ Environment variables, or `AI_...=value` lines in `~/.aicli/config`:
  | `AI_AUDIO` | offer `generate_audio` (with `AI_AUDIO_URL`): `1` always, `0` never; unset, when the server's model list has a model with the capability `audio` | unset |
  | `AI_IMAGE_MAX` | largest picture the `image` tool sends, in bytes; a bigger one is made smaller (0 for no limit) | 5242880 |
  | `AI_CONVERT_MAX` | largest input of the `convert` tool, in bytes (0 for no limit) | 52428800 |
@@ -71,7 +75,7 @@ index c5607f5..e629e69 100644
  | `AI_IMAGE_TIMEOUT` | seconds to wait for a picture (the service makes one at a time; a qwen-image-1 job is given up on after this, and the service is asked to stop it) | 3600 |
  | `AI_IMAGE_POLL` | seconds between the state polls of a qwen-image-1 job, which is followed until its PNG is written | 5 |
 diff --git a/ai.pl b/ai.pl
-index 50e01bf..bfc0043 100644
+index 50e01bf..fc77f72 100644
 --- a/ai.pl
 +++ b/ai.pl
 @@ -1172,6 +1172,19 @@ no limit.
@@ -81,8 +85,8 @@ index 50e01bf..bfc0043 100644
 +=item B<AI_STL2GOO>
 +
 +The stl2goo program of the slice tools (B<slice_inspect>, B<slice_plan>,
-+B<slice_export>: a resin print from F<.stl> files; B<slice_profile>: its
-+profiles). Default: B<stl2goo> on the
++B<slice_export>: a resin print from F<.stl> files; B<slice_calibrate> and
++B<slice_profile>: its resins). Default: B<stl2goo> on the
 +PATH; without it the tools are not offered.
 +
 +=item B<AI_STL2GOO_PROFILES>
@@ -95,10 +99,10 @@ index 50e01bf..bfc0043 100644
  
  Use the raw F</v1/completions> endpoint with a prompt formatted here (for
 diff --git a/ai.pm b/ai.pm
-index 4954b9c..8d357da 100644
+index 4954b9c..a35c9a8 100644
 --- a/ai.pm
 +++ b/ai.pm
-@@ -6688,6 +6688,65 @@ EOb
+@@ -6688,6 +6688,84 @@ EOb
          # only where the ImageMagick program is installed
          available => sub {tools::_magick() ? 1 : 0},
      },
@@ -147,6 +151,25 @@ index 4954b9c..8d357da 100644
 +        required => ["job", "plan_hash"],
 +        available => sub {tools::_stl2goo() ? 1 : 0},
 +    },
++    slice_calibrate => {
++        job => 1,
++        timeout => 900, # AI_SLICE_CALIBRATE_TIMEOUT
++        description => "the calibration plate of a resin (once per resin and layer height): without job, stl2goo makes slices/calib-RESIN-LAYER with the plate's .goo and a report with a labelled drawing (arms 1-10 mm, pins 0.3-1.5 mm, holes 0.5-2.5 mm). The user prints it and sends one photo from above. Look at it (the image tool), then call again with job and what survived: the longest arm that is whole (and every shorter one), the thinnest pin that stands (and every thicker one), the smallest open hole (and every bigger one), each a size from the report or none, and how the plate printed: ok, under (soft or missing features), over (closed holes, bloated edges) or adhesion (the base came off the build plate). Tell the user what you read and let them confirm before you give it. stl2goo writes the constants into the resin profile (or, for a plate that printed wrong, changes the exposure for a new plate)",
++        syntax => "///SLICE_CALIBRATE_6b2e+EO_d41a+EO_3c97+EO_a58e+EO_17f0+EO_e2c3+EO_5d84+EO_9a1b+EO_c6e7+EO_40fd\n{{printer}}\nEO_d41a[LENGTH({{printer}})]\n{{resin}}\nEO_3c97[LENGTH({{resin}})]\n{{layer}}\nEO_a58e[LENGTH({{layer}})]\n{{job}}\nEO_17f0[LENGTH({{job}})]\n{{cantilever_mm}}\nEO_e2c3[LENGTH({{cantilever_mm}})]\n{{pin_d_mm}}\nEO_5d84[LENGTH({{pin_d_mm}})]\n{{hole_d_mm}}\nEO_9a1b[LENGTH({{hole_d_mm}})]\n{{plate}}\nEO_c6e7[LENGTH({{plate}})]\n{{notes}}\nEO_40fd[LENGTH({{notes}})]\nSLICE_CALIBRATE_6b2e",
++        properties  => {
++            "printer"       => {type => "string", description => "To make a plate: the printer profile; empty for elegoo-saturn-4"},
++            "resin"         => {type => "string", description => "To make a plate: the resin profile; empty for default"},
++            "layer"         => {type => "string", description => "To make a plate: the layer height in mm; empty for the resin's first"},
++            "job"           => {type => "string", description => "After the photo: the plate's job (calib-RESIN-LAYER, as the first call gave it); empty to make a plate"},
++            "cantilever_mm" => {type => "string", description => "After the photo: the longest arm (row A) that came out whole with every shorter one: 1, 2, 3, 4, 5, 6, 8, 10 or none"},
++            "pin_d_mm"      => {type => "string", description => "After the photo: the thinnest pin (row B) standing with every thicker one: 0.3, 0.4, 0.5, 0.6, 0.8, 1.0, 1.2, 1.5 or none"},
++            "hole_d_mm"     => {type => "string", description => "After the photo: the smallest open hole (row C) with every bigger one open: 0.5, 0.6, 0.8, 1.0, 1.2, 1.5, 2.0, 2.5 or none"},
++            "plate"         => {type => "string", description => "After the photo: ok, under, over or adhesion"},
++            "notes"         => {type => "string", description => "After the photo: what you saw, in a few sentences, for the report"},
++        },
++        required => [],
++        available => sub {tools::_stl2goo() ? 1 : 0},
++    },
 +    slice_profile => {
 +        timeout => 60, # AI_SLICE_PROFILE_TIMEOUT
 +        description => "the printer and resin profiles of the slice tools: list them, show one, or make a new resin profile from a resin's datasheet (the values you read in it, as JSON, on top of a base resin). stl2goo checks every value against the printer's limits; an exposure from a datasheet is marked not printed yet, and plans with it say so until the calibration plate printed. New profiles are kept in slices/profiles of the workspace (or AI_STL2GOO_PROFILES); give the id as resin to slice_inspect",
@@ -164,7 +187,7 @@ index 4954b9c..8d357da 100644
      qr_decode => {
          description => "read the QR codes in a picture of the workspace (PNG, JPEG, GIF, BMP or TIFF): the text each code holds, one per line. A picture with no QR code is an error. A small or blurred one can be read after a convert to a bigger size, or to gray",
          syntax => "///QR_DECODE_3b1e+EO_5a0c\n{{input}}\nEO_5a0c[LENGTH({{input}})]\nQR_DECODE_3b1e",
-@@ -8840,6 +8899,167 @@ sub convert_5d1a {
+@@ -8840,6 +8918,197 @@ sub convert_5d1a {
      return $run;
  }
  
@@ -320,6 +343,36 @@ index 4954b9c..8d357da 100644
 +                        (lc($replace) eq 'yes' ? '--replace' : ()));
 +}
 +
++# slice_calibrate: make the plate, or (with job) give what survived on the photo
++sub slice_calibrate_6b2e {
++    my ($t_args) = @_;
++    my ($printer, $resin, $layer, $job, $cant, $pin, $hole, $plate, $notes) = map {utils::trim($t_args->[$_] // '')} 0 .. 8;
++    if(length $job){
++        die "give printer, resin and layer to make a plate, or job with what survived, not both\n" if length $printer or length $resin or length $layer;
++        my $dir = _slice_path($job =~ m{/} ? $job : "slices/$job");
++        die "no calibration plate $dir (no calib.json): make it with slice_calibrate first\n" unless -f "$dir/calib.json";
++        die "plate is ok, under, over or adhesion: $plate\n" unless $plate =~ m/\A(?:ok|under|over|adhesion)\z/;
++        my %s = (plate => $plate);
++        for ([cantilever_mm => $cant], [pin_d_mm => $pin], [hole_d_mm => $hole]){
++            my ($k, $v) = @$_;
++            next unless length $v;
++            die "$k is a size from the report (a number) or none: $v\n" unless $v =~ m/\A(?:none|\d+(?:\.\d+)?)\z/;
++            $s{$k} = $v eq 'none' ? 'none' : 0 + $v;
++        }
++        $s{notes} = $notes if length $notes;
++        return _stl2goo_run('calibrate', '--job', $dir, '--survived', $::JSON->encode(\%s));
++    }
++    die "cantilever_mm, pin_d_mm, hole_d_mm and plate go with job (after the photo)\n" if grep {length} $cant, $pin, $hole, $plate;
++    die "the printer must be a profile id such as elegoo-saturn-4: $printer\n" if length $printer and $printer !~ m/\A[a-z0-9._-]{1,64}\z/;
++    die "the resin must be a profile id such as default: $resin\n" if length $resin and $resin !~ m/\A[a-z0-9._-]{1,64}\z/;
++    die "the layer must be from 0.01 to 0.2 mm: $layer\n" if length $layer and ($layer !~ m/\A\d*\.?\d+\z/ or $layer < 0.01 or $layer > 0.2);
++    my $slices = _slice_path("slices");
++    die "slices is not a folder: $slices\n" if -e $slices and !-d $slices;
++    mkdir($slices) or die "cannot make $slices: $!\n" unless -d $slices;
++    return _stl2goo_run('calibrate', '--dir', $slices, (length $printer ? ('--printer', $printer) : ()),
++                        (length $resin ? ('--resin', $resin) : ()), (length $layer ? ('--layer', $layer) : ()));
++}
++
 +# slice_export: the .goo of a clean plan
 +sub slice_export_e5b1 {
 +    my ($t_args) = @_;
@@ -334,10 +387,10 @@ index 4954b9c..8d357da 100644
  # and the list it gives is kept for the rest of the process.
 diff --git a/t/206_slice_tools.t b/t/206_slice_tools.t
 new file mode 100644
-index 0000000..5a78614
+index 0000000..e272eb5
 --- /dev/null
 +++ b/t/206_slice_tools.t
-@@ -0,0 +1,198 @@
+@@ -0,0 +1,230 @@
 +#!/usr/bin/perl
 +# the slice tools (slice_inspect, slice_plan, slice_export): stl2goo in a forked child, as a job. A stand-in program
 +# logs its arguments and answers JSON: the arguments, the files offered ([aicli file] lines), a refusal (exit 2, the
@@ -371,6 +424,7 @@ index 0000000..5a78614
 +plan) printf '{"ok":true,"clean":true,"plan_hash":"0123456789abcdef","files":["slices/cube/report.html"]}\n'; printf r > slices/cube/report.html ;;
 +export) printf '{"ok":true,"layers":10,"files":["slices/cube/cube.goo"]}\n'; printf g > slices/cube/cube.goo ;;
 +profiles) printf '{"ok":true,"resins":["default"]}\n' ;;
++calibrate) printf '{"ok":true,"files":["slices/calib-default-0.03/report.html"]}\n' ;;
 +esac
 +SH
 +
@@ -510,10 +564,36 @@ index 0000000..5a78614
 +    }
 +}
 +
++# 5c. slice_calibrate: make a plate, or give what survived
++{
++    fresh();
++    ok($tools::TOOLS->{slice_calibrate}{job}, "slice_calibrate is a job");
++    my ($res, $err) = exec_tool('slice_calibrate', 'SLICE_CALIBRATE_6b2e', ['', 'my-abs', '0.05', ('') x 6]);
++    is($err, undef, "make") or diag $err;
++    is_deeply(args_of(), ['calibrate', '--dir', "$ws/slices", '--resin', 'my-abs', '--layer', '0.05'], "make: the arguments");
++    mkdir "$ws/slices/calib-x"; write_file("$ws/slices/calib-x/calib.json", '{}');
++    ($res, $err) = exec_tool('slice_calibrate', 'SLICE_CALIBRATE_6b2e', ['', '', '', 'calib-x', '4', '0.5', 'none', 'ok', 'arms to 4 mm']);
++    is($err, undef, "apply") or diag $err;
++    is_deeply(args_of(), ['calibrate', '--job', "$ws/slices/calib-x", '--survived', '{"cantilever_mm":4,"hole_d_mm":"none","notes":"arms to 4 mm","pin_d_mm":0.5,"plate":"ok"}'], "apply: survived as JSON");
++    for my $bad (
++        [['', '', '', 'calib-x', '4', '', '', 'fine'], qr/plate is ok, under/],
++        [['', '', '', 'calib-x', 'long', '', '', 'ok'], qr/cantilever_mm is a size/],
++        [['', '', '', 'nope', '', '', '', 'ok'], qr/no calibration plate/],
++        [['x', '', '', 'calib-x', '', '', '', 'ok'], qr/not both/],
++        [['', '', '', '', '4'], qr/go with job/],
++        [['', '', '9'], qr/layer must be/],
++    ){
++        unlink "$ws/stub.log";
++        my (undef, $e) = exec_tool('slice_calibrate', 'SLICE_CALIBRATE_6b2e', [@{$bad->[0]}, ('') x (9 - @{$bad->[0]})]);
++        like($e // '', $bad->[1], "refused: @{$bad->[0]}");
++        ok(!-e "$ws/stub.log", "nothing ran");
++    }
++}
++
 +# 6. the real stl2goo: a 10 mm cube through inspect, plan and export
 +SKIP: {
 +    my $real = $ENV{STL2GOO};
-+    skip "STL2GOO is not set to stl-slicer's bin/stl2goo", 9 unless $real and -x $real;
++    skip "STL2GOO is not set to stl-slicer's bin/stl2goo", 12 unless $real and -x $real;
 +    fresh(PATH => $ENV{PATH}, AI_STL2GOO => $real);
 +    my @v = ([0,0,0],[10,0,0],[10,10,0],[0,10,0],[0,0,10],[10,0,10],[10,10,10],[0,10,10]);
 +    my @f = ([0,2,1],[0,3,2],[4,5,6],[4,6,7],[0,1,5],[0,5,4],[1,2,6],[1,6,5],[2,3,7],[2,7,6],[3,0,4],[3,4,7]);
@@ -533,6 +613,11 @@ index 0000000..5a78614
 +    ok(-f "$ws/slices/profiles/resins/my-abs.json", "kept in the workspace");
 +    ($res, $err) = exec_tool('slice_profile', 'SLICE_PROFILE_4d9a', ['new', 'my-abs', '', '{"name":"again"}', '']);
 +    like($err // '', qr/stl2goo refused: .*exists/, "an existing id is refused");
++    ($res, $err) = exec_tool('slice_calibrate', 'SLICE_CALIBRATE_6b2e', ['', 'my-abs', '0.05', ('') x 6]);
++    is($err, undef, "a calibration plate") or diag $err;
++    ($res, $err) = exec_tool('slice_calibrate', 'SLICE_CALIBRATE_6b2e', ['', '', '', 'calib-my-abs-0.05', '5', '0.4', '0.8', 'ok', '']);
++    is($err, undef, "what survived") or diag $err;
++    like(slurp("$ws/slices/profiles/resins/my-abs.json"), qr/"cantilever_max_mm" : 5/, "the constants in the workspace's profile");
 +}
 +
 +done_testing();
