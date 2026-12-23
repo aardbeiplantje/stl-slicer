@@ -818,8 +818,9 @@ general VLMs.
     `downloaded`).
     **v0 done 2026-12-23**: `design`/`accept` choices, the `vent` proposal
     for suction cups. Open: chamfers, a flat to stand on, thicker walls,
-    proposals that make a better orientation possible (re-ranking with the
-    change), and the aicli `slice_plan` description naming `design`/`accept`.
+    and proposals that make a better orientation possible (re-ranking with
+    the change). aicli 7d18404 names `design`/`accept` in the `slice_plan`
+    `choices` description (live after its next deploy).
 
 ## 11. Risks and mitigations
 | Risk | Mitigation |
