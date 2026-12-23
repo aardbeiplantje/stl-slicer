@@ -77,7 +77,7 @@ static int push_pt(ss_support_pt **pts, size_t *n, size_t *cap, ss_support_pt p,
  * The grid puts a tip at a cell boundary, up to half a cell from the real
  * underside. A vertical ray through each tip finds the mesh surfaces at that
  * (x, y): the tip moves to the underside nearest it (a face whose normal points
- * down), an on-part foot to the top surface nearest it, and a surface between
+ * down), an on-part foot to the first top surface under it, and a surface between
  * the two means the shaft would run through the part. Triangles are matched to
  * points through the planning grid's cells, in a fixed order. */
 typedef struct { double best_t, best_b; int has_t, has_b; } snap_t;
@@ -130,8 +130,9 @@ static int snap_contacts(const ss_mesh *m, ss_support_pt *pts, size_t np, double
                                                                 || (fabs(z - s->z_top) == fabs(sn[i].best_t - s->z_top) && z < sn[i].best_t))) {
                             sn[i].best_t = z; sn[i].has_t = 1;
                         }
-                        if (s->on_part && !down && fabs(z - s->z_base) <= c && (!sn[i].has_b || fabs(z - s->z_base) < fabs(sn[i].best_b - s->z_base)
-                                                                                || (fabs(z - s->z_base) == fabs(sn[i].best_b - s->z_base) && z > sn[i].best_b))) {
+                        /* the foot goes down to the first top surface under it: the grid found the part within the
+                           base radius, but on a curved floor the surface on the axis can be more than a cell lower */
+                        if (s->on_part && !down && z <= s->z_base + c && (!sn[i].has_b || z > sn[i].best_b)) {
                             sn[i].best_b = z; sn[i].has_b = 1;
                         }
                     } else if (z > s->z_base + 0.05 && z < s->z_top - 0.05) {

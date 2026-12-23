@@ -59,6 +59,19 @@ is $r->{info}{on_part}, $r->{info}{points}, '... standing on the base below (mar
 is $r->{check}{islands}, 0, '... the island is held';
 is $r->{points}[0]{z_base}, 2, '... the foot on the base top (z 2)';
 
+# a floating block above a 45 deg ramp: the grid finds the ramp within the foot radius, higher than on the
+# support's axis; the foot goes down to the ramp under the axis, not left in air (the lying maze cover)
+{
+    my @v = ([0,0,0],[20,0,0],[20,20,0],[0,20,0],[0,0,2],[20,0,22],[20,20,22],[0,20,2]);
+    my @f = ([0,2,1],[0,3,2],[4,5,6],[4,6,7],[0,1,5],[0,5,4],[1,2,6],[1,6,5],[2,3,7],[2,7,6],[3,0,4],[3,4,7]);
+    write_stl("$T/ramp.stl", (map { [map { $v[$_] } @$_] } @f), box_tris(4, 4, 30, 10, 10, 32));
+}
+$r = sup("$T/ramp.stl");
+ok $r->{info}{island} >= 1 && $r->{info}{on_part} == $r->{info}{points}, "ramp: $r->{info}{points} island supports on the ramp";
+is $r->{check}{islands}, 0, '... no islands (no foot in air)';
+ok !grep({ abs($_->{z_base} - (2 + $_->{x})) > 1e-6 } @{ $r->{points} }), '... every foot on the ramp under its axis'
+    or diag explain [map { [$_->{x}, $_->{z_base}] } @{ $r->{points} }];
+
 # lifted on a raft: tips under the whole bottom, the raft is the base
 $r = sup("$T/cube.stl", lift_mm => 5, out => "$T/cube_raft.stl");
 ok $r->{info}{base} > 0, "lifted cube: $r->{info}{base} base supports";
