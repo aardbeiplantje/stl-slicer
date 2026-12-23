@@ -68,6 +68,14 @@ sub _motion ($m, $waits, $what) {
     return \%r;
 }
 
+# rasterizer threads: STL2GOO_THREADS (1..64), default 4 so inference keeps the
+# rest of the machine; the .goo is the same for any count
+sub _threads () {
+    my $t = $ENV{STL2GOO_THREADS};
+    return 4 unless defined $t && $t =~ m/\A\d+\z/ && $t >= 1;
+    return $t > 64 ? 64 : 0 + $t;
+}
+
 # params($printer_id, $resin_id, $layer_mm) -> hashref for STLSlicer::slice_goo, or dies with {reason, options}
 sub params ($self, $printer_id, $resin_id, $layer_mm = undef) {
     my $pr = $self->printer($printer_id);
@@ -112,6 +120,7 @@ sub params ($self, $printer_id, $resin_id, $layer_mm = undef) {
         price_per_l => _num($rs->{price_per_l} // 0, 'price', 0, 10000),
         currency => $rs->{currency} // 'EUR',
         volume_in_mm3 => 1,
+        threads => _threads(),
     );
     # what the support, hollow and drain stages take from the resin (STLSlicer::Prepare)
     my %sup = %{ $rs->{supports} // {} };

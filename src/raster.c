@@ -37,14 +37,14 @@ struct ss_raster {
     double last_z;
 };
 
-static const ss_mesh *sort_mesh;
-static const double *sort_zmin;
+/* triangles sorted by zmin, then index: a total order, so any correct sort gives
+ * the same result (no comparison context needed, no global state) */
+typedef struct { double z; uint32_t i; } zkey_t;
 static int cmp_tri(const void *a, const void *b) {
-    double za = sort_zmin[*(const uint32_t *)a], zb = sort_zmin[*(const uint32_t *)b];
-    if (za < zb) return -1;
-    if (za > zb) return 1;
-    uint32_t ia = *(const uint32_t *)a, ib = *(const uint32_t *)b;
-    return ia < ib ? -1 : ia > ib;
+    const zkey_t *x = a, *y = b;
+    if (x->z < y->z) return -1;
+    if (x->z > y->z) return 1;
+    return x->i < y->i ? -1 : x->i > y->i;
 }
 
 ss_raster *ss_raster_new(const ss_mesh *m, const ss_params *p, char *err) {
@@ -66,18 +66,18 @@ ss_raster *ss_raster_new(const ss_mesh *m, const ss_params *p, char *err) {
     if (!r->order || !r->zmin || !r->zmax || !r->active || !r->acc || !r->diff || !r->out || (p->ncuts && !r->cutact)) {
         ss_raster_free(r); snprintf(err, SS_ERRLEN, "out of memory"); return NULL;
     }
+    zkey_t *keys = malloc((m->ntri ? m->ntri : 1) * sizeof *keys);
+    if (!keys) { ss_raster_free(r); snprintf(err, SS_ERRLEN, "out of memory"); return NULL; }
     for (size_t i = 0; i < m->ntri; i++) {
         const double *t = m->v + i * 9;
         double a = t[2], b = t[5], c = t[8];
         r->zmin[i] = fmin(a, fmin(b, c));
         r->zmax[i] = fmax(a, fmax(b, c));
-        r->order[i] = (uint32_t)i;
+        keys[i].z = r->zmin[i]; keys[i].i = (uint32_t)i;
     }
-    /* qsort is not reentrant with context in C99; the statics are only used during this call.
-     * TODO: replace with a reentrant merge sort before slicing in parallel threads. */
-    sort_mesh = m; sort_zmin = r->zmin;
-    qsort(r->order, m->ntri, sizeof *r->order, cmp_tri);
-    sort_mesh = NULL; sort_zmin = NULL;
+    qsort(keys, m->ntri, sizeof *keys, cmp_tri);
+    for (size_t i = 0; i < m->ntri; i++) r->order[i] = keys[i].i;
+    free(keys);
     r->last_z = -1e300;
     return r;
 }

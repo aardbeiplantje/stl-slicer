@@ -7,6 +7,7 @@
 #include <errno.h>
 #include <time.h>
 #include <sys/time.h>
+#include <pthread.h>
 
 #define GOO_HEADER_SIZE 195477u
 #define GOO_SMALL 116
@@ -35,6 +36,7 @@ void ss_params_default_saturn4(ss_params *p) {
     p->density_g_ml = 1.1; p->price_per_l = 25;
     strcpy(p->currency, "EUR");
     p->volume_in_mm3 = 1;
+    p->threads = 1;
 }
 
 /* ---- buffered big-endian writer ---- */
@@ -89,6 +91,127 @@ static void write_preview(wr_t *w, const ss_mesh *m, int size) {
     for (int i = 0; i < size * size; i++) w_u16(w, px[i]);
     free(px);
     w_crlf(w);
+}
+
+/* one layer record: settings, then the RLE with its checksum */
+static void write_layer(wr_t *w, const ss_params *p, uint32_t i, const uint8_t *rle, size_t len) {
+    double z = p->layer_mm * (i + 1);
+    const ss_motion *mo = (int)i < p->bottom_layers ? &p->bottom : &p->normal;
+    w_u16(w, 0);                              /* pause flag */
+    w_f32(w, 0);                              /* pause z */
+    w_f32(w, z);
+    w_f32(w, layer_exposure(p, i));
+    w_f32(w, p->light_off_s);
+    write_motion(w, mo);
+    w_u16(w, (unsigned)((int)i < p->bottom_layers ? p->bottom_pwm : p->pwm));
+    w_crlf(w);
+    w_u32(w, (uint32_t)(len + 2));
+    w_u8(w, 0x55);
+    w_bytes(w, rle, len);
+    unsigned sum = 0;
+    for (size_t k = 0; k < len; k++) sum += rle[k];
+    w_u8(w, (~sum) & 0xFF);
+    w_crlf(w);
+}
+
+/* the layers are written in order and summed in order, whichever thread made
+ * them, so the file is the same for any thread count */
+static void account(const ss_params *p, uint32_t i, double area, double *vol, ss_stats *st) {
+    *vol += area * p->layer_mm;
+    if (i == 0) st->base_area_mm2 = area;
+    if (area > st->max_area_mm2) { st->max_area_mm2 = area; st->max_area_layer = i; }
+}
+
+#define SS_BATCH 8          /* layers per thread per round */
+#define SS_MAX_THREADS 64
+
+typedef struct {
+    ss_raster *r;
+    const ss_params *p;
+    uint32_t first, n;               /* this round's layers */
+    uint8_t *buf[SS_BATCH]; size_t len[SS_BATCH], cap[SS_BATCH];
+    double area[SS_BATCH];
+    int fail, joined;                /* joined: ran in the main thread (no thread could be made) */
+    char err[SS_ERRLEN];
+} worker_t;
+
+static void *work(void *arg) {
+    worker_t *k = arg;
+    for (uint32_t j = 0; j < k->n && !k->fail; j++) {
+        const uint8_t *rle; size_t len;
+        if (ss_raster_layer(k->r, k->p->layer_mm * (k->first + j + 1), &rle, &len, &k->area[j], k->err)) { k->fail = 1; break; }
+        if (len > k->cap[j]) {
+            uint8_t *b = realloc(k->buf[j], len);
+            if (!b) { snprintf(k->err, SS_ERRLEN, "out of memory"); k->fail = 1; break; }
+            k->buf[j] = b; k->cap[j] = len;
+        }
+        memcpy(k->buf[j], rle, len); k->len[j] = len;
+    }
+    return NULL;
+}
+
+static int slice_layers(const ss_mesh *m, const ss_params *p, uint32_t nl, wr_t *w, double *vol, ss_stats *st, char *err) {
+    int T = p->threads < 1 ? 1 : p->threads > SS_MAX_THREADS ? SS_MAX_THREADS : p->threads;
+    if ((uint32_t)T > (nl + SS_BATCH - 1) / SS_BATCH) T = (int)((nl + SS_BATCH - 1) / SS_BATCH);
+    if (T <= 1) {
+        ss_raster *r = ss_raster_new(m, p, err);
+        if (!r) return -1;
+        for (uint32_t i = 0; i < nl && !w->bad; i++) {
+            const uint8_t *rle; size_t len; double area;
+            if (ss_raster_layer(r, p->layer_mm * (i + 1), &rle, &len, &area, err)) { ss_raster_free(r); return -1; }
+            account(p, i, area, vol, st);
+            write_layer(w, p, i, rle, len);
+            if (p->progress && (i % 100 == 0 || i + 1 == nl)) fprintf(stderr, "progress: layer %u/%u\n", i + 1, nl);
+        }
+        ss_raster_free(r);
+        return 0;
+    }
+    /* rounds of T batches: thread t makes layers [base + t*B, base + (t+1)*B) with its own
+     * rasterizer (z only increases for each), the main thread writes them in order */
+    worker_t *k = calloc((size_t)T, sizeof *k);
+    pthread_t *th = calloc((size_t)T, sizeof *th);
+    int rc = -1;
+    if (!k || !th) { snprintf(err, SS_ERRLEN, "out of memory"); goto done; }
+    for (int t = 0; t < T; t++) {
+        k[t].p = p;
+        if (!(k[t].r = ss_raster_new(m, p, err))) goto done;
+    }
+    uint32_t next_progress = 0;
+    for (uint32_t base = 0; base < nl && !w->bad; base += (uint32_t)T * SS_BATCH) {
+        for (int t = 0; t < T; t++) {
+            uint32_t first = base + (uint32_t)t * SS_BATCH;
+            k[t].first = first;
+            k[t].n = first >= nl ? 0 : (nl - first < SS_BATCH ? nl - first : SS_BATCH);
+            k[t].joined = 0;
+            if (k[t].n == 0) continue;
+            if (pthread_create(&th[t], NULL, work, &k[t]) != 0) { work(&k[t]); k[t].joined = 1; }   /* same result */
+        }
+        int fail = 0;
+        for (int t = 0; t < T; t++) {
+            if (k[t].n == 0) continue;
+            if (!k[t].joined && pthread_join(th[t], NULL) != 0 && !fail) { snprintf(err, SS_ERRLEN, "thread join failed"); fail = 1; }
+            if (k[t].fail && !fail) { snprintf(err, SS_ERRLEN, "%s", k[t].err); fail = 1; }
+        }
+        if (fail) goto done;
+        for (int t = 0; t < T && !w->bad; t++)
+            for (uint32_t j = 0; j < k[t].n; j++) {
+                uint32_t i = k[t].first + j;
+                account(p, i, k[t].area[j], vol, st);
+                write_layer(w, p, i, k[t].buf[j], k[t].len[j]);
+                if (p->progress && (i >= next_progress || i + 1 == nl)) {
+                    fprintf(stderr, "progress: layer %u/%u\n", i + 1, nl);
+                    next_progress = (i / 100 + 1) * 100;
+                }
+            }
+    }
+    rc = 0;
+done:
+    if (k) for (int t = 0; t < T; t++) {
+        ss_raster_free(k[t].r);
+        for (int j = 0; j < SS_BATCH; j++) free(k[t].buf[j]);
+    }
+    free(k); free(th);
+    return rc;
 }
 
 int ss_slice_goo(const ss_mesh *m, const ss_params *p, const char *path, ss_stats *st, char *err) {
@@ -161,35 +284,8 @@ int ss_slice_goo(const ss_mesh *m, const ss_params *p, const char *path, ss_stat
     }
 
     /* ---- layers ---- */
-    ss_raster *r = ss_raster_new(m, p, err);
-    if (!r) { fclose(f); remove(tmp); return -1; }
     double vol = 0;
-    for (uint32_t i = 0; i < nl && !w.bad; i++) {
-        double z = p->layer_mm * (i + 1);
-        const uint8_t *rle; size_t len; double area;
-        if (ss_raster_layer(r, z, &rle, &len, &area, err)) { ss_raster_free(r); fclose(f); remove(tmp); return -1; }
-        vol += area * p->layer_mm;
-        if (i == 0) st->base_area_mm2 = area;
-        if (area > st->max_area_mm2) { st->max_area_mm2 = area; st->max_area_layer = i; }
-        const ss_motion *mo = (int)i < p->bottom_layers ? &p->bottom : &p->normal;
-        w_u16(&w, 0);                              /* pause flag */
-        w_f32(&w, 0);                              /* pause z */
-        w_f32(&w, z);
-        w_f32(&w, layer_exposure(p, i));
-        w_f32(&w, p->light_off_s);
-        write_motion(&w, mo);
-        w_u16(&w, (unsigned)((int)i < p->bottom_layers ? p->bottom_pwm : p->pwm));
-        w_crlf(&w);
-        w_u32(&w, (uint32_t)(len + 2));
-        w_u8(&w, 0x55);
-        w_bytes(&w, rle, len);
-        unsigned sum = 0;
-        for (size_t k = 0; k < len; k++) sum += rle[k];
-        w_u8(&w, (~sum) & 0xFF);
-        w_crlf(&w);
-        if (p->progress && (i % 100 == 0 || i + 1 == nl)) fprintf(stderr, "progress: layer %u/%u\n", i + 1, nl);
-    }
-    ss_raster_free(r);
+    if (slice_layers(m, p, nl, &w, &vol, st, err)) { fclose(f); remove(tmp); return -1; }
     w_bytes(&w, GOO_TRAILER, sizeof GOO_TRAILER);
 
     /* patch volume, weight, price */

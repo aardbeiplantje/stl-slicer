@@ -50,6 +50,8 @@ usage:
   (sides that must not face down, e.g. ["+z"]):
   {"gap_mm":3,"parts":[{"stl":"a.stl","copies":2,"orient":"auto"}]}.
   SOURCE_DATE_EPOCH (or --created) fixes the timestamp for byte-identical output.
+  STL2GOO_THREADS (default 4) sets the slicing threads; the output is the same for any count.
+  STL2GOO_PROFILES is a ':'-separated list of profile folders (new resins go to the first).
 EOF
     exit 2;
 }

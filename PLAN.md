@@ -22,12 +22,12 @@ Status: M1 done (STL → GOO works, not yet test-printed). Date: 2026-12-22.
 | 2026-12-22 | **M5 v0 (hollowing, drain holes)** (§5.4): `src/hollow.c` erodes the part by the wall (2 mm) with an exact 3-D squared distance transform on a voxel grid; the cavity (pieces ≥ 1 ml) becomes an inward-facing voxel shell added to the mesh, so the non-zero rule removes it everywhere (slicing, checks, support planning) and supports inside it, which hold the inner roof, still print (flagged internal: no visible mark). Drain planning finds air that cannot reach the outside (the plate is a wall): a drain at the lowest layer and a vent at the highest, the shortest way through the wall, sides unless the part is lifted, not in front of a support; holes are cylinders the rasterizer cuts from each sub-row span (exact), also in the checks. Existing openings count (an open cup gets none). `plan`: hollow auto/yes/no, the offer (solid vs hollow ml) always in the report, auto when it saves ≥ 10 ml and a quarter; closed voids in the model get holes without hollowing. A 40×40×30 block: hollow, 15.3 ml instead of 48, 56 internal supports, 2 side holes, clean; sliced pixels checked (hole open, wall solid, cavity empty). The puzzle: maze stays solid (would save 2.2 ml), cover too thin. Whistle byte-identical. 251 tests. |
 | 2026-12-22 | **M6 v0 (resin profiles from datasheets)**: `stl2goo profiles --new ID [--from BASE] --data JSON|--data-file F [--replace]` merges a datasheet's values onto a base resin; only known keys, each within its limits, every printer and layer height validated as a job would use it; the result is written to the first profile folder. Datasheet exposures are marked `datasheet (not printed yet)`, warned on stderr, and a plan with such an exposure lists the risk. `STL2GOO_PROFILES` takes several folders (built-ins last). A resin's `support_model.cantilever_max_mm` (or `supports.cantilever_mm`) feeds the orientation and support checks; `hollow`/`drains`/`supports` blocks reach Prepare. aicli patch: `slice_profile` (list/show/new; new resins go to `slices/profiles` of the workspace), aicli test 87. 284 tests. |
 | 2026-12-23 | **M7 v0 (calibration plate)** (§8.4): `stl2goo calibrate [--printer --resin --layer]` generates a 70×34 mm plate (row A: posts with flat arms of 1–10 mm, the engine measures them as cantilevers up to 10 mm and no islands; row B: pins Ø 0.3–1.5 mm; row C: vertical holes Ø 0.5–2.5 mm cut by the rasterizer; a key block), slices it as it is (no supports) in about 1 s (400 layers at 0.03 mm, about 1h19m, 6.4 ml), byte-identical on re-run, and writes `calib.json` (every feature, its size and place) and `report.html` with a labelled SVG drawing and what to photograph. `calibrate --job D --survived JSON` takes thresholds (each must be a size on the plate, or none) and the plate result: ok writes `support_model.cantilever_max_mm`, `supports.tip_d_mm` (never below 0.4), `support_model.hole_min_d_mm`, marks the exposure `printed ok (calibration plate ...)` and appends to `calibration[]`; under/over change the exposure by +15 %/−13 %, adhesion the bottom exposure by +25 %, all marked not printed. A plate made with another exposure is refused. Profiles are written to the first profile folder. aicli: `slice_calibrate` (job), aicli test 107. 327 tests. |
+| 2026-12-23 | **Parallel slicing**: the rasterizer runs in `STL2GOO_THREADS` threads (default 4, so inference keeps the rest of the cores): rounds of 8-layer batches, one rasterizer per thread, the main thread writes and sums the layers in order, so the `.goo` is byte-identical for any thread count (test with 1, 2, 3, 5 and 16 threads) and to the single-threaded build. The last global state (the qsort context) is gone. Whistle 8.7 → 2.6 s (4 threads), 1.5 s (8); maze plate 24 → 6.6 s; RSS +1–10 MB. 337 tests. |
 
 Next: apply the aicli patch and run the model eval (§8.5) on the user's
 machine; test prints of the re-sliced whistle, a supported part and a hollow
 part; print the calibration plate (`stl2goo calibrate`) for the default
-resin to check the loop end to end; then parallel slicing and the M4/M5
-open items.
+resin to check the loop end to end; then the M4/M5 open items.
 
 ## 1. Goal
 
@@ -502,7 +502,8 @@ matters on the Strix Halo, where rocm-inference holds most of the 128 GB.
 Output `.goo` is typically 20–300 MB.
 
 Sharing the box with inference:
-- CPU: threads capped (`--threads`, default half the cores), `nice 10`, and
+- CPU: threads capped (`STL2GOO_THREADS`, default 4, at most 64; built
+  2026-12-23), `nice 10` (not yet), and
   per-layer work so a job can be paused or cancelled at once (aicli's job
   cancel kills the child).
 - GPU: opt-in (`--gpu`). The helper allocates small buffers (one layer batch,

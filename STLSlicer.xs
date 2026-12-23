@@ -74,6 +74,7 @@ static void to_params(pTHX_ HV *h, ss_params *p) {
     h_str(aTHX_ h, "currency", p->currency, sizeof p->currency);
     p->volume_in_mm3 = h_int(aTHX_ h, "volume_in_mm3", p->volume_in_mm3);
     p->progress = h_int(aTHX_ h, "progress", p->progress);
+    p->threads = h_int(aTHX_ h, "threads", p->threads);
 }
 
 static SV *vec3(pTHX_ const double *v) {

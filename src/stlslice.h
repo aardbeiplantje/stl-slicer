@@ -58,6 +58,7 @@ typedef struct {
     char   currency[9];
     int    volume_in_mm3;               /* write the volume field in mm^3 (as Lychee does) */
     int    progress;                    /* print "progress: layer i/n" lines on stderr */
+    int    threads;                     /* rasterizer threads (1 = in the calling thread); the output does not depend on it */
     /* cuts: cylinders removed from every layer after the mesh is rasterized
      * (drain and vent holes): 7 doubles each, axis start xyz, axis end xyz,
      * radius; plate coordinates. Not owned. */

@@ -4,7 +4,7 @@ use ExtUtils::MakeMaker;
 # The C engine is built as a static library with its own strict flags
 # (C99, no FMA contraction for bit-identical output on x86_64 and aarch64);
 # the XS glue is compiled with Perl's own flags and linked against it.
-my $CFLAGS = '-O2 -std=c99 -D_DEFAULT_SOURCE -fPIC -ffp-contract=off -Wall -Wextra -Werror';
+my $CFLAGS = '-O2 -std=c99 -D_DEFAULT_SOURCE -fPIC -pthread -ffp-contract=off -Wall -Wextra -Werror';
 my @SRC = qw(mesh raster goo preview orient support hollow);
 
 WriteMakefile(
@@ -15,7 +15,7 @@ WriteMakefile(
     MIN_PERL_VERSION => '5.036',
     EXE_FILES     => ['bin/stl2goo'],
     INC           => '-Isrc',
-    LIBS          => ['-lm'],
+    LIBS          => ['-lm -lpthread'],
     MYEXTLIB      => 'src/libstlslice$(LIB_EXT)',
     PREREQ_PM     => {},
     TEST_REQUIRES => { 'Test::More' => 0 },
