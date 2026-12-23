@@ -503,7 +503,7 @@ Output `.goo` is typically 20–300 MB.
 
 Sharing the box with inference:
 - CPU: threads capped (`STL2GOO_THREADS`, default 4, at most 64; built
-  2026-12-23), `nice 10` (not yet), and
+  2026-12-23), `nice 10` (`STL2GOO_NICE`, built 2026-12-23), and
   per-layer work so a job can be paused or cancelled at once (aicli's job
   cancel kills the child).
 - GPU: opt-in (`--gpu`). The helper allocates small buffers (one layer batch,

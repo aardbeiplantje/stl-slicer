@@ -51,6 +51,7 @@ usage:
   {"gap_mm":3,"parts":[{"stl":"a.stl","copies":2,"orient":"auto"}]}.
   SOURCE_DATE_EPOCH (or --created) fixes the timestamp for byte-identical output.
   STL2GOO_THREADS (default 4) sets the slicing threads; the output is the same for any count.
+  STL2GOO_NICE (default 10, 0 to leave it) lowers the priority, so inference keeps the CPU.
   STL2GOO_PROFILES is a ':'-separated list of profile folders (new resins go to the first).
 EOF
     exit 2;
@@ -343,6 +344,12 @@ sub cmd_calibrate (@args) {
     my $r = with_refusal(sub { STLSlicer::Calibrate::make(dir => $o{dir}, name => $o{name}, printer => $o{printer}, resin => $o{resin},
                                                           params => $p, created => do { require STLSlicer::Job; STLSlicer::Job::_created(\%o) }) });
     out({ ok => JSON::PP::true, %$r, files => [$r->{report}, $r->{goo}] });
+}
+
+# share the machine with inference: lower priority unless STL2GOO_NICE says otherwise (0 = leave it)
+{
+    my $n = $ENV{STL2GOO_NICE} // 10;
+    POSIX::nice($n) if $n =~ m/\A\d+\z/ && $n > 0 && $n <= 19;
 }
 
 my $cmd = shift @ARGV // usage();
