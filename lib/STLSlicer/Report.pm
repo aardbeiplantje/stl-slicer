@@ -62,7 +62,8 @@ sub expect_items ($v, $plan) {
             ? sprintf("It is lifted %.1f mm off the plate on a raft of %.0f mm&sup2;, so the raft holds the plate, not the part. Take the raft off the plate, then snap or clip the supports off the part; the tips are %.1f mm and leave small dots on the side that faces down.", $sp->{lift_mm}, $sp->{raft_mm2}, $sp->{tip_d_mm} // 0.4)
             : $outside > 0 ? sprintf("It still stands on the plate on its own base (%.0f mm&sup2;); the supports stand on the plate next to it. Clip them off after washing; the tips leave small dots.", $m->{base_area_mm2})
             : sprintf("It stands directly on the plate on %.0f mm&sup2;; loosen it with a scraper held flat.", $m->{base_area_mm2});
-        push @e, sprintf("<b>%d support(s) stand on the part itself</b> (no straight way down to the plate); they leave marks on the surface below them too.", $sp->{on_part}) if $sp->{on_part};
+        push @e, sprintf("%d support(s) have no straight way down past the part, so they go aside at 45&deg; below the tip and then down, instead of standing on it.", $sp->{routed}) if $sp->{routed};
+        push @e, sprintf("<b>%d support(s) stand on the part itself</b> (no way down to the plate, straight or at 45&deg;); they leave marks on the surface below them too.", $sp->{on_part}) if $sp->{on_part};
         if (my $ct = $sp->{contacts}) {
             push @e, sprintf("Every tip was checked on the exact surface (moved at most %.2f mm from the planning grid).", $ct->{max_snap_mm})
                 unless $ct->{no_contact} || $ct->{through_part} || $ct->{touch_part};

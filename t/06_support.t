@@ -67,11 +67,30 @@ is $r->{points}[0]{z_base}, 2, '... the foot on the base top (z 2)';
     my @f = ([0,2,1],[0,3,2],[4,5,6],[4,6,7],[0,1,5],[0,5,4],[1,2,6],[1,6,5],[2,3,7],[2,7,6],[3,0,4],[3,4,7]);
     write_stl("$T/ramp.stl", (map { [map { $v[$_] } @$_] } @f), box_tris(4, 4, 30, 10, 10, 32));
 }
-$r = sup("$T/ramp.stl");
+$r = sup("$T/ramp.stl", route_max_mm => 0);   # standing on the ramp (routing would take them around it)
 ok $r->{info}{island} >= 1 && $r->{info}{on_part} == $r->{info}{points}, "ramp: $r->{info}{points} island supports on the ramp";
 is $r->{check}{islands}, 0, '... no islands (no foot in air)';
 ok !grep({ abs($_->{z_base} - (2 + $_->{x})) > 1e-6 } @{ $r->{points} }), '... every foot on the ramp under its axis'
     or diag explain [map { [$_->{x}, $_->{z_base}] } @{ $r->{points} }];
+
+# routing: a slab half over a low step and half over the plate; supports over the step go down at 45 deg around
+# it to the plate where they can, instead of standing on it
+write_stl("$T/step.stl", box_tris(0, 0, 0, 10, 10, 3), box_tris(5, 0, 8, 15, 10, 10));
+my $r0 = sup("$T/step.stl", route_max_mm => 0);
+$r = sup("$T/step.stl", out => "$T/step_sup.stl");
+ok $r0->{info}{on_part} >= 4, "step: without routing $r0->{info}{on_part} supports stand on the step";
+ok $r->{info}{routed} >= 3 && $r->{info}{on_part} < $r0->{info}{on_part}, "... with routing $r->{info}{routed} go around it, $r->{info}{on_part} still stand on it";
+is $r->{info}{points}, $r0->{info}{points}, '... the same tips';
+is $r->{check}{islands}, 0, '... no islands';
+cmp_ok $r->{check}{unsupported_mm2}, '<', 2 * $r->{info}{cell_mm} ** 2, '... nothing left past the cantilever limit';
+is $r->{info}{touch_part} + $r->{info}{through_part}, 0, '... none touches or crosses the part';
+my @k = grep { $_->{knee} } @{ $r->{points} };
+ok !(grep { my $p = $_; my ($x, $y) = @{ $p->{knee} }; $x > -1 && $x < 11 && $y > -1 && $y < 11 } @k), '... every knee clear of the step';
+ok !(grep { my $p = $_; my $h = sqrt(($p->{knee}[0] - $p->{x}) ** 2 + ($p->{knee}[1] - $p->{y}) ** 2);
+            abs(($p->{z_top} - 2.0 - $p->{knee}[2]) - $h) > 1e-6 } @k), '... each at 45 deg from below its tip cone';
+my $h2 = sha("$T/step_sup.stl");
+sup("$T/step.stl", out => "$T/step_sup2.stl");
+is sha("$T/step_sup2.stl"), $h2, '... byte-identical on a second run';
 
 # a thin flange with air above it, next to a plate that starts one layer higher and reaches 8 mm from a wall:
 # tips next to the flange would stand on it with no gap and are not built; the cells around them still get

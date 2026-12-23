@@ -36,6 +36,7 @@ Status: M1 done (STL → GOO works, not yet test-printed). Date: 2026-12-22.
 | 2026-12-23 | **Cosmetic ranking and layer advice**: with cosmetic sides, `orient auto` ranks the candidates that keep them up by score plus a layer-line cost per side: 0 when the side faces up or is a vertical wall, up to 25 at 45° (sin 2a), and more when it leans down. Each placed part lists `cosmetic_tilt` (degrees from up per side), and the report says per side whether it faces up, is a wall or leans. When a side leans and the resin has a thinner calibrated layer than the job's, `layer_advice` in the plan and a report line give that layer and the print time at it. The maze cover with the Inslogic Tough resin at 0.05 mm: +z leans 45°, 0.03 mm in about 10.5 h instead of 6.5 h. The default resin has only 0.03 mm, so no advice there. t/13. 417 tests. |
 | 2026-12-23 | **aicli: name every decorated side**: aicli d98596a (by the aicli session) changes the `cosmetic` description of `slice_plan`: the model is to look at the renders and name every side with relief, engraving or text, not only the top. Only sessions started after it get the new text. |
 | 2026-12-23 | **Drain holes off cosmetic sides** (M5 open item): the cosmetic sides, turned into the plate frame, go to the hole planner (`drains.avoid`). A hole whose direction is within 60° of one ranks after every other way out. Each hole in the plan names the cosmetic side it still goes through (`cosmetic`), with a risk and a report line. Hollow 30 mm cube on the plate: with its holes' side marked cosmetic, both move to the opposite side. With all four sides cosmetic, the drain still goes through one (the plate seals the bottom) and says so, and the vent goes up through the top. t/07. |
+| 2026-12-23 | **Supports go around the part** (M4 open item): a support that would stand on the part (not inside a closed cavity) now looks for a way around it. Below its tip cone it goes aside at 45° to a knee, then straight down to the raft or plate. The nearest knee wins, up to `route_max_mm` (10 mm; 0 turns it off). Every cell of the rod and the column, widened by its radius plus the 0.3 mm clearance, must be air, and knees may lie outside the part's footprint. It is built as a tip cone, a slanted 12-sided rod and a column with its base cone. The raft covers the knees, and the clearance and through-part checks follow the new path. A slab half over a low step: 5 of 6 supports that stood on the step go around it, and the result is clean and byte-identical. The maze cover lying on its side: 8 of 56 inside supports go around; the rest are deep in the tube with no way out at 45°. Plans count them (`supports.routed`), and the report says so. t/06. 433 tests. |
 
 Next: run the model eval (§8.5) on the user's
 machine; test prints of the re-sliced whistle, a supported part and a hollow
@@ -767,8 +768,8 @@ general VLMs.
    score, `orient` command with renders, `--orient auto`, `cosmetic`. The
    model's pick arrives with M2.
 5. **M4 – supports**: island and cantilever model, routing, raft, verify loop.
-   **v0 done 2026-12-22** (§5.5 as built). Open: routing around the part
-   instead of standing on it, branching (tips on cosmetic sides are counted and avoided
+   **v0 done 2026-12-22** (§5.5 as built). Open: branching (routing around the part instead of standing on
+   it since 2026-12-23) (tips on cosmetic sides are counted and avoided
    by orientation since 2026-12-23), tip size from the load, raft chamfer, exact footprints in the layout
    (each tip's contact is checked on the exact mesh since 2026-12-23), and calibrating
    `tip_area_per_load` and the cantilever limit from prints (§8.4).

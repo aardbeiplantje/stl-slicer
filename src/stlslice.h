@@ -168,6 +168,7 @@ typedef struct {
     double shaft_d_mm;
     double base_d_mm, base_len_mm;
     double clear_mm;                            /* the gap a support keeps from the part away from its tip */
+    double route_max_mm;    /* a support with no straight way down may go aside at 45 deg up to this far (0 = never) */
     int    max_points;
     int    min_tips;        /* lifted: at least this many tips standing on the raft (peel load); */
                             /* more are spread over the part's underside (farthest first) */
@@ -180,12 +181,15 @@ typedef struct {
     int    on_part;         /* 1: the foot stands on the part (marks a surface) */
     int    internal;        /* 1: inside a closed cavity (holds an inner roof; no visible mark) */
     double n_top[3];        /* outward unit normal of the face the tip touches (part frame); 0 when it touches none */
+    int    routed;          /* 1: from below its tip cone it goes down at 45 deg to (kx, ky, kz), then straight down */
+    double kx, ky, kz;      /* the knee of a routed support (part frame) */
 } ss_support_pt;
 typedef struct {
     double cell_mm, origin_x, origin_y;   /* the planning grid (for a check on the same grid) */
     size_t npts;
     int    by_reason[6];
     int    on_part, internal;
+    int    routed;          /* supports that go around the part instead of standing on it */
     double raft_mm2;
     /* exact contacts (a vertical ray through each tip on the mesh, after the grid plan) */
     int    snapped;         /* tips and feet moved onto the mesh surface */

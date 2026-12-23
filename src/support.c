@@ -50,6 +50,7 @@ void ss_support_opts_default(ss_support_opts *o) {
     o->base_d_mm = 3.0;
     o->base_len_mm = 1.0;
     o->clear_mm = 0.3;
+    o->route_max_mm = 10.0;
     o->max_points = 5000;
     o->min_tips = 0;
 }
@@ -95,7 +96,7 @@ static int ray_z(const double *t, double x, double y, int flip, double *z, int *
     return 1;
 }
 
-static int snap_contacts(const ss_mesh *m, ss_support_pt *pts, size_t np, double c, ss_support_info *info, char *err) {
+static int snap_contacts(const ss_mesh *m, ss_support_pt *pts, size_t np, double c, double o_tip_len, ss_support_info *info, char *err) {
     double ox = info->origin_x, oy = info->origin_y, z0 = m->min[2];
     int gw = (int)ceil((m->max[0] - ox) / c) + 2, gh = (int)ceil((m->max[1] - oy) / c) + 2;
     int32_t *head = malloc((size_t)gw * gh * sizeof *head), *nxt = malloc(np * sizeof *nxt);
@@ -140,7 +141,7 @@ static int snap_contacts(const ss_mesh *m, ss_support_pt *pts, size_t np, double
                         if (s->on_part && !down && z <= s->z_base + c && (!sn[i].has_b || z > sn[i].best_b)) {
                             sn[i].best_b = z; sn[i].has_b = 1;
                         }
-                    } else if (z > s->z_base + 0.05 && z < s->z_top - 0.05) {
+                    } else if (z > (s->routed ? s->z_top - o_tip_len : s->z_base) + 0.05 && z < s->z_top - 0.05) {
                         sn[i].has_b |= 2;                       /* a surface between foot and tip */
                     }
                 }
@@ -191,7 +192,8 @@ static int touch_check(const ss_mesh *m, const ss_support_pt *pts, size_t np, do
     for (size_t i = 0; i < np; i++) {
         const ss_support_pt *s = &pts[i];
         double rfoot = s->on_part ? o->shaft_d_mm * 0.75 : o->base_d_mm / 2;
-        double ztip = s->z_top - o->tip_len_mm, zb1 = s->z_base + o->base_len_mm;
+        double ztip = s->routed ? s->kz : s->z_top - o->tip_len_mm, zb1 = s->z_base + o->base_len_mm;
+        double sx = s->routed ? s->kx : s->x, sy = s->routed ? s->ky : s->y;   /* a routed one: its column under the knee */
         for (int seg = 0; seg < 2; seg++) {
             double r = (seg == 0 ? rfoot : o->shaft_d_mm / 2) + o->clear_mm;
             double za = seg == 0 ? s->z_base : zb1, zb = seg == 0 ? zb1 : ztip;
@@ -200,7 +202,7 @@ static int touch_check(const ss_mesh *m, const ss_support_pt *pts, size_t np, do
             for (int d = 0; d < 12; d++) {
                 q_t *e = &q[k++];
                 /* nudged off exact grid values, so a ray rarely runs along a shared edge (the parity count below) */
-                e->x = s->x + r * C12c[d][0] + 1.2345e-7; e->y = s->y + r * C12c[d][1] + 0.7654e-7;
+                e->x = sx + r * C12c[d][0] + 1.2345e-7; e->y = sy + r * C12c[d][1] + 0.7654e-7;
                 e->za = za; e->zb = zb; e->sup = (int32_t)i;
             }
         }
@@ -234,6 +236,64 @@ static int touch_check(const ss_mesh *m, const ss_support_pt *pts, size_t np, do
     for (size_t i = 0; i < nq; i++) if (q[i].za < q[i].zb && (above[i] & 1)) hit[q[i].sup] = 1;
     for (size_t i = 0; i < np; i++) info->touch_part += hit[i];
     free(q); free(head); free(nxt); free(hit); free(above);
+    return 0;
+}
+
+/* a way around the part for a support that would stand on it: from (px, py) at z_from (the bottom of its tip
+ * cone) down at 45 deg to a knee at (u, v, kz), then straight down to z_floor (raft top or plate). Every cell the
+ * slanted rod and the column pass, widened by their radius plus clear_mm, must be air; below z = 0 (lifted) it is.
+ * The nearest knee wins (Chebyshev ring, then distance, then scan order). Returns 1 when found. */
+static int route(const uint8_t *g, int gw, int gh, int nz, size_t plane, double c, double ox, double oy,
+                 int px, int py, double z_from, double z_floor, const ss_support_opts *o, double *kx, double *ky, double *kz) {
+    int dmax = (int)floor(o->route_max_mm / c);
+    double rs = o->shaft_d_mm / 2 * 1.2, rb = o->base_d_mm / 2;
+    int rc_s = (int)ceil((rs + o->clear_mm) / c), rc_b = (int)ceil((rb + o->clear_mm) / c);
+    double x0 = ox + (px + 0.5) * c, y0 = oy + (py + 0.5) * c;
+    for (int d = 1; d <= dmax; d++) {
+        long best2 = -1; int bu = 0, bv = 0;
+        for (int dv = -d; dv <= d; dv++) for (int du = -d; du <= d; du++) {
+            if ((du < 0 ? -du : du) != d && (dv < 0 ? -dv : dv) != d) continue;     /* the ring only */
+            int u = px + du, v = py + dv;                  /* outside the grid is air: a knee may go there */
+            long d2 = (long)du * du + (long)dv * dv;
+            if (best2 >= 0 && d2 >= best2) continue;
+            double hz = sqrt((double)d2) * c;
+            double zk = z_from - hz;
+            if (zk < z_floor + o->base_len_mm + 0.5) continue;
+            int ok = 1;
+            /* the slanted rod: samples every quarter cell along it */
+            int ns = (int)ceil(hz * 1.41421356 / (c * 0.25)); if (ns < 1) ns = 1;
+            for (int i = 0; i <= ns && ok; i++) {
+                double t = (double)i / ns;
+                double X = x0 + t * du * c, Y = y0 + t * dv * c, Z = z_from - t * hz;
+                if (Z < 0) continue;
+                int zc = (int)floor(Z / c); if (zc >= nz) zc = nz - 1;
+                int cx = (int)floor((X - ox) / c), cy = (int)floor((Y - oy) / c);
+                for (int b = -rc_s; b <= rc_s && ok; b++) for (int a = -rc_s; a <= rc_s; a++) {
+                    if (a * a + b * b > rc_s * rc_s) continue;
+                    int U = cx + a, V = cy + b;
+                    if (U < 0 || V < 0 || U >= gw || V >= gh) continue;
+                    if (g[(size_t)zc * plane + (size_t)V * gw + U] || (zc + 1 < nz && g[(size_t)(zc + 1) * plane + (size_t)V * gw + U])) { ok = 0; break; }
+                }
+            }
+            /* the column under the knee, with the base cone at the bottom */
+            int ztop = (int)floor(zk / c); if (ztop >= nz) ztop = nz - 1;
+            for (int z = 0; z <= ztop && ok; z++) {
+                int r = z * c < z_floor + o->base_len_mm + c ? rc_b : rc_s;
+                for (int b = -r; b <= r && ok; b++) for (int a = -r; a <= r; a++) {
+                    if (a * a + b * b > r * r) continue;
+                    int U = u + a, V = v + b;
+                    if (U < 0 || V < 0 || U >= gw || V >= gh) continue;
+                    if (g[(size_t)z * plane + (size_t)V * gw + U]) { ok = 0; break; }
+                }
+            }
+            if (!ok) continue;
+            best2 = d2; bu = u; bv = v;
+        }
+        if (best2 >= 0) {
+            *kx = ox + (bu + 0.5) * c; *ky = oy + (bv + 0.5) * c; *kz = z_from - sqrt((double)best2) * c;
+            return 1;
+        }
+    }
     return 0;
 }
 
@@ -438,14 +498,23 @@ int ss_support_plan(const ss_mesh *m0, const ss_support_opts *o, ss_support_pt *
             sp.z_base = foot >= 0 ? (foot + 1) * c : foot_raft;
             sp.internal = sp.on_part && k > 0 && !outair[(size_t)(k - 1) * plane + bp];
             if (sp.on_part && sp.z_top - sp.z_base < c * 0.5) continue;   /* a gap of less than a cell: holds itself */
+            /* standing on the part would mark it: go around it when there is a way (not from inside a closed cavity) */
+            if (sp.on_part && !sp.internal && o->route_max_mm > 0 && sp.z_top - o->tip_len_mm > 0 &&
+                route(g, gw, gh, nz, plane, c, ox, oy, px, py, sp.z_top - o->tip_len_mm, foot_raft, o, &sp.kx, &sp.ky, &sp.kz)) {
+                sp.routed = 1; sp.on_part = 0; sp.z_base = foot_raft;
+            }
             if ((int)np >= o->max_points) {
                 snprintf(err, SS_ERRLEN, "more than %d support points: choose another orientation", o->max_points);
                 goto done;
             }
             if (push_pt(&pts, &np, &cap, sp, err)) goto done;
-            for (int z = foot >= 0 ? foot + 1 : 0; z < k; z++) S[(size_t)z * plane + bp] = 1;
+            {
+                int z0 = sp.routed ? (int)floor((sp.z_top - o->tip_len_mm) / c) : foot >= 0 ? foot + 1 : 0;
+                for (int z = z0 < 0 ? 0 : z0; z < k; z++) S[(size_t)z * plane + bp] = 1;
+            }
             info->by_reason[reason]++;
             if (sp.on_part) info->on_part++;
+            if (sp.routed) info->routed++;
             if (sp.internal) info->internal++;
             /* a tip in this layer holds layer n where it touches */
             if (k == n) dist[bp] = 0;
@@ -496,7 +565,7 @@ int ss_support_plan(const ss_mesh *m0, const ss_support_opts *o, ss_support_pt *
             if (bad) goto done;
         }
     }
-    if (np && (snap_contacts(m0, pts, np, c, info, err) || touch_check(m0, pts, np, c, o, info, err))) goto done;
+    if (np && (snap_contacts(m0, pts, np, c, o->tip_len_mm, info, err) || touch_check(m0, pts, np, c, o, info, err))) goto done;
     info->npts = np;
     *pts_out = pts; pts = NULL;
     rc = 0;
@@ -600,7 +669,21 @@ int ss_support_build(const ss_mesh *m0, const ss_support_pt *pts, size_t n,
         if (h <= 0) continue;
         int bad;
         double rfoot = s->on_part ? rs * 1.5 : rb;          /* a smaller foot on the part */
-        if (h < o->base_len_mm + o->tip_len_mm) {
+        if (s->routed) {
+            /* tip cone at (x, y); a rod at 45 deg to the knee (horizontal rings, widened so its true section is
+               no thinner than the shaft); the column from the knee down, with its base cone */
+            double ze = s->z_top + lift - o->tip_len_mm, zk = s->kz + lift, rr = rs * 1.42;
+            double bot[12][3], top[12][3];
+            for (int j = 0; j < 12; j++) {
+                bot[j][0] = s->kx + rr * C12[j][0]; bot[j][1] = s->ky + rr * C12[j][1]; bot[j][2] = zk;
+                top[j][0] = s->x + rr * C12[j][0]; top[j][1] = s->y + rr * C12[j][1]; top[j][2] = ze + 0.05;
+            }
+            double z1 = zb + o->base_len_mm;
+            bad = frustum(&b, s->x, s->y, ze, rs, zt, rt) ||
+                  prism(&b, (const double (*)[3])bot, (const double (*)[3])top, 12) ||
+                  frustum(&b, s->kx, s->ky, zb, rb, z1, rs) ||
+                  frustum(&b, s->kx, s->ky, z1 - 0.01, rs, zk + rr, rs);
+        } else if (h < o->base_len_mm + o->tip_len_mm) {
             bad = frustum(&b, s->x, s->y, zb, rfoot, zt, rt);
         } else {
             double z1 = zb + o->base_len_mm, z2 = zt - o->tip_len_mm;
@@ -620,7 +703,8 @@ int ss_support_build(const ss_mesh *m0, const ss_support_pt *pts, size_t n,
             int k = 0; double rr = rb + o->raft_margin_mm;
             for (size_t i = 0; i < n; i++) {
                 if (pts[i].on_part) continue;
-                for (int j = 0; j < 12; j++) { hp[2 * k] = pts[i].x + rr * C12[j][0]; hp[2 * k + 1] = pts[i].y + rr * C12[j][1]; k++; }
+                double fx = pts[i].routed ? pts[i].kx : pts[i].x, fy = pts[i].routed ? pts[i].ky : pts[i].y;
+                for (int j = 0; j < 12; j++) { hp[2 * k] = fx + rr * C12[j][0]; hp[2 * k + 1] = fy + rr * C12[j][1]; k++; }
             }
             int nh = hull2(hp, k, hull);
             double (*bot)[3] = malloc((size_t)nh * sizeof *bot), (*top)[3] = malloc((size_t)nh * sizeof *top);

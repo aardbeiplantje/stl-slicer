@@ -321,7 +321,7 @@ _prepare(stl, rotation, opts, oopts, out_stl)
 #define SN(k) so.k = h_num(aTHX_ sh, #k, so.k)
         SN(cell_mm); SN(cantilever_mm); SN(slope_deg); SN(slope_window_mm); SN(base_zone_mm);
         SN(lift_mm); SN(raft_mm); SN(raft_margin_mm); SN(tip_d_mm); SN(tip_len_mm); SN(tip_depth_mm); SN(clear_mm);
-        SN(shaft_d_mm); SN(base_d_mm); SN(base_len_mm);
+        SN(shaft_d_mm); SN(base_d_mm); SN(base_len_mm); SN(route_max_mm);
 #undef SN
         so.max_cells = (size_t)h_num(aTHX_ sh, "max_cells", (double)so.max_cells);
         so.max_points = (int)h_num(aTHX_ sh, "max_points", so.max_points);
@@ -395,10 +395,12 @@ _prepare(stl, rotation, opts, oopts, out_stl)
         hv_stores(ph, "on_part", newSViv(pts[i].on_part));
         hv_stores(ph, "internal", newSViv(pts[i].internal));
         { AV *na = newAV(); for (int k = 0; k < 3; k++) av_push(na, newSVnv(pts[i].n_top[k])); hv_stores(ph, "n_top", newRV_noinc((SV *)na)); }
+        if (pts[i].routed) { AV *ka = newAV(); av_push(ka, newSVnv(pts[i].kx)); av_push(ka, newSVnv(pts[i].ky)); av_push(ka, newSVnv(pts[i].kz)); hv_stores(ph, "knee", newRV_noinc((SV *)ka)); }
         av_push(pa, newRV_noinc((SV *)ph));
     }
     hv_stores(ih, "cell_mm", newSVnv(info.cell_mm));
     hv_stores(ih, "points", newSViv((IV)info.npts));
+    hv_stores(ih, "routed", newSViv(info.routed));
     hv_stores(ih, "snapped", newSViv(info.snapped)); hv_stores(ih, "max_snap_mm", newSVnv(info.max_snap_mm));
     hv_stores(ih, "no_contact", newSViv(info.no_contact)); hv_stores(ih, "through_part", newSViv(info.through_part));
     hv_stores(ih, "touch_part", newSViv(info.touch_part));

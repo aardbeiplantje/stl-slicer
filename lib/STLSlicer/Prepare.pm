@@ -35,6 +35,7 @@ our %SUP = (
     shaft_d_mm     => 1.0,
     base_d_mm      => 3.0,
     base_len_mm    => 1.0,
+    route_max_mm   => 10.0,   # a support with no straight way down goes aside at 45 deg up to this far (0 = stand on the part)
     cantilever_mm  => 3.0,    # the same limit as the orientation flags
     # peel load (lifted parts hang on their tips): total tip area >= this x the
     # peak peel area (solid + cups). 0.002 = peel ~0.01 N/mm2, x2 safety, over a
@@ -157,7 +158,7 @@ sub part ($stl, $cand, $params, $out_stl, %o) {
             $res->{supports} = {
                 lift_mm => _r2($i->{lift_mm}), points => $i->{points},
                 by_reason => { map { ($_ => $i->{$_}) } qw(island cantilever shallow base peel) },
-                on_part => $i->{on_part} - $i->{internal}, internal => $i->{internal},
+                on_part => $i->{on_part} - $i->{internal}, internal => $i->{internal}, routed => $i->{routed} // 0,
                 raft_mm2 => _r1($i->{raft_mm2}), cell_mm => _r2($i->{cell_mm}),
                 support_ml => _r2($r->{volume_mm3} / 1000 - $part_ml),
                 tip_d_mm => $so->{tip_d_mm},
