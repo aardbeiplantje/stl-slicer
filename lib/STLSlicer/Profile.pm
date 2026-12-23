@@ -158,7 +158,7 @@ sub datasheet_warnings ($p) {
 my %TOP = (name => 'text', resin => 'text', tds => 'text', source => 'text', currency => 'text',
            density_g_ml => [0.8, 2.5], price_per_l => [0, 1000],
            viscosity_mpas_25c => 'range', density_solid_g_ml => 'range', volumetric_shrinkage_pct => 'range',
-           datasheet => 'hash', hollow => 'hash', drains => 'hash', supports => 'hash', support_model => 'hash', families => 'hash');
+           datasheet => 'hash', unconfirmed => 'list', hollow => 'hash', drains => 'hash', supports => 'hash', support_model => 'hash', families => 'hash');
 
 sub _merge ($a, $b) {
     return $b unless ref $a eq 'HASH' && ref $b eq 'HASH';
@@ -178,6 +178,7 @@ sub new_resin ($self, $id, %o) {
         my $t = $TOP{$k}; my $v = $data->{$k};
         if ($t eq 'text') { die { reason => "$k must be text" } if ref $v || !defined $v; die { reason => "$k is too long" } if length $v > 300 }
         elsif ($t eq 'hash') { die { reason => "$k must be an object" } unless ref $v eq 'HASH' }
+        elsif ($t eq 'list') { die { reason => "$k must be a list of texts" } unless ref $v eq 'ARRAY' && !grep { ref || !defined } @$v }
         elsif ($t eq 'range') { die { reason => "$k must be [low, high]" } unless ref $v eq 'ARRAY' && @$v == 2 && !grep { !defined || ref || !m/\A\d+(?:\.\d+)?\z/ } @$v }
         else { _num($v, $k, @$t) }
     }
@@ -187,9 +188,21 @@ sub new_resin ($self, $id, %o) {
     my $base_id = $o{base} // 'default';
     my $base = $self->resin($base_id);
     my $new = _merge($base, $data);
+    # exposures belong to a resin: a printer's layer table given in data replaces the base's,
+    # and one taken from the base is marked as not printed with this resin
+    for my $pr (sort keys %{ $new->{families} // {} }) {
+        my $dl = (($data->{families} // {})->{$pr} // {})->{layers};
+        if (ref $dl eq 'HASH') { $new->{families}{$pr}{layers} = JSON::PP->new->decode(JSON::PP->new->encode($dl)); next }
+        for my $L (values %{ $new->{families}{$pr}{layers} // {} }) {
+            $L->{calibrated} = "copied from resin '$base_id' (not printed with this resin)";
+        }
+    }
+    # what the base's maker said and how the base printed belong to the base
+    if (exists $data->{datasheet}) { $new->{datasheet} = $data->{datasheet} } else { delete $new->{datasheet} }
+    delete $new->{calibration};
     $new->{id} = $id;
     $new->{derived_from} = $base_id;
-    delete $new->{unconfirmed};
+    delete $new->{unconfirmed} unless exists $data->{unconfirmed};
     # every exposure the data set is from a datasheet until a print confirms it
     my @warn;
     for my $pr (sort keys %{ $data->{families} // {} }) {

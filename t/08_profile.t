@@ -22,7 +22,7 @@ ok($r, 'new resin written');
 ok(-f "$tmp/resins/test-abs.json", 'file in the first dir');
 is($r->{base}, 'default', 'derived from default');
 like(join("\n", @{ $r->{warnings} }), qr/2\.2 s for 0\.05 mm .*datasheet/, 'datasheet exposure warned');
-is($r->{profile}{families}{'elegoo-saturn-4'}{layers}{'0.03'}{exposure_s}, 2.6, 'base layers kept');
+ok(!exists $r->{profile}{families}{'elegoo-saturn-4'}{layers}{'0.03'}, "the data's layer table replaces the base's (exposure belongs to the resin)");
 ok(!exists $r->{profile}{unconfirmed}, 'base notes dropped');
 
 my $prof2 = STLSlicer::Profile->new;
@@ -31,8 +31,10 @@ my $p = $prof2->params('elegoo-saturn-4', 'test-abs', 0.05);
 is($p->{exposure_s}, 2.2, 'datasheet exposure used');
 like($p->{exposure_source}, qr/\Adatasheet/, 'source marked datasheet');
 is($p->{supports}{cantilever_mm}, 2.5, 'cantilever from the support model');
-my $p0 = $prof2->params('elegoo-saturn-4', 'test-abs', 0.03);
-like($p0->{exposure_source}, qr/\Aprinted/, 'printed layer stays printed');
+my $cp = eval { $prof2->new_resin('copy-abs', data => { name => 'copy' }) } or diag explain $@;
+ok(!exists $cp->{profile}{datasheet}, "the base's datasheet is not inherited");
+my $p0 = $prof2->params('elegoo-saturn-4', 'copy-abs', 0.03);
+like($p0->{exposure_source}, qr/\Acopied from resin 'default' \(not printed with this resin\)/, "a base's printed exposure is not printed for the new resin");
 is($prof2->params('elegoo-saturn-4', 'default', 0.03)->{supports}, undef, 'default: no calibrated cantilever');
 
 # the resin maker's ranges (the SUNLU label): the printed default is inside them
@@ -42,7 +44,7 @@ is_deeply([STLSlicer::Profile::datasheet_warnings($dp)], [], 'default inside the
 my @dw = STLSlicer::Profile::datasheet_warnings({ %$dp, exposure_s => 5, bottom_exposure_s => 70, bottom_layers => 6 });
 is(scalar @dw, 3, 'three settings outside');
 like($dw[0], qr/exposure 5 s is outside the resin maker's range 1\.5-4 s \(SUNLU ABS-Like bottle label/, 'names the range and source');
-my $hot = eval { $prof2->new_resin('too-long', data => { families => { 'elegoo-saturn-4' => { layers => { '0.05' => { exposure_s => 4.5 } } } } }) }
+my $hot = eval { $prof2->new_resin('too-long', data => { datasheet => { source => 'test label', exposure_s => [1.5, 4] }, families => { 'elegoo-saturn-4' => { layers => { '0.05' => { exposure_s => 4.5 } } } } }) }
     or diag explain $@;
 ok((grep { m/0\.05 mm: exposure 4\.5 s is outside/ } @{ $hot->{warnings} }), 'new resin warns outside the label');
 

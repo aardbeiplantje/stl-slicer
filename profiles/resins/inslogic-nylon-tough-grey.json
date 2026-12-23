@@ -1,0 +1,137 @@
+{
+   "currency": "EUR",
+   "datasheet": {
+      "bottom_exposure_s": [
+         10,
+         60
+      ],
+      "exposure_s": [
+         2,
+         4
+      ],
+      "post_cure_min": 5,
+      "rgb_lcd": {
+         "bottom_exposure_s": [
+            20,
+            80
+         ],
+         "exposure_s": [
+            4,
+            15
+         ]
+      },
+      "source": "Inslogic product page, monochrome LCD"
+   },
+   "density_g_ml": 1.1,
+   "density_solid_g_ml": [
+      1.16,
+      1.22
+   ],
+   "derived_from": "default",
+   "families": {
+      "elegoo-saturn-4": {
+         "aa_level": 8,
+         "blur_level": 1,
+         "bottom": {
+            "exposure_s": 40,
+            "layer_height_mm": 0.03,
+            "layers": 5
+         },
+         "bottom_light_pwm": 255,
+         "exposure_delay_mode": true,
+         "grey_level": 1,
+         "layers": {
+            "0.03": {
+               "calibrated": "datasheet (not printed yet)",
+               "exposure_s": 2.6
+            },
+            "0.05": {
+               "calibrated": "datasheet (not printed yet)",
+               "exposure_s": 3
+            }
+         },
+         "light_off_s": 0,
+         "light_pwm": 255,
+         "motion_mm_and_mm_min": {
+            "bottom": {
+               "lift": [
+                  3,
+                  60
+               ],
+               "lift2": [
+                  4,
+                  180
+               ],
+               "retract": [
+                  4,
+                  180
+               ],
+               "retract2": [
+                  3,
+                  60
+               ]
+            },
+            "normal": {
+               "lift": [
+                  3,
+                  60
+               ],
+               "lift2": [
+                  4,
+                  180
+               ],
+               "retract": [
+                  4,
+                  180
+               ],
+               "retract2": [
+                  3,
+                  60
+               ]
+            }
+         },
+         "transition": {
+            "layers": 5,
+            "shape": "linear"
+         },
+         "waits_s": {
+            "bottom": {
+               "after_lift": 0,
+               "after_retract": 3,
+               "before_lift": 1
+            },
+            "normal": {
+               "after_lift": 0,
+               "after_retract": 1,
+               "before_lift": 1
+            }
+         }
+      }
+   },
+   "id": "inslogic-nylon-tough-grey",
+   "name": "Inslogic Nylon-Like Tough Grey",
+   "price_per_l": 25,
+   "resin": "Inslogic Nylon-Like Tough Resin, Grey, 1 kg (box label, photo by the user 2026-12-23)",
+   "source": "Inslogic product page ranges as quoted by a web search 2026-12-23 (the pages were rate-limited and the TDS PDF link was 404); exposures chosen inside the monochrome range, not printed",
+   "support_model": {
+      "cantilever_max_mm": null,
+      "note": "not calibrated yet; see PLAN.md 8.4",
+      "overhang_min_deg": null,
+      "peel_stress_kpa": null,
+      "tip_strength_n_per_mm2": null
+   },
+   "tds": "https://www.inslogic3d.com/products/nylon-like-tough-resin",
+   "unconfirmed": [
+      "density_g_ml 1.1 is the base resin value, not from Inslogic",
+      "price_per_l is the base resin value",
+      "bottom exposure 40 s and 5 bottom layers are the base resin values (inside the Inslogic range)"
+   ],
+   "viscosity_mpas_25c": [
+      200,
+      400
+   ],
+   "volumetric_shrinkage_pct": [
+      6,
+      8
+   ]
+}
