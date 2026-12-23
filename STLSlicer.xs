@@ -496,3 +496,34 @@ render_rgb(stl, rotation, w, h)
     RETVAL = out;
   OUTPUT:
     RETVAL
+
+SV *
+_openings(stl, rotation, step_mm, max_d_mm)
+    const char *stl
+    SV *rotation
+    double step_mm
+    double max_d_mm
+  CODE:
+    /* [ { axis => 0|1|2, at => [x,y,z], d_mm }, ... ]: small holes in the (rotated) part's sections */
+    char err[SS_ERRLEN]; ss_mesh m; double r[9];
+    int rc = get_rot(aTHX_ rotation, r);
+    if (rc < 0) croak("rotation must have 9 numbers\n");
+    if (ss_mesh_load(&m, stl, err)) croak("%s\n", err);
+    if (rc > 0) { ss_mesh_rotate(&m, r); ss_mesh_bounds(&m); }
+    ss_opening *o = NULL; size_t n = 0;
+    rc = ss_small_openings(&m, step_mm, max_d_mm, 20000, &o, &n, err);
+    ss_mesh_free(&m);
+    if (rc) croak("%s\n", err);
+    AV *res = newAV();
+    for (size_t i = 0; i < n; i++) {
+        HV *h = newHV();
+        double at[3] = {o[i].x, o[i].y, o[i].z};
+        hv_stores(h, "axis", newSViv(o[i].axis));
+        hv_stores(h, "at", vec3(aTHX_ at));
+        hv_stores(h, "d_mm", newSVnv(o[i].d_mm));
+        av_push(res, newRV_noinc((SV *)h));
+    }
+    free(o);
+    RETVAL = newRV_noinc((SV *)res);
+  OUTPUT:
+    RETVAL

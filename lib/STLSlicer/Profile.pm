@@ -132,6 +132,7 @@ sub params ($self, $printer_id, $resin_id, $layer_mm = undef) {
     # where the exposure comes from: 'printed ...' once a print confirmed it
     $p{exposure_source} = $L->{calibrated} // 'unknown';
     $p{datasheet} = $rs->{datasheet} if ref $rs->{datasheet} eq 'HASH';
+    $p{hole_min_d_mm} = _num($sm->{hole_min_d_mm}, 'smallest open hole', 0.1, 10) if defined $sm->{hole_min_d_mm};
     return \%p;
 }
 

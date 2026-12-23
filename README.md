@@ -60,7 +60,9 @@ the print, `calibrate --job ... --survived JSON` (read from the photo by the
 model, confirmed by the user) writes the cantilever limit, the tip diameter
 and the smallest open hole into the resin profile and marks the exposure
 printed, or changes the exposure for a new plate when it printed wrong.
-Slicing runs in `STL2GOO_THREADS` threads (default 4) with the same bytes
+Plans also warn about designed openings narrower than the resin keeps open
+(from the calibration plate), and support tips are placed on the exact mesh
+surface. Slicing runs in `STL2GOO_THREADS` threads (default 4) with the same bytes
 for any count: the whistle in 2.6 s, the maze plate in 6.6 s. Next: test
 prints and the model eval (PLAN.md §10).
 

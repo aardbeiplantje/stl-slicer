@@ -195,6 +195,12 @@ sub plan (%o) {
         } else { unlink $out }
         $pt->{rotate} = $j->{rotate};
     }
+    # designed openings narrower than the resin keeps open (on the source part as oriented)
+    require STLSlicer::Openings;
+    my ($hole_lim) = STLSlicer::Openings::limit($p);
+    my @open = map { my $j = $chosen[$_];
+        STLSlicer::Openings::find($job->{parts}[$_]{stl}, (grep({ $_ != 0 } @{ $j->{rotate} }) ? STLSlicer::Plate::rotation_matrix($j->{rotate}) : undef), $hole_lim)
+    } 0 .. $#parts;
     my @cos_sides = map { delete $_->{cosmetic_sides} } @parts;
     my $inst = STLSlicer::Plate::plan($p, \@parts, gap_mm => $ch->{gap_mm},
         info => sub ($stl, $rot) { STLSlicer::mesh_info($stl, $rot) });
@@ -224,6 +230,7 @@ sub plan (%o) {
         }
         unless ($in->{copy} > 1) {
             push @risks, map { "part $i: $_" } @{ $use->{risks} };
+            push @risks, STLSlicer::Openings::risk("part $i", $open[$i], STLSlicer::Openings::limit($p));
             push @risks, sprintf("part %d: %d support(s) stand on the part itself and leave marks there", $i, $s->{supports}{on_part})
                 if $s && $s->{clean} && $s->{supports} && $s->{supports}{on_part};
             if ($s && $s->{clean} && $s->{supports} && (my $ct = $s->{supports}{contacts})) {
@@ -237,6 +244,7 @@ sub plan (%o) {
                         score => $j->{score}, flags => $j->{flags}, metrics => $j->{metrics},
                         cosmetic => $cos_sides[$i] // [],
                         hollow_offer => $offers[$i],
+                        small_openings => $open[$i],
                         ($s && $s->{clean} ? (prepared => { stl_sha256 => $s->{stl_sha256}, tried => $s->{tried}, check => $s->{check}, resin_ml => $s->{resin_ml} },
                                               ($s->{supports} ? (supports => $s->{supports}) : ()), ($s->{hollow} ? (hollow => $s->{hollow}) : ()),
                                               ($s->{drains} ? (drains => $s->{drains}) : ()), cuts => $s->{cuts},

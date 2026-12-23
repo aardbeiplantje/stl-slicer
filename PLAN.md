@@ -26,6 +26,7 @@ Status: M1 done (STL → GOO works, not yet test-printed). Date: 2026-12-22.
 | 2026-12-23 | Resin `default` gets the SUNLU ABS-Like **bottle label** (photo from the user): monochrome LCD exposure 1.5–4 s, bottom 10–60 s, 5 bottom layers (RGB 4–12 / 20–80 / 5 kept for the record), 405 nm, storage 15–35 °C, two years, wash in > 95 % alcohol. The printed 2.6 s / 40 s / 5 are inside. A resin's `datasheet` ranges are now checked: `profiles --new`, `calibrate` (an exposure step that leaves the range) and `plan` (a risk) warn when an exposure or bottom-layer count is outside them. |
 | 2026-12-23 | The user's other resins as profiles (labels photographed; Inslogic's pages rate-limited and its TDS link 404, so the values come from search results and are marked not printed): `inslogic-nylon-tough-grey` (Inslogic monochrome range 2–4 s / bottom 10–60 s, post-cure 5 min; 2.6 s at 0.03 mm, 3.0 s at 0.05 mm) and `inslogic-flexible-70a-black` (no Inslogic exposure published; 5 s at 0.05 mm and 55 s × 5 bottom layers from one user review; Shore 70A, post-cure 5 min without heat; cantilever 2 mm as a cautious guess). Fixed `profiles --new`: a new resin no longer inherits the base's layer table as printed (marked "copied from ... not printed with this resin"), nor its datasheet or calibration history; a layer table in the data replaces the base's. |
 | 2026-12-23 | **Exact support contacts** (M4 open item): after the grid plan, a vertical ray through each tip finds the mesh surfaces at its (x, y); the tip moves onto the nearest underside (the grid could leave it up to half a cell, ≥ 0.25 mm, in air or buried) and an on-part foot onto the nearest top surface; tips with no underside within a cell and shafts that would cross the part are counted (plan risks, report). The maze cover: 8 tips moved by up to 0.10 mm, none in air. Report uses the resin's tip diameter. Maze print result: fine; Lychee's many supports left marks on the cover's Christmas-tree relief (keep tips off cosmetic detail). |
+| 2026-12-23 | **Small designed openings** (`src/openings.c`, `Openings.pm`): the mesh is cut every 0.3 mm across z, x and y; the cut segments are oriented by the face normal and linked into loops by their exact end points, and a loop with negative area is a hole in that section. Holes ≥ 0.2 mm that run ≥ 3 sections, narrower than the resin's `support_model.hole_min_d_mm` (from the calibration plate; 0.8 mm when not calibrated), are listed per part in `plan.json` (`small_openings`) and as a plan risk; they are kept as designed. Found on the whistle: 0.76 mm along z (likely its air slit) and two 0.2 mm features; none on the maze parts; 0.1–0.5 s per part. |
 
 Next: apply the aicli patch and run the model eval (§8.5) on the user's
 machine; test prints of the re-sliced whistle, a supported part and a hollow
@@ -780,8 +781,8 @@ general VLMs.
    `slice_calibrate`. Open: arms at several overhang angles, islands of
    increasing area, an exposure matrix (per-layer exposure bands or grey
    levels), XY/hole compensation from measured sizes, a per-release plate
-   (Ultra tilt), and using `hole_min_d_mm` to warn about designed holes that
-   will close.
+   (Ultra tilt). Built since: `hole_min_d_mm` warns about designed openings
+   that may close.
 9. **M8 – HIP helper**, memory budget next to inference, CPU/GPU equivalence.
 10. **M9 – more printers** (other GOO machines as profiles, then other
     encoders such as CTB behind the same interface), optional MCP wrapper,

@@ -2,7 +2,7 @@ package TestSTL;
 # Write small binary STL test meshes.
 use v5.36;
 use Exporter 'import';
-our @EXPORT_OK = qw(box_tris write_stl run_cli);
+our @EXPORT_OK = qw(box_tris frame_tris write_stl run_cli);
 use JSON::PP ();
 
 # 12 triangles of an axis-aligned box, outward normals (CCW seen from outside); $inward flips them
@@ -29,6 +29,22 @@ sub run_cli (@args) {
     my $code = $? >> 8;
     my $j = eval { JSON::PP->new->decode($out) };
     return ($code, $j // { raw => $out });
+}
+
+# a manifold plate x0..x1, y0..y1, z0..z1 with one square through-hole hx0..hx1, hy0..hy1 (along z)
+sub frame_tris ($x0, $y0, $x1, $y1, $hx0, $hy0, $hx1, $hy1, $z0, $z1) {
+    my @O = ([$x0, $y0], [$x1, $y0], [$x1, $y1], [$x0, $y1]);
+    my @H = ([$hx0, $hy0], [$hx1, $hy0], [$hx1, $hy1], [$hx0, $hy1]);
+    my @t;
+    for my $i (0 .. 3) {
+        my $j = ($i + 1) % 4;
+        my ($o0, $o1, $h0, $h1) = ($O[$i], $O[$j], $H[$i], $H[$j]);
+        push @t, [[@$o0, $z1], [@$o1, $z1], [@$h1, $z1]], [[@$o0, $z1], [@$h1, $z1], [@$h0, $z1]];   # top
+        push @t, [[@$o0, $z0], [@$h1, $z0], [@$o1, $z0]], [[@$o0, $z0], [@$h0, $z0], [@$h1, $z0]];   # bottom
+        push @t, [[@$o0, $z0], [@$o1, $z0], [@$o1, $z1]], [[@$o0, $z0], [@$o1, $z1], [@$o0, $z1]];   # outer wall
+        push @t, [[@$h1, $z0], [@$h0, $z0], [@$h0, $z1]], [[@$h1, $z0], [@$h0, $z1], [@$h1, $z1]];   # hole wall
+    }
+    return @t;
 }
 
 1;

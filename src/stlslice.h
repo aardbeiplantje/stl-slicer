@@ -231,4 +231,9 @@ void ss_drain_opts_default(ss_drain_opts *o);
 int  ss_drain_plan(const ss_mesh *m, const ss_drain_opts *o, double *cuts, size_t max_cuts, size_t *ncuts,
                    ss_drain_info *info, char *err);
 
+/* small openings (holes through the part along x, y, z): one entry per section plane */
+typedef struct { int axis; double x, y, z, d_mm; } ss_opening;   /* axis 0/1/2 = along x/y/z */
+int ss_small_openings(const ss_mesh *m, double step_mm, double max_d_mm, int max_found,
+                      ss_opening **found, size_t *nfound, char *err);
+
 #endif
