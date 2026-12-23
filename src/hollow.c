@@ -16,7 +16,8 @@
  * through the wall along x, y, or down (only where the air under the part is
  * open, i.e. the part is lifted); a vent prefers the sides to the top. The
  * holes are cylinders, cut from each layer by the rasterizer. A hole whose
- * exit has solid (a support) in front of it is not used.
+ * exit has solid (a support) in front of it is not used, and one that leaves
+ * through a cosmetic side (opts.avoid) only when there is no other way out.
  * Existing openings count: air that reaches the outside needs no hole.
  * Deterministic: fixed scan orders, integer distances. */
 #include "stlslice.h"
@@ -41,6 +42,7 @@ void ss_drain_opts_default(ss_drain_opts *o) {
     o->hole_d_mm = 3.0;
     o->min_ml = 0.5;
     o->max_holes = 16;
+    o->avoid = NULL; o->navoid = 0;
 }
 
 static double grid_cell(const ss_mesh *m, double want, size_t max_cells, double min_cell) {
@@ -292,7 +294,12 @@ int ss_drain_plan(const ss_mesh *m, const ss_drain_opts *o, double *cuts, size_t
             if (pass == 1 && zhi - zlo < 2 * rcell) break;      /* a flat piece: one hole does both */
             /* directions: drain +x -x +y -y -z; vent +x -x +y -y +z */
             int dirs[5] = {0, 1, 2, 3, pass == 0 ? 5 : 4};
-            long best = -1; size_t bi = 0; int bk = 0, bsteps = 0;
+            long long best = -1; size_t bi = 0; int bk = 0, bsteps = 0;
+            int avoided[6] = {0};                             /* hole directions that leave through a cosmetic side */
+            for (int k = 0; k < 6; k++) for (size_t a = 0; a < o->navoid; a++) {
+                const double *v = o->avoid + 3 * a;
+                if (dx6[k] * v[0] + dy6[k] * v[1] + dz6[k] * v[2] > 0.5) avoided[k] = 1;
+            }
             for (int y = 0; y < gh; y++) for (int x = 0; x < gw; x++) {
                 size_t i = (size_t)zl * plane + (size_t)y * gw + x;
                 if (lab[i] != id) continue;
@@ -333,10 +340,11 @@ int ss_drain_plan(const ss_mesh *m, const ss_drain_opts *o, double *cuts, size_t
                         if (PX < 0 || PY < 0 || PZ < 0 || PX >= gw || PY >= gh || PZ >= gd) continue;
                         if (lab[(size_t)PZ * plane + (size_t)PY * gw + PX] == id) cover++;
                     }
-                    /* shortest wall first, then the widest opening, then the shortest way
-                     * out (not across the cavity to the far wall), then sides before
-                     * up/down, then scan order */
-                    long score = (((long)len * 1024 + (1023 - (cover > 1023 ? 1023 : cover))) * 4096 + steps) * 16 + (k >= 4 ? 8 : 0) + di;
+                    /* not through a cosmetic side first, then the shortest wall, then the widest
+                     * opening, then the shortest way out (not across the cavity to the far wall),
+                     * then sides before up/down, then scan order */
+                    long long score = ((((long long)avoided[k] * 1048576 + len) * 1024 + (1023 - (cover > 1023 ? 1023 : cover))) * 4096 + steps) * 16
+                                      + (k >= 4 ? 8 : 0) + di;
                     if (best < 0 || score < best) { best = score; bi = i; bk = k; bsteps = steps; }
                 }
             }

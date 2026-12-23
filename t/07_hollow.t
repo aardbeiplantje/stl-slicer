@@ -83,6 +83,21 @@ is $s->{supports}{lift_mm}, 0, '... stays on the plate';
 cmp_ok $s->{supports}{internal}, '>', 0, "... $s->{supports}{internal} supports inside hold the inner roof";
 is $s->{supports}{on_part}, 0, '... none leaves a visible mark';
 is scalar @{ $s->{drains}{holes} }, 2, '... two holes';
+my @d0 = map { $_->{dir} } @{ $s->{drains}{holes} };
+ok !(grep { defined $_->{cosmetic} } @{ $s->{drains}{holes} }), "... through @d0, no cosmetic side named";
+
+# cosmetic sides: holes leave another way; when every way is cosmetic, they still drain and say where
+$s = STLSlicer::Prepare::part("$T/cube.stl", $cube_c, $p, "$T/cube_c.stl", hollow => 1, supports => 'auto', cosmetic => [@d0]);
+my @d1 = map { $_->{dir} } @{ $s->{drains}{holes} };
+is scalar @d1, 2, "with @d0 cosmetic: still two holes (@d1)";
+ok !(grep { my $x = $_; grep { $_ eq $x } @d0 } @d1), '... not through those sides';
+ok !(grep { defined $_->{cosmetic} } @{ $s->{drains}{holes} }), '... none on a cosmetic side';
+$s = STLSlicer::Prepare::part("$T/cube.stl", $cube_c, $p, "$T/cube_c2.stl", hollow => 1, supports => 'auto', cosmetic => ['+x', '-x', '+y', '-y']);
+ok $s->{clean}, 'all four sides cosmetic: still clean (the resin must get out)';
+my ($dh) = grep { $_->{dir} ne '+z' } @{ $s->{drains}{holes} };
+ok $dh && defined $dh->{cosmetic} && $dh->{cosmetic} eq $dh->{dir}, "... the drain goes through $dh->{dir} and says so";
+my ($vh) = grep { $_->{at}[2] > 20 } @{ $s->{drains}{holes} };
+is $vh && $vh->{dir}, '+z', '... the vent goes up through the top instead of a side';
 $s = STLSlicer::Prepare::part("$T/cube.stl", $cube_c, $p, "$T/cube_n.stl", hollow => 1, supports => 'none');
 ok !$s->{clean}, 'hollow with supports none: the inner roof is not held';
 ok $s->{check}{flags}{needs_supports}, '... it needs supports';

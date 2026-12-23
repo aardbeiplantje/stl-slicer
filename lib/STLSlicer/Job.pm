@@ -277,6 +277,10 @@ sub plan (%o) {
                 push @risks, sprintf("part %d: %d support(s) pass through the part on their way down; they fuse into it there", $i, $ct->{through_part}) if $ct->{through_part};
                 push @risks, sprintf("part %d: %d support(s) come within %.1f mm of the part away from their tip (base or shaft); they fuse to it there and leave a scar", $i, $ct->{touch_part}, 0.3) if $ct->{touch_part};
             }
+            if ($s && $s->{clean} && $s->{drains}) {
+                push @risks, sprintf("part %d: a drain hole at z %.1f mm goes through cosmetic side %s (no other way out)", $i, $_->{at}[2], $_->{cosmetic})
+                    for grep { defined $_->{cosmetic} } @{ $s->{drains}{holes} };
+            }
             if ($s && $s->{clean} && $s->{supports} && (my $cs = $s->{supports}{cosmetic_tips})) {
                 push @risks, sprintf("part %d: %d support tip(s) touch cosmetic side %s; each leaves a small mark there", $i, $cs->{$_}, $_) for sort keys %$cs;
             }

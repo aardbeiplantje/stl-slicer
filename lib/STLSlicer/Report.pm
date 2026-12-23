@@ -84,6 +84,9 @@ sub expect_items ($v, $plan) {
         my %dir = ('+x' => 'the +x side', '-x' => 'the -x side', '+y' => 'the +y side', '-y' => 'the -y side', '+z' => 'the top', '-z' => 'the bottom');
         push @e, sprintf("<b>%d drain hole%s</b> of %.1f mm (%s) let the resin inside run out and air in; the lower one drains, the upper one vents. Rinse the inside through them and cure it with them open; plug them afterwards if you like.",
             scalar @h, (@h == 1 ? '' : 's'), $h[0]{d_mm}, join(', ', map { sprintf('in %s at z %.1f mm of the part as printed', $dir{ $_->{dir} } // $_->{dir}, $_->{at}[2]) } @h)) if @h;
+        my @c = grep { defined $_->{cosmetic} } @h;
+        push @e, sprintf("<b>%d drain hole%s go%s through the cosmetic side %s</b>: the cavity has no other way out in this orientation.",
+            scalar @c, (@c == 1 ? '' : 's'), (@c == 1 ? 'es' : ''), esc(join(', ', do { my %u; grep { !$u{$_}++ } map { $_->{cosmetic} } @c }))) if @c;
     }
     push @e, "The model carries its own supports (presupported); they are sliced as they are." if $plan->{supports} eq 'presupported';
     push @e, sprintf("Its inside is open toward the vat (a suction cup of up to %.0f mm&sup2; between z %.1f and %.1f mm). Each peel pulls on it, which is why it sticks harder than its contact area suggests. Expect resin in the cavity when it comes up: let it drain, or tilt the plate, before taking it off.",

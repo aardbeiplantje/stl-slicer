@@ -35,6 +35,7 @@ Status: M1 done (STL → GOO works, not yet test-printed). Date: 2026-12-22.
 | 2026-12-23 | **Tips off cosmetic sides**: the exact-contact pass keeps the outward normal of the face each tip touches (`n_top`). A tip counts as on a cosmetic side when that face is within 60° of the side and lies in the outer half of the part toward it, so an inner wall or lip facing the same way does not count; tips inside closed cavities are left out. The plan lists them per side (`supports.cosmetic_tips`), as a risk and in the report. `orient auto` with `supports auto` treats them like an unfixed orientation: it tries the next one that keeps the cosmetic sides up. When every option has them, it plans the first clean one. On the maze cover (+z, +x, -x cosmetic) the first version counted a 0.6 mm inner lip at the open end as -x; with the outer-half rule c14 has none and is chosen. Tests: t/06 (counting, with a turned part), t/12 (fallback). 399 tests. |
 | 2026-12-23 | **Cosmetic ranking and layer advice**: with cosmetic sides, `orient auto` ranks the candidates that keep them up by score plus a layer-line cost per side: 0 when the side faces up or is a vertical wall, up to 25 at 45° (sin 2a), and more when it leans down. Each placed part lists `cosmetic_tilt` (degrees from up per side), and the report says per side whether it faces up, is a wall or leans. When a side leans and the resin has a thinner calibrated layer than the job's, `layer_advice` in the plan and a report line give that layer and the print time at it. The maze cover with the Inslogic Tough resin at 0.05 mm: +z leans 45°, 0.03 mm in about 10.5 h instead of 6.5 h. The default resin has only 0.03 mm, so no advice there. t/13. 417 tests. |
 | 2026-12-23 | **aicli: name every decorated side**: aicli d98596a (by the aicli session) changes the `cosmetic` description of `slice_plan`: the model is to look at the renders and name every side with relief, engraving or text, not only the top. Only sessions started after it get the new text. |
+| 2026-12-23 | **Drain holes off cosmetic sides** (M5 open item): the cosmetic sides, turned into the plate frame, go to the hole planner (`drains.avoid`). A hole whose direction is within 60° of one ranks after every other way out. Each hole in the plan names the cosmetic side it still goes through (`cosmetic`), with a risk and a report line. Hollow 30 mm cube on the plate: with its holes' side marked cosmetic, both move to the opposite side. With all four sides cosmetic, the drain still goes through one (the plate seals the bottom) and says so, and the vent goes up through the top. t/07. |
 
 Next: run the model eval (§8.5) on the user's
 machine; test prints of the re-sliced whistle, a supported part and a hollow
@@ -773,7 +774,7 @@ general VLMs.
    `tip_area_per_load` and the cantilever limit from prints (§8.4).
 6. **M5 – hollowing (always offered), drain holes, cup detection.**
    **v0 done 2026-12-22** (§5.4 as built). Open: a lattice instead of
-   internal supports for big inner roofs, holes on non-cosmetic faces only,
+   internal supports for big inner roofs (holes avoid cosmetic sides since 2026-12-23),
    the plug-free drain position for how the part is held after printing,
    uniform wall thickness at the voxel steps, and the cup model calibrated
    on the maze print.

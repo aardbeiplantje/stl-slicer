@@ -226,6 +226,10 @@ typedef struct {
     double hole_d_mm;
     double min_ml;          /* enclosed air smaller than this needs no hole */
     int    max_holes;
+    /* directions (plate frame, unit vectors) a hole should not leave through: cosmetic sides. A hole whose
+     * direction is within 60 deg of one is used only when the piece has no other way out */
+    const double *avoid;    /* navoid x 3 */
+    size_t navoid;
 } ss_drain_opts;
 typedef struct { double cell_mm, enclosed_mm3; int enclosed, holes, down; } ss_drain_info;
 void ss_drain_opts_default(ss_drain_opts *o);

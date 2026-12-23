@@ -70,6 +70,17 @@ sub hollow_offer ($stl, $cand, $params) {
 # prepare $stl turned by the candidate $cand; writes $out_stl when anything is
 # needed, else returns undef (the part is sliced as it is).
 #   hollow => 0|1, supports => 'auto'|'none'|'presupported'
+# cosmetic sides in the plate frame (R d): [{ name, plate => [x, y, z] }]
+sub cosmetic_frame ($rot, $cosmetic) {
+    return [] unless $cosmetic && @$cosmetic;
+    my $dirs = STLSlicer::Orient::cosmetic_dirs($cosmetic);
+    return [map {
+        my $d = $dirs->[$_];
+        { name => (ref $cosmetic->[$_] ? JSON::PP->new->canonical->encode($cosmetic->[$_]) : $cosmetic->[$_]),
+          plate => [map { my $i = $_; 0 + sprintf('%.9f', $rot->[3 * $i] * $d->[0] + $rot->[3 * $i + 1] * $d->[1] + $rot->[3 * $i + 2] * $d->[2]) } 0 .. 2] }
+    } 0 .. $#$dirs];
+}
+
 # support tips on a cosmetic side: the face a tip touches faces that side (within 60 deg) and lies in the outer half
 # toward that side (past half the way from the centre of the bounding box to its face), so an inner wall or lip
 # facing the same way does not count; internal tips leave no visible mark
@@ -110,6 +121,8 @@ sub part ($stl, $cand, $params, $out_stl, %o) {
     my $ho = _opts(\%HOLLOW, $params->{hollow});
     my $do = _opts(\%DRAIN, $params->{drains});
     my $rot = STLSlicer::Plate::rotation_matrix($cand->{rotate});
+    # cosmetic sides turned into the plate frame: drain holes do not leave through them unless they must
+    my $avoid = cosmetic_frame($rot, $o{cosmetic});
     # long shallow overhangs only get tips when they are over the flag limit (the whistle printed with 474 mm2)
     my $slope = ($cand->{metrics}{shallow_mm2} // 0) >= $STLSlicer::Orient::T{shallow_mm2} ? 25 : 0;
     my @lifts = !$need_sup ? (0) : $f->{weak_base} ? ($so->{lift_mm}) : (0, $so->{lift_mm});
@@ -118,7 +131,7 @@ sub part ($stl, $cand, $params, $out_stl, %o) {
     for my $lift (@lifts) {
         my %opt;
         $opt{hollow} = $ho if $hollow;
-        $opt{drains} = $do if $drains;
+        $opt{drains} = { %$do, (@$avoid ? (avoid => [map { $_->{plate} } @$avoid]) : ()) } if $drains;
         if ($need_sup) {
             my %s = (%$so, lift_mm => $lift, slope_deg => $slope);
             delete $s{tip_area_per_load};
@@ -162,8 +175,10 @@ sub part ($stl, $cand, $params, $out_stl, %o) {
             my @holes = map {
                 my $c = $_; my @d = map { $c->[3 + $_] - $c->[$_] } 0 .. 2;
                 my ($ax) = sort { abs($d[$b]) <=> abs($d[$a]) || $a <=> $b } 0 .. 2;
+                my @e = (0, 0, 0); $e[$ax] = $d[$ax] > 0 ? 1 : -1;
+                my ($on) = map { $_->{name} } grep { $_->{plate}[0] * $e[0] + $_->{plate}[1] * $e[1] + $_->{plate}[2] * $e[2] > 0.5 } @$avoid;
                 { at => [map { _r1($_) } @$c[0 .. 2]], d_mm => _r2(2 * $c->[6]),
-                  dir => ($d[$ax] > 0 ? '+' : '-') . (qw(x y z))[$ax] }
+                  dir => ($d[$ax] > 0 ? '+' : '-') . (qw(x y z))[$ax], (defined $on ? (cosmetic => $on) : ()) }
             } @{ $r->{cuts} };
             $res->{drains} = { enclosed => $r->{drains}{enclosed}, enclosed_ml => _r2($r->{drains}{enclosed_mm3} / 1000), holes => \@holes };
         }

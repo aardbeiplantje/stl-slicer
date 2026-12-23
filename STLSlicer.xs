@@ -315,7 +315,7 @@ _prepare(stl, rotation, opts, oopts, out_stl)
      * { points, info (supports), hollow, drains, cuts, check, volume_mm3, size } */
     char err[SS_ERRLEN]; ss_mesh m, all; double r[9];
     HV *hh = h_hash(aTHX_ opts, "hollow"), *sh = h_hash(aTHX_ opts, "supports"), *dh = h_hash(aTHX_ opts, "drains");
-    ss_support_opts so; ss_orient_opts oo; ss_hollow_opts ho; ss_drain_opts dopt;
+    ss_support_opts so; ss_orient_opts oo; ss_hollow_opts ho; ss_drain_opts dopt; double avoid_v[96];
     ss_support_opts_default(&so); ss_orient_opts_default(&oo); ss_hollow_opts_default(&ho); ss_drain_opts_default(&dopt);
     if (sh) {
 #define SN(k) so.k = h_num(aTHX_ sh, #k, so.k)
@@ -338,6 +338,18 @@ _prepare(stl, rotation, opts, oopts, out_stl)
         dopt.hole_d_mm = h_num(aTHX_ dh, "hole_d_mm", dopt.hole_d_mm);
         dopt.min_ml = h_num(aTHX_ dh, "min_ml", dopt.min_ml);
         dopt.max_holes = (int)h_num(aTHX_ dh, "max_holes", dopt.max_holes);
+        SV **av = hv_fetchs(dh, "avoid", 0);
+        if (av && SvROK(*av) && SvTYPE(SvRV(*av)) == SVt_PVAV) {
+            AV *a = (AV *)SvRV(*av);
+            SSize_t n = av_len(a) + 1;
+            if (n > 32) croak("drains.avoid: at most 32 directions\n");
+            for (SSize_t i = 0; i < n; i++) {
+                SV **e = av_fetch(a, i, 0);
+                if (!e || !SvROK(*e) || SvTYPE(SvRV(*e)) != SVt_PVAV || av_len((AV *)SvRV(*e)) != 2) croak("drains.avoid: each direction is [x, y, z]\n");
+                for (int k = 0; k < 3; k++) { SV **c = av_fetch((AV *)SvRV(*e), k, 0); avoid_v[3 * i + k] = c ? SvNV(*c) : 0; }
+            }
+            dopt.avoid = avoid_v; dopt.navoid = (size_t)n;
+        }
     }
     orient_opts_hv(aTHX_ oopts, &oo);
     int rc = get_rot(aTHX_ rotation, r);
