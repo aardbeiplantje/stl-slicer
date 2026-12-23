@@ -332,6 +332,8 @@ _prepare(stl, rotation, opts, oopts, out_stl)
         ho.wall_mm = h_num(aTHX_ hh, "wall_mm", ho.wall_mm);
         ho.min_cavity_ml = h_num(aTHX_ hh, "min_cavity_ml", ho.min_cavity_ml);
         ho.max_cavities = (int)h_num(aTHX_ hh, "max_cavities", ho.max_cavities);
+        ho.lattice_mm = h_num(aTHX_ hh, "lattice_mm", ho.lattice_mm);
+        ho.lattice_d_mm = h_num(aTHX_ hh, "lattice_d_mm", ho.lattice_d_mm);
     }
     if (dh) {
         dopt.cell_mm = h_num(aTHX_ dh, "cell_mm", dopt.cell_mm);
@@ -414,7 +416,7 @@ _prepare(stl, rotation, opts, oopts, out_stl)
     hv_stores(ih, "raft_mm2", newSVnv(info.raft_mm2));
     hv_stores(ih, "lift_mm", newSVnv(sh && so.lift_mm > 0 ? ceil(so.lift_mm / info.cell_mm - 1e-9) * info.cell_mm : 0));
     hv_stores(ih, "volume_mm3", newSVnv(ss_mesh_volume(&all)));
-    hv_stores(hv, "cell_mm", newSVnv(hi.cell_mm)); hv_stores(hv, "cavity_mm3", newSVnv(hi.cavity_mm3));
+    hv_stores(hv, "cell_mm", newSVnv(hi.cell_mm)); hv_stores(hv, "cavity_mm3", newSVnv(hi.cavity_mm3)); hv_stores(hv, "lattice_mm3", newSVnv(hi.lattice_mm3));
     hv_stores(hv, "cavities", newSViv(hi.cavities)); hv_stores(hv, "solid_mm3", newSVnv(vol0)); hv_stores(hv, "part_mm3", newSVnv(part_vol));
     hv_stores(dv, "cell_mm", newSVnv(di.cell_mm)); hv_stores(dv, "enclosed_mm3", newSVnv(di.enclosed_mm3));
     hv_stores(dv, "enclosed", newSViv(di.enclosed)); hv_stores(dv, "holes", newSViv(di.holes)); hv_stores(dv, "down", newSViv(di.down)); hv_stores(dv, "cups", newSViv(di.cups));

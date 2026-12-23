@@ -125,7 +125,7 @@ sub load_job ($jd) {
 # choices: { parts => [ { orient => 'auto'|'cN', cosmetic => [...], at => [x,y] } ],
 #            supports => 'none'|'auto'|'presupported', hollow => 'no'|'auto'|'yes',
 #            gap_mm => N, notes => "model's rationale" }
-my %CHOICE_KEYS = map { $_ => 1 } qw(parts supports hollow gap_mm notes);
+my %CHOICE_KEYS = map { $_ => 1 } qw(parts supports hollow lattice gap_mm notes);
 my %PART_CHOICE = map { $_ => 1 } qw(orient cosmetic at design accept);
 
 sub plan_hash ($plan) {
@@ -163,6 +163,8 @@ sub plan (%o) {
     _refuse("supports must be auto, none or presupported", [qw(auto none presupported)]) unless $supports =~ m/\A(?:auto|none|presupported)\z/;
     my $hollow = $ch->{hollow} // 'auto';
     _refuse("hollow must be auto, yes or no", [qw(auto yes no)]) unless $hollow =~ m/\A(?:auto|yes|no)\z/;
+    my $lattice = $ch->{lattice} // 'auto';
+    _refuse("lattice must be auto, yes or no", [qw(auto yes no)]) unless $lattice =~ m/\A(?:auto|yes|no)\z/;
     my $pc = $ch->{parts} // [];
     _refuse("parts must be a list with one entry per part (" . scalar(@{ $job->{parts} }) . ")") unless ref $pc eq 'ARRAY' && @$pc <= @{ $job->{parts} };
     my @parts;
@@ -239,7 +241,7 @@ sub plan (%o) {
         _refuse("part $i: no proposal '$bad[0]' for this orientation" . (@pr ? '' : ' (none is made)'), [map { $_->{id} } @pr]) if @bad;
         my %acc = map { ($_ => 1) } @$accept;
         my $out = "$jd/prepared_part$i.stl";
-        my $s = STLSlicer::Prepare::part($pt->{stl}, $j, $p, $out, hollow => $do_hollow, supports => $supports, cosmetic => $cos,
+        my $s = STLSlicer::Prepare::part($pt->{stl}, $j, $p, $out, hollow => $do_hollow, supports => $supports, cosmetic => $cos, lattice => $lattice,
                                          vent_cups => $acc{vent} ? 1 : 0);
         if ($s) {
             $s->{stl_sha256} = _sha256_file($out);
@@ -324,6 +326,7 @@ sub plan (%o) {
                         ($s && $s->{clean} ? (prepared => { stl_sha256 => $s->{stl_sha256}, tried => $s->{tried}, check => $s->{check}, resin_ml => $s->{resin_ml} },
                                               ($s->{supports} ? (supports => $s->{supports}) : ()), ($s->{hollow} ? (hollow => $s->{hollow}) : ()),
                                               ($s->{drains} ? (drains => $s->{drains}) : ()), cuts => $s->{cuts},
+                                              ($s->{lattice_offer} ? (lattice_offer => $s->{lattice_offer}) : ()),
                                               rotate_source => $j->{rotate}, source_stl => $job->{parts}[$i]{stl}) : ()) };
     }
     my %u; @problems = grep { !$u{$_}++ } @problems;
@@ -337,7 +340,7 @@ sub plan (%o) {
         job => $job->{name}, engine => $STLSlicer::VERSION, created => $job->{created},
         printer => $job->{printer}, resin => $job->{resin}, layer_mm => $job->{layer_mm},
         inputs => [map { { stl => $_->{stl}, sha256 => $_->{sha256} } } @{ $job->{parts} }],
-        supports => $supports, hollow => $hollow, gap_mm => 0 + ($ch->{gap_mm} // STLSlicer::Plate::default_gap_mm()),
+        supports => $supports, hollow => $hollow, ($lattice ne 'auto' ? (lattice => $lattice) : ()), gap_mm => 0 + ($ch->{gap_mm} // STLSlicer::Plate::default_gap_mm()),
         placed => \@vparts,
         verify => { clean => @problems ? JSON::PP::false : JSON::PP::true, problems => \@problems, risks => \@risks },
         notes => defined $ch->{notes} ? "$ch->{notes}" : '',

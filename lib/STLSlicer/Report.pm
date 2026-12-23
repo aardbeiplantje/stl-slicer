@@ -80,6 +80,16 @@ sub expect_items ($v, $plan) {
         push @e, sprintf("It is <b>hollow</b>, with %.1f mm walls: about %.1f ml of resin as printed%s, instead of %.1f ml solid.", $h->{wall_mm}, $v->{prepared}{resin_ml},
             ($sp ? ' (supports included)' : ''), $h->{solid_ml});
     }
+    if ($v->{prepared} && $v->{hollow} && $v->{hollow}{lattice_mm}) {
+        my $h = $v->{hollow};
+        push @e, sprintf("Inside, a <b>lattice</b> of %.1f mm struts on a %.0f mm grid (%.1f ml) holds the inner roof and stiffens the walls; its struts lean 55&deg; from level, so they need no supports of their own.",
+                         $h->{lattice_d_mm}, $h->{lattice_mm}, $h->{lattice_ml});
+    }
+    if (my $lo = $v->{prepared} && $v->{lattice_offer}) {
+        push @e, $lo->{chosen}
+            ? sprintf("Without the lattice the inner roof needed %d supports inside (%.1f ml of resin in all); with it %d (%.1f ml).", $lo->{internal_without}, $lo->{resin_ml_without}, $lo->{internal_with}, $lo->{resin_ml_with})
+            : sprintf("A lattice was tried (%d supports inside without it) but its plan was not clean, so the inner roof stands on supports.", $lo->{internal_without});
+    }
     if (my $d = $v->{prepared} && $v->{drains}) {
         my @h = @{ $d->{holes} };
         my %dir = ('+x' => 'the +x side', '-x' => 'the -x side', '+y' => 'the +y side', '-y' => 'the -y side', '+z' => 'the top', '-z' => 'the bottom');

@@ -34,6 +34,8 @@ void ss_hollow_opts_default(ss_hollow_opts *o) {
     o->wall_mm = 2.0;
     o->min_cavity_ml = 1.0;
     o->max_cavities = 8;
+    o->lattice_mm = 0;
+    o->lattice_d_mm = 1.5;
 }
 
 void ss_drain_opts_default(ss_drain_opts *o) {
@@ -189,6 +191,25 @@ int ss_hollow(const ss_mesh *m, const ss_hollow_opts *o, ss_mesh *cavity, ss_hol
     }
     for (size_t i = 0; i < N; i++) if (g[i] == 2 && !keep[lab[i]]) g[i] = 1;
     free(keep); free(sizes);
+    /* lattice: cavity cells within the strut radius of a line x - sx z = i a, y - sy z = j a (sx, sy = +-1) stay solid */
+    if (o->lattice_mm > 0 && o->lattice_d_mm > 0) {
+        double a = o->lattice_mm, r2 = o->lattice_d_mm * o->lattice_d_mm / 4;
+        size_t nl = 0;
+        for (int z = 0; z < gd; z++) for (int y = 0; y < gh; y++) for (int x = 0; x < gw; x++) {
+            size_t i = (size_t)z * plane + (size_t)y * gw + x;
+            if (g[i] != 2) continue;
+            double X = ox + (x + 0.5) * c - m->min[0], Y = oy + (y + 0.5) * c - m->min[1], Z = oz + (z + 0.5) * c - m->min[2];
+            for (int f = 0; f < 4; f++) {
+                int sx = f & 1 ? -1 : 1, sy = f & 2 ? -1 : 1;
+                double u = X - sx * Z, v = Y - sy * Z;
+                u -= a * floor(u / a + 0.5); v -= a * floor(v / a + 0.5);
+                double t = sx * u + sy * v;
+                if (u * u + v * v - t * t / 3 <= r2) { g[i] = 1; nl++; break; }
+            }
+        }
+        info->lattice_mm3 = nl * c3;
+        info->cavity_mm3 -= nl * c3;
+    }
     /* inward-facing shell: a face between a cavity cell and any other cell, its normal into the cavity */
     int flipw = ss_mesh_volume(m) < 0;                     /* an inside-out part: the cavity flips too */
     for (int z = 0; z < gd; z++) for (int y = 0; y < gh; y++) for (int x = 0; x < gw; x++) {

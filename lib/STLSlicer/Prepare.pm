@@ -42,7 +42,7 @@ our %SUP = (
     # green-state strength of ~10 N/mm2: a first guess for the calibration loop
     tip_area_per_load => 0.002,
 );
-our %HOLLOW = (wall_mm => 2.0, min_cavity_ml => 1.0);   # resin profile: "hollow"
+our %HOLLOW = (wall_mm => 2.0, min_cavity_ml => 1.0, lattice_mm => 0, lattice_d_mm => 1.5);   # resin profile: "hollow"
 our %DRAIN = (hole_d_mm => 3.0, min_ml => 0.5);         # resin profile: "drains"
 
 sub _opts ($def, $prof) {
@@ -139,7 +139,29 @@ sub cup_vents ($stl, $cand, $params, $cosmetic = undef) {
     return { holes => \@holes, cups => $r->{drains}{cups}, max_cup_mm2 => _r1($r->{check}{max_cup_mm2}) };
 }
 
+# lattice (M5) for a hollow part: yes, no, or auto (tried when the plan without it needs at least $LATTICE_MIN
+# internal supports, kept when it is clean too); the spacing is the resin's hollow.lattice_mm, else $LATTICE_MM
+our ($LATTICE_MM, $LATTICE_MIN) = (10, 20);
 sub part ($stl, $cand, $params, $out_stl, %o) {
+    my $want = $o{lattice} // 'auto';
+    my $hl = _opts(\%HOLLOW, $params->{hollow});
+    my $mm = $hl->{lattice_mm} > 0 ? $hl->{lattice_mm} : $LATTICE_MM;
+    return _part($stl, $cand, $params, $out_stl, %o, lattice_mm => 0) if !$o{hollow} || $want eq 'no';
+    return _part($stl, $cand, $params, $out_stl, %o, lattice_mm => $mm) if $want eq 'yes';
+    my $s = _part($stl, $cand, $params, $out_stl, %o, lattice_mm => 0);
+    my $n = $s && $s->{supports} ? $s->{supports}{internal} : 0;
+    return $s unless $s && $n >= $LATTICE_MIN;
+    my $l = _part($stl, $cand, $params, $out_stl, %o, lattice_mm => $mm);
+    my $offer = { tried => 1, internal_without => $n, internal_with => $l->{supports} ? $l->{supports}{internal} : 0,
+                  resin_ml_without => $s->{resin_ml}, resin_ml_with => $l->{resin_ml}, clean_with => $l->{clean} };
+    if ($l->{clean} || !$s->{clean}) { $l->{lattice_offer} = { %$offer, chosen => 1 }; return $l }
+    # the lattice plan was not clean: plan without it again (the file on disk is the last plan's)
+    $s = _part($stl, $cand, $params, $out_stl, %o, lattice_mm => 0);
+    $s->{lattice_offer} = { %$offer, chosen => 0 };
+    return $s;
+}
+
+sub _part ($stl, $cand, $params, $out_stl, %o) {
     my $hollow = $o{hollow} ? 1 : 0;
     my $supports = $o{supports} // 'auto';
     my $f = $cand->{flags};
@@ -147,7 +169,7 @@ sub part ($stl, $cand, $params, $out_stl, %o) {
     my $drains = $hollow || $f->{needs_drains} || $o{vent_cups};
     return undef unless $need_sup || $hollow || $drains;
     my $so = support_options($params);
-    my $ho = _opts(\%HOLLOW, $params->{hollow});
+    my $ho = { %{ _opts(\%HOLLOW, $params->{hollow}) }, lattice_mm => $o{lattice_mm} // 0 };
     my $do = _opts(\%DRAIN, $params->{drains});
     my $rot = STLSlicer::Plate::rotation_matrix($cand->{rotate});
     # cosmetic sides turned into the plate frame: drain holes do not leave through them unless they must
@@ -199,7 +221,9 @@ sub part ($stl, $cand, $params, $out_stl, %o) {
         }
         if ($hollow) {
             $res->{hollow} = { wall_mm => $ho->{wall_mm}, cavities => $r->{hollow}{cavities}, cavity_ml => _r2($r->{hollow}{cavity_mm3} / 1000),
-                               solid_ml => _r2($vol0 / 1000), part_ml => _r2($r->{hollow}{part_mm3} / 1000) };
+                               solid_ml => _r2($vol0 / 1000), part_ml => _r2($r->{hollow}{part_mm3} / 1000),
+                               ($ho->{lattice_mm} > 0 ? (lattice_mm => $ho->{lattice_mm}, lattice_d_mm => $ho->{lattice_d_mm},
+                                                         lattice_ml => _r2(($r->{hollow}{lattice_mm3} // 0) / 1000)) : ()) };
         }
         if ($drains) {
             $res->{drains} = { enclosed => $r->{drains}{enclosed}, enclosed_ml => _r2($r->{drains}{enclosed_mm3} / 1000), holes => _holes($r, $avoid),

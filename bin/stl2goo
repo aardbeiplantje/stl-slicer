@@ -31,7 +31,7 @@ usage:
   stl2goo inspect --stl FILE [--stl FILE ...] | --scene FILE  [--name NAME] [--dir DIR]
                   [--printer ID] [--resin ID] [--layer MM] [--top N]
   stl2goo plan --job DIR [--choices JSON | --choices-file FILE] [--orient auto|cN]
-               [--supports auto|none|presupported] [--hollow auto|no] [--gap MM] [--notes TEXT]
+               [--supports auto|none|presupported] [--hollow auto|yes|no] [--lattice auto|yes|no] [--gap MM] [--notes TEXT]
   stl2goo export --job DIR --plan-hash HASH [--progress]
   stl2goo replay --job DIR
   stl2goo info --stl FILE
@@ -240,7 +240,7 @@ sub cmd_inspect (@args) {
 
 sub cmd_plan (@args) {
     my %o;
-    GetOptionsFromArray(\@args, \%o, 'job=s', 'choices=s', 'choices-file=s', 'orient=s', 'supports=s', 'hollow=s', 'gap=f', 'notes=s') or usage();
+    GetOptionsFromArray(\@args, \%o, 'job=s', 'choices=s', 'choices-file=s', 'orient=s', 'supports=s', 'hollow=s', 'lattice=s', 'gap=f', 'notes=s') or usage();
     refuse("--job is required") unless defined $o{job};
     require STLSlicer::Job;
     my $ch = {};
@@ -251,6 +251,7 @@ sub cmd_plan (@args) {
     if (defined $o{orient}) { $ch->{parts} //= []; $ch->{parts}[$_]{orient} //= $o{orient} for 0 .. $#{ $job->{parts} } }
     $ch->{supports} = $o{supports} if defined $o{supports};
     $ch->{hollow} = $o{hollow} if defined $o{hollow};
+    $ch->{lattice} = $o{lattice} if defined $o{lattice};
     $ch->{gap_mm} = $o{gap} if defined $o{gap};
     $ch->{notes} = $o{notes} if defined $o{notes};
     my $p = _job_params($job);

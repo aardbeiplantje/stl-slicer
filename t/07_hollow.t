@@ -77,7 +77,7 @@ ok !$o->{worth}, '... not worth it';
 
 # hollow on the plate: the inner roof gets supports inside, they leave no mark
 my $cube_c = (grep { $_->{id} eq 'c0' } @{ STLSlicer::Orient::analyse("$T/cube.stl", $p)->{candidates} })[0];
-$s = STLSlicer::Prepare::part("$T/cube.stl", $cube_c, $p, "$T/cube_p.stl", hollow => 1, supports => 'auto');
+$s = STLSlicer::Prepare::part("$T/cube.stl", $cube_c, $p, "$T/cube_p.stl", hollow => 1, supports => "auto", lattice => "no");
 ok $s->{clean}, 'hollow cube on the plate: clean' or diag explain $s->{tried};
 is $s->{supports}{lift_mm}, 0, '... stays on the plate';
 cmp_ok $s->{supports}{internal}, '>', 0, "... $s->{supports}{internal} supports inside hold the inner roof";
@@ -101,6 +101,21 @@ is $vh && $vh->{dir}, '+z', '... the vent goes up through the top instead of a s
 $s = STLSlicer::Prepare::part("$T/cube.stl", $cube_c, $p, "$T/cube_n.stl", hollow => 1, supports => 'none');
 ok !$s->{clean}, 'hollow with supports none: the inner roof is not held';
 ok $s->{check}{flags}{needs_supports}, '... it needs supports';
+
+# the lattice: struts at 55 deg hold the inner roof instead of supports inside
+my $sn = STLSlicer::Prepare::part("$T/cube.stl", $cube_c, $p, "$T/cube_ln.stl", hollow => 1, supports => 'auto', lattice => 'no');
+my $sl = STLSlicer::Prepare::part("$T/cube.stl", $cube_c, $p, "$T/cube_ly.stl", hollow => 1, supports => 'auto', lattice => 'yes');
+ok $sl->{clean}, 'lattice yes: clean' or diag explain $sl->{tried};
+cmp_ok $sl->{supports}{internal}, '<', $sn->{supports}{internal}, "... $sl->{supports}{internal} supports inside instead of $sn->{supports}{internal}";
+cmp_ok $sl->{hollow}{lattice_ml}, '>', 0, "... the lattice is $sl->{hollow}{lattice_ml} ml";
+is $sl->{hollow}{lattice_mm}, $STLSlicer::Prepare::LATTICE_MM, "... on a $sl->{hollow}{lattice_mm} mm grid";
+ok !$sn->{hollow}{lattice_mm}, 'lattice no: none';
+my $sa = STLSlicer::Prepare::part("$T/cube.stl", $cube_c, $p, "$T/cube_la.stl", hollow => 1, supports => 'auto');
+ok $sa->{lattice_offer} && $sa->{lattice_offer}{tried}, 'lattice auto: tried';
+is !!$sa->{lattice_offer}{chosen}, !!($sa->{hollow}{lattice_mm}), '... the offer says what was chosen';
+is $sa->{lattice_offer}{internal_without}, $sn->{supports}{internal}, '... and how many supports it saves';
+STLSlicer::Prepare::part("$T/cube.stl", $cube_c, $p, "$T/cube_ly2.stl", hollow => 1, supports => 'auto', lattice => 'yes');
+is sha("$T/cube_ly2.stl"), sha("$T/cube_ly.stl"), '... byte-identical on a second run';
 
 remove_tree($T);
 done_testing;

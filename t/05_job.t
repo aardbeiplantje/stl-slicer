@@ -91,9 +91,12 @@ ok $j->{clean}, 'presupported: the plan verifies (the supports are in the mesh)'
 # refusals
 ($rc, $j) = run_cli('plan', '--job', $J, '--hollow', 'maybe');
 is $rc, 2, 'hollow must be auto, yes or no';
+($rc, $j) = run_cli('plan', '--job', $J, '--choices', '{"lattice":"dense"}');
+is $rc, 2, 'lattice must be auto, yes or no';
+is_deeply $j->{error}{options}, [qw(auto yes no)], '... with the options';
 ($rc, $j) = run_cli('plan', '--job', $J, '--choices', '{"layout":"tight"}');
 is $rc, 2, 'unknown plan key is refused';
-is_deeply $j->{error}{options}, [qw(gap_mm hollow notes parts supports)], '... with the valid keys';
+is_deeply $j->{error}{options}, [qw(gap_mm hollow lattice notes parts supports)], '... with the valid keys';
 ($rc, $j) = run_cli('plan', '--job', $J, '--choices', '{"parts":[{"orient":"c1","rotate":[0,0,90]}]}');
 is $rc, 2, 'unknown part choice key is refused';
 

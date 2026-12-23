@@ -37,13 +37,13 @@ Status: M1, M1b and M2 done; v0 of M3–M7 and M11 built; none of stl2goo's own 
 | 2026-12-23 | **aicli: name every decorated side**: aicli d98596a (by the aicli session) changes the `cosmetic` description of `slice_plan`: the model is to look at the renders and name every side with relief, engraving or text, not only the top. Only sessions started after it get the new text. |
 | 2026-12-23 | **Drain holes off cosmetic sides** (M5 open item): the cosmetic sides, turned into the plate frame, go to the hole planner (`drains.avoid`). A hole whose direction is within 60° of one ranks after every other way out. Each hole in the plan names the cosmetic side it still goes through (`cosmetic`), with a risk and a report line. Hollow 30 mm cube on the plate: with its holes' side marked cosmetic, both move to the opposite side. With all four sides cosmetic, the drain still goes through one (the plate seals the bottom) and says so, and the vent goes up through the top. t/07. |
 | 2026-12-23 | **Supports go around the part** (M4 open item): a support that would stand on the part (not inside a closed cavity) now looks for a way around it. Below its tip cone it goes aside at 45° to a knee, then straight down to the raft or plate. The nearest knee wins, up to `route_max_mm` (10 mm; 0 turns it off). Every cell of the rod and the column, widened by its radius plus the 0.3 mm clearance, must be air, and knees may lie outside the part's footprint. It is built as a tip cone, a slanted 12-sided rod and a column with its base cone. The raft covers the knees, and the clearance and through-part checks follow the new path. A slab half over a low step: 5 of 6 supports that stood on the step go around it, and the result is clean and byte-identical. The maze cover lying on its side: 8 of 56 inside supports go around; the rest are deep in the tube with no way out at 45°. Plans count them (`supports.routed`), and the report says so. t/06. 433 tests. |
+| 2026-12-23 | **M5 lattice**: a hollow part's cavity can hold a lattice of struts along the four body diagonals (±1, ±1, 1), 1.5 mm thick on a 10 mm grid, anchored at the part's corner. Each strut leans 55° from level, so it builds on itself and needs no supports; it holds the inner roof from below instead of internal supports. Plan choice `lattice` (`auto`, the default, `yes` or `no`; CLI `--lattice`). Auto tries it when the plain hollow plan needs ≥ 20 supports inside, keeps it when its plan is clean, and records the offer (supports inside and resin, with and without). A 40 mm cube on the plate: 57 supports inside and 17.3 ml without, 0 and 21.2 ml with (the lattice is 5.4 ml); export and replay byte-identical. The report says which and why. t/05, t/07. 476 tests. |
 | 2026-12-23 | **M11 v0, proposals for own designs**: part choices take `design` (`downloaded`, the default, or `own`) and `accept` (proposal ids). Proposals are made only for `own`, and accepting one on a downloaded part is refused (exit 2, options `own`). The first proposal is `vent`: a hole at the floor of each suction cup of the chosen orientation, meaning air that, while a layer prints, is open only toward the vat. Each cup of at least 100 mm² gets one. It is found by a cups mode of the drain planner (the same per-layer venting as the suction measure), kept off cosmetic sides, and dry-run on the part as oriented. The proposal gives the cup before and after; accepted, the hole is cut in the part as printed and the check confirms the cup is gone. A 20 mm open cup on the plate: 256 mm² → 0 with one 3 mm hole at the floor, export and replay byte-identical. The report offers each proposal with the exact `accept` to use. AGENTS.md rule 5 now says so. t/14. 465 tests. |
 
 Next, needing the user: the model eval (§8.5) on the user's machine; test
 prints of the re-sliced whistle, the maze cover with our plan, a hollow part,
 and the calibration plate (`stl2goo calibrate`) for the default resin.
-Next without them: the M5 lattice for big inner roofs, then the rest of the
-M4/M5/M11 open items (§10).
+Next without them: the rest of the M4/M5/M11 open items (§10).
 
 ## 1. Goal
 
@@ -319,7 +319,7 @@ preference.
   The cavity is an inward-facing shell of voxel faces added to the part, so
   the rasterizer's non-zero rule subtracts it (no CSG), and support columns
   inside it still print. The inner roof is held by internal supports from the
-  normal support planner (a lattice is a later option).
+  normal support planner, or, since 2026-12-23, by a lattice (below).
 - Offer: every plan computes solid and hollow resin; auto hollows when the
   cavity saves ≥ 10 ml and ≥ 25 % of the part.
 - Drain holes: on the prepared part in plate coordinates, air with no path to
@@ -335,6 +335,15 @@ preference.
   other way out (`drains.avoid`, reported). A cups mode of the same planner
   finds suction cups (air open only toward the vat while it prints) and puts
   one hole at each cup's floor: the `vent` proposal for own designs (M11).
+- Lattice (since 2026-12-23): cavity cells within 0.75 mm of the lines
+  x − sx·z ≡ 0, y − sy·z ≡ 0 (mod 10 mm), sx, sy = ±1, are solid again; the
+  distance² from a line along (sx, sy, 1) is u² + v² − (sx·u + sy·v)²/3 with
+  u, v the offsets to the nearest line. Struts lean 54.7° from level and
+  meet at nodes every 10 mm, so the roof is held at least every ~7 mm and
+  the struts themselves have no overhang past 35° from vertical. Grid and
+  strut Ø are `hollow.lattice_mm` / `lattice_d_mm`; drains run after it, so
+  the holes still find the cavity. Auto: only when the plain plan needs
+  ≥ 20 supports inside (`$LATTICE_MIN`), kept only when clean.
 
 The design below is the target; what v0 leaves out is listed under M5 in §10.
 
@@ -796,8 +805,10 @@ general VLMs.
    (each tip's contact is checked on the exact mesh since 2026-12-23), and calibrating
    `tip_area_per_load` and the cantilever limit from prints (§8.4).
 6. **M5 – hollowing (always offered), drain holes, cup detection.**
-   **v0 done 2026-12-22** (§5.4 as built). Open: a lattice instead of
-   internal supports for big inner roofs (holes avoid cosmetic sides since 2026-12-23),
+   **v0 done 2026-12-22** (§5.4 as built). Lattice instead of
+   internal supports for big inner roofs and holes off cosmetic sides done 2026-12-23. Open:
+   a lattice that follows the roof (denser under flat roofs, none where the roof
+   self-supports), a strut size from the roof load,
    the plug-free drain position for how the part is held after printing,
    uniform wall thickness at the voxel steps, and the cup model calibrated
    on the maze print.

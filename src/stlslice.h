@@ -218,8 +218,12 @@ typedef struct {
     double wall_mm;
     double min_cavity_ml;   /* smaller cavity pieces stay solid */
     int    max_cavities;
+    /* lattice (M5): struts along the four cube diagonals (+-1, +-1, 1), 54.7 deg from level so they hold
+     * themselves, through every cavity, meeting on a cube grid of lattice_mm anchored at the mesh's minimum
+     * corner; they hold the inner roof where they reach it (internal supports fill the rest). 0 = none */
+    double lattice_mm, lattice_d_mm;
 } ss_hollow_opts;
-typedef struct { double cell_mm, cavity_mm3; int cavities; } ss_hollow_info;
+typedef struct { double cell_mm, cavity_mm3, lattice_mm3; int cavities; } ss_hollow_info;
 void ss_hollow_opts_default(ss_hollow_opts *o);
 /* append to cavity the inward-facing shell of m's inside deeper than wall_mm */
 int  ss_hollow(const ss_mesh *m, const ss_hollow_opts *o, ss_mesh *cavity, ss_hollow_info *info, char *err);
