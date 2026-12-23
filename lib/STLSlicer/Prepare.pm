@@ -14,6 +14,7 @@ package STLSlicer::Prepare;
 # The prepared part is a binary STL in the job dir (plate frame), plus the
 # holes as cylinders that the slicer cuts. Deterministic.
 use v5.36;
+use JSON::PP ();
 use POSIX ();
 use STLSlicer;
 use STLSlicer::Orient;
@@ -69,6 +70,35 @@ sub hollow_offer ($stl, $cand, $params) {
 # prepare $stl turned by the candidate $cand; writes $out_stl when anything is
 # needed, else returns undef (the part is sliced as it is).
 #   hollow => 0|1, supports => 'auto'|'none'|'presupported'
+# support tips on a cosmetic side: the face a tip touches faces that side (within 60 deg) and lies in the outer half
+# toward that side (past half the way from the centre of the bounding box to its face), so an inner wall or lip
+# facing the same way does not count; internal tips leave no visible mark
+sub cosmetic_tips ($stl, $rot, $points, $cosmetic) {
+    return {} unless $cosmetic && @$cosmetic && $points && @$points;
+    my $dirs = STLSlicer::Orient::cosmetic_dirs($cosmetic);
+    my $src = STLSlicer::mesh_info($stl);
+    my @c = map { ($src->{min}[$_] + $src->{max}[$_]) / 2 } 0 .. 2;
+    my @h = map { ($src->{max}[$_] - $src->{min}[$_]) / 2 } 0 .. 2;
+    my $z0 = STLSlicer::mesh_info($stl, $rot)->{min}[2];
+    my $back = sub ($v) { [map { my $i = $_; $rot->[$i] * $v->[0] + $rot->[3 + $i] * $v->[1] + $rot->[6 + $i] * $v->[2] } 0 .. 2] };   # R^T v
+    my %n;
+    for my $t (@$points) {
+        next if $t->{internal} || !$t->{n_top} || !grep { $_ != 0 } @{ $t->{n_top} };
+        my $nv = $back->($t->{n_top});
+        my $pv = $back->([$t->{x}, $t->{y}, $t->{z_top} + $z0]);
+        for my $k (0 .. $#$dirs) {
+            my $d = $dirs->[$k];
+            next unless $nv->[0] * $d->[0] + $nv->[1] * $d->[1] + $nv->[2] * $d->[2] > 0.5;
+            my $reach = abs($d->[0]) * $h[0] + abs($d->[1]) * $h[1] + abs($d->[2]) * $h[2];   # centre to the box face along d
+            next unless ($pv->[0] - $c[0]) * $d->[0] + ($pv->[1] - $c[1]) * $d->[1] + ($pv->[2] - $c[2]) * $d->[2] > $reach / 2;
+            my $name = ref $cosmetic->[$k] ? JSON::PP->new->canonical->encode($cosmetic->[$k]) : $cosmetic->[$k];
+            $n{$name}++;
+            last;
+        }
+    }
+    return \%n;
+}
+
 sub part ($stl, $cand, $params, $out_stl, %o) {
     my $hollow = $o{hollow} ? 1 : 0;
     my $supports = $o{supports} // 'auto';
@@ -121,6 +151,8 @@ sub part ($stl, $cand, $params, $out_stl, %o) {
                 contacts => { snapped => $i->{snapped}, max_snap_mm => _r2($i->{max_snap_mm}),
                               no_contact => $i->{no_contact}, through_part => $i->{through_part}, touch_part => $i->{touch_part} },
             };
+            my $ct = cosmetic_tips($stl, $rot, $r->{points}, $o{cosmetic});
+            $res->{supports}{cosmetic_tips} = $ct if %$ct;
         }
         if ($hollow) {
             $res->{hollow} = { wall_mm => $ho->{wall_mm}, cavities => $r->{hollow}{cavities}, cavity_ml => _r2($r->{hollow}{cavity_mm3} / 1000),

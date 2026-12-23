@@ -6,6 +6,7 @@ use Digest::SHA;
 use STLSlicer;
 use STLSlicer::Orient;
 use STLSlicer::Prepare;
+use STLSlicer::Plate;
 use TestSTL qw(box_tris write_stl);
 
 # supports (M4 v0): the planner, the built meshes, the check on the same grid
@@ -116,6 +117,25 @@ my $s = STLSlicer::Prepare::part("$T/cup.stl", $down, $p, "$T/cup_sup.stl", supp
 ok $s->{clean}, '... supports or drain holes make it clean' or diag explain $s->{tried};
 ok $s->{drains} && @{ $s->{drains}{holes} }, '... with a drain hole in the side' or diag explain $s;
 is $s->{tried}[0]{lift_mm}, 0, '... on the plate first';
+
+# tips on a cosmetic side: the touched face faces the side and lies in the outer half toward it
+write_stl("$T/c20.stl", box_tris(0, 0, 0, 20, 20, 20));
+my @tp = ({ x => 19.9, y => 10, z_top => 10, n_top => [1, 0, 0] },          # on +x
+          { x => 19, y => 4, z_top => 10, n_top => [0.6, 0, -0.8] },         # a facet facing +x and down
+          { x => 11, y => 10, z_top => 5, n_top => [1, 0, 0] },              # an inner lip near the middle
+          { x => 19.9, y => 10, z_top => 0, n_top => [0, 0, -1] },           # the bottom
+          { x => 19.9, y => 10, z_top => 10, n_top => [1, 0, 0], internal => 1 },
+          { x => 1, y => 10, z_top => 10, n_top => [-1, 0, 0] });            # on -x
+my $I = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+is_deeply STLSlicer::Prepare::cosmetic_tips("$T/c20.stl", $I, \@tp, ['+x', '+z']), { '+x' => 2 }, 'cosmetic tips: two on +x, none on the lip, bottom or inside';
+is_deeply STLSlicer::Prepare::cosmetic_tips("$T/c20.stl", $I, \@tp, [[-1, 0, 0]]), { '[-1,0,0]' => 1 }, '... a side given as a vector';
+is_deeply STLSlicer::Prepare::cosmetic_tips("$T/c20.stl", $I, \@tp, []), {}, '... none without cosmetic sides';
+# turned: the frame of the points is the rotated one; the sides are the model's
+my $R = STLSlicer::Plate::rotation_matrix([0, 90, 0]);
+my $mv = sub ($v) { [map { my $i = $_; $R->[3 * $i] * $v->[0] + $R->[3 * $i + 1] * $v->[1] + $R->[3 * $i + 2] * $v->[2] } 0 .. 2] };
+my $z0 = STLSlicer::mesh_info("$T/c20.stl", $R)->{min}[2];
+my @rp = map { my $q = $mv->([$_->{x}, $_->{y}, $_->{z_top}]); +{ %$_, x => $q->[0], y => $q->[1], z_top => $q->[2] - $z0, n_top => $mv->($_->{n_top}) } } @tp;
+is_deeply STLSlicer::Prepare::cosmetic_tips("$T/c20.stl", $R, \@rp, ['+x']), { '+x' => 2 }, '... the same when the part is turned';
 
 remove_tree($T);
 done_testing;

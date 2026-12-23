@@ -382,6 +382,7 @@ _prepare(stl, rotation, opts, oopts, out_stl)
         hv_stores(ph, "reason", newSVpv(reasons[pts[i].reason], 0));
         hv_stores(ph, "on_part", newSViv(pts[i].on_part));
         hv_stores(ph, "internal", newSViv(pts[i].internal));
+        { AV *na = newAV(); for (int k = 0; k < 3; k++) av_push(na, newSVnv(pts[i].n_top[k])); hv_stores(ph, "n_top", newRV_noinc((SV *)na)); }
         av_push(pa, newRV_noinc((SV *)ph));
     }
     hv_stores(ih, "cell_mm", newSVnv(info.cell_mm));

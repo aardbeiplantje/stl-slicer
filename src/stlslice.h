@@ -179,6 +179,7 @@ typedef struct {
     int    reason;          /* SS_SUP_* */
     int    on_part;         /* 1: the foot stands on the part (marks a surface) */
     int    internal;        /* 1: inside a closed cavity (holds an inner roof; no visible mark) */
+    double n_top[3];        /* outward unit normal of the face the tip touches (part frame); 0 when it touches none */
 } ss_support_pt;
 typedef struct {
     double cell_mm, origin_x, origin_y;   /* the planning grid (for a check on the same grid) */

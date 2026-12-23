@@ -176,7 +176,11 @@ sub plan (%o) {
             ($j) = grep { !$_->{flags}{needs_drains} && !STLSlicer::Orient::cosmetic_down($_, $cd) } @{ $a->{candidates} };
         }
         $j //= eval { STLSlicer::Orient::pick($a, $want, cosmetic => $cos, supports => $supports eq 'auto', skip => \%skip) };
-        if (!$j && @skipped) { ($j) = grep { $_->{id} eq $skipped[0]{orient} } @{ $a->{candidates} }; $final = 1; @skipped = () }
+        if (!$j && @skipped) {
+            # none was better: plan the first one that supports fixed (tips on a cosmetic side), else the first tried
+            my ($back) = (grep({ $_->{clean} } @skipped), $skipped[0]);
+            ($j) = grep { $_->{id} eq $back->{orient} } @{ $a->{candidates} }; $final = 1; @skipped = ();
+        }
         if (!$j) { my $e = $@; die(ref $e ? { %$e, reason => "part $i: $e->{reason}" } : $e) }
         $chosen[$i] = $j;
         $parts[$i]{cosmetic_sides} = $cos if defined $cos;
@@ -192,19 +196,22 @@ sub plan (%o) {
             : sprintf('it would save only %.1f ml (auto hollows from %d ml and a quarter of the resin)', $offer->{cavity_ml}, $STLSlicer::Prepare::HOLLOW_MIN_ML);
         $offers[$i] = $offer;
         my $out = "$jd/prepared_part$i.stl";
-        my $s = STLSlicer::Prepare::part($pt->{stl}, $j, $p, $out, hollow => $do_hollow, supports => $supports);
+        my $s = STLSlicer::Prepare::part($pt->{stl}, $j, $p, $out, hollow => $do_hollow, supports => $supports, cosmetic => $cos);
         if ($s) {
             $s->{stl_sha256} = _sha256_file($out);
             $sup[$i] = $s;
             $skips[$i] = [@skipped];
-            if ($s->{clean}) { $pt->{stl} = $out; $pt->{rotate} = [0, 0, 0]; next }
-            # auto: supports did not fix this orientation, so try the next one that keeps the cosmetic sides up
-            if ($want eq 'auto' && $supports eq 'auto' && !$final) {
+            my $ct = $s->{supports} && $s->{supports}{cosmetic_tips};
+            # auto: supports did not fix this orientation, or put tips on a cosmetic side, so try the next one
+            # that keeps the cosmetic sides up
+            if ($want eq 'auto' && $supports eq 'auto' && !$final && (!$s->{clean} || $ct)) {
                 $skip{ $j->{id} } = 1;
-                push @skipped, { orient => $j->{id}, label => $j->{label},
-                                 left => [map { s/_/ /gr } grep { $s->{check}{flags}{$_} } qw(needs_supports needs_drains weak_base)] };
+                push @skipped, { orient => $j->{id}, label => $j->{label}, clean => $s->{clean},
+                                 left => [(map { s/_/ /gr } grep { $s->{check}{flags}{$_} } qw(needs_supports needs_drains weak_base)),
+                                          ($s->{clean} && $ct ? map { "$ct->{$_} tip(s) on cosmetic side $_" } sort keys %$ct : ())] };
                 redo AUTO;
             }
+            if ($s->{clean}) { $pt->{stl} = $out; $pt->{rotate} = [0, 0, 0]; next }
         } else { unlink $out }
         $pt->{rotate} = $j->{rotate};
         }
@@ -251,6 +258,9 @@ sub plan (%o) {
                 push @risks, sprintf("part %d: %d support tip(s) found no underside within a grid cell on the exact mesh; they may end in air", $i, $ct->{no_contact}) if $ct->{no_contact};
                 push @risks, sprintf("part %d: %d support(s) pass through the part on their way down; they fuse into it there", $i, $ct->{through_part}) if $ct->{through_part};
                 push @risks, sprintf("part %d: %d support(s) come within %.1f mm of the part away from their tip (base or shaft); they fuse to it there and leave a scar", $i, $ct->{touch_part}, 0.3) if $ct->{touch_part};
+            }
+            if ($s && $s->{clean} && $s->{supports} && (my $cs = $s->{supports}{cosmetic_tips})) {
+                push @risks, sprintf("part %d: %d support tip(s) touch cosmetic side %s; each leaves a small mark there", $i, $cs->{$_}, $_) for sort keys %$cs;
             }
         }
         push @vparts, { part => $i, copy => $in->{copy}, stl => $in->{stl}, (defined $in->{name} ? (name => $in->{name}) : ()),

@@ -80,7 +80,7 @@ static int push_pt(ss_support_pt **pts, size_t *n, size_t *cap, ss_support_pt p,
  * down), an on-part foot to the first top surface under it, and a surface between
  * the two means the shaft would run through the part. Triangles are matched to
  * points through the planning grid's cells, in a fixed order. */
-typedef struct { double best_t, best_b; int has_t, has_b; } snap_t;
+typedef struct { double best_t, best_b, n_t[3]; int has_t, has_b; } snap_t;
 
 static int ray_z(const double *t, double x, double y, int flip, double *z, int *down) {
     double x0 = t[0], y0 = t[1], x1 = t[3], y1 = t[4], x2 = t[6], y2 = t[7];
@@ -129,6 +129,11 @@ static int snap_contacts(const ss_mesh *m, ss_support_pt *pts, size_t np, double
                         if (down && fabs(z - s->z_top) <= c && (!sn[i].has_t || fabs(z - s->z_top) < fabs(sn[i].best_t - s->z_top)
                                                                 || (fabs(z - s->z_top) == fabs(sn[i].best_t - s->z_top) && z < sn[i].best_t))) {
                             sn[i].best_t = z; sn[i].has_t = 1;
+                            /* the face's outward normal: its winding, turned when the mesh is inside out */
+                            double ux = t[3] - t[0], uy = t[4] - t[1], uz = t[5] - t[2], wx = t[6] - t[0], wy = t[7] - t[1], wz = t[8] - t[2];
+                            double nx = uy * wz - uz * wy, ny = uz * wx - ux * wz, nz = ux * wy - uy * wx;
+                            double nl = sqrt(nx * nx + ny * ny + nz * nz) * (flip ? -1 : 1);
+                            if (nl != 0) { sn[i].n_t[0] = nx / nl; sn[i].n_t[1] = ny / nl; sn[i].n_t[2] = nz / nl; }
                         }
                         /* the foot goes down to the first top surface under it: the grid found the part within the
                            base radius, but on a curved floor the surface on the axis can be more than a cell lower */
@@ -147,6 +152,7 @@ static int snap_contacts(const ss_mesh *m, ss_support_pt *pts, size_t np, double
                     double d = fabs(sn[i].best_t - s->z_top);
                     if (d > 1e-9) { info->snapped++; if (d > info->max_snap_mm) info->max_snap_mm = d; }
                     s->z_top = sn[i].best_t;
+                    memcpy(s->n_top, sn[i].n_t, sizeof s->n_top);
                 } else info->no_contact++;
                 if (sn[i].has_b) {
                     double d = fabs(sn[i].best_b - s->z_base);
@@ -424,7 +430,7 @@ int ss_support_plan(const ss_mesh *m0, const ss_support_opts *o, ss_support_pt *
                     if (g[(size_t)z * plane + (size_t)v * gw + u]) { foot = z; break; }
                 }
             }
-            ss_support_pt sp;
+            ss_support_pt sp; memset(&sp, 0, sizeof sp);
             sp.x = ox + (px + 0.5) * c; sp.y = oy + (py + 0.5) * c;
             sp.z_top = k * c;
             sp.reason = reason;
@@ -474,7 +480,7 @@ int ss_support_plan(const ss_mesh *m0, const ss_support_opts *o, ss_support_pt *
                 for (size_t q = 0; q < plane; q++) if (low[q] >= 0 && md[q] > bd) { bd = md[q]; bq = q; }
                 if (bd < 1) break;                           /* every underside cell has a tip next to it */
                 int px = (int)(bq % gw), py = (int)(bq / gw);
-                ss_support_pt sp;
+                ss_support_pt sp; memset(&sp, 0, sizeof sp);
                 sp.x = ox + (px + 0.5) * c; sp.y = oy + (py + 0.5) * c;
                 sp.z_top = low[bq] * c; sp.z_base = foot_raft; sp.reason = SS_SUP_PEEL; sp.on_part = 0; sp.internal = 0;
                 if ((int)np >= o->max_points) { snprintf(err, SS_ERRLEN, "more than %d support points: choose another orientation", o->max_points); bad = 1; break; }

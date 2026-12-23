@@ -18,13 +18,14 @@ my $J = STLSlicer::Job::inspect(parts => [{ stl => "$T/mushroom.stl" }], name =>
                                 printer => 'elegoo-saturn-4', resin => 'default', created => '2026-01-01T00:00:00Z')->{job};
 
 my $real = \&STLSlicer::Prepare::part;
-my (@seen, %fail);
+my (@seen, %fail, %marks);
 {
     no warnings 'redefine';
     *STLSlicer::Prepare::part = sub ($stl, $j, @r) {
         push @seen, $j->{id};
         my $s = $real->($stl, $j, @r);
         if ($s && $fail{ $j->{id} }) { $s->{clean} = 0; $s->{check}{flags}{needs_supports} = 1 }
+        if ($s && $s->{supports} && $marks{ $j->{id} }) { $s->{supports}{cosmetic_tips} = { '+x' => 2 } }
         return $s;
     };
 }
@@ -57,6 +58,24 @@ is $p->{placed}[0]{orient}, $first, '... the first choice is planned again';
 like join("\n", @{ $p->{problems} }), qr/did not fix it/, '... and its problem is reported';
 my %n; $n{$_}++ for @seen;
 ok !(grep { $_ > 2 } values %n), 'each candidate tried at most twice (no loop)';
+
+# tips on a cosmetic side: moves on to an orientation without them; when all have them, plans the first that is clean
+@seen = (); %fail = (); %marks = ($first => 1);
+$p = $plan->(cosmetic => ['+z']);
+ok $p->{clean} && $p->{placed}[0]{orient} ne $first, 'tips on a cosmetic side: another orientation' or diag explain $p->{placed};
+is_deeply $p->{placed}[0]{orient_skipped}, [{ orient => $first, label => $p->{placed}[0]{orient_skipped}[0]{label}, clean => 1,
+                                              left => ['2 tip(s) on cosmetic side +x'] }], '... the first is listed with its tips';
+$html = do { open my $f, '<:raw', "$J/report.html" or die; local $/; <$f> };
+like $html, qr/Orientation \Q$first\E was tried first but its supports touch a cosmetic side/, '... and the report says so';
+@seen = (); %fail = (); %marks = map { ($_->{id} => 1) } @$cand;
+$p = $plan->(cosmetic => ['+z']);
+ok $p->{clean}, 'all with tips on a cosmetic side: still clean';
+is $p->{placed}[0]{orient}, $first, '... the first is planned again';
+like join("\n", @{ $p->{risks} }), qr/2 support tip\(s\) touch cosmetic side \+x/, '... with the tips as a risk';
+@seen = (); %fail = ($first => 1); %marks = map { ($_->{id} => 1) } @$cand;
+$p = $plan->(cosmetic => ['+z']);
+ok $p->{clean} && $p->{placed}[0]{orient} ne $first, 'first not fixed, the rest with tips: the first clean one is planned';
+%marks = ();
 
 @seen = (); %fail = ($first => 1);
 $p = STLSlicer::Job::plan(job => $J, params => $P, choices => { supports => 'auto', parts => [{ orient => $first, cosmetic => ['+z'] }] });

@@ -70,6 +70,9 @@ sub expect_items ($v, $plan) {
             push @e, sprintf("<b>%d support(s) pass through the part</b> on the way down and fuse into it there.", $ct->{through_part}) if $ct->{through_part};
             push @e, sprintf("<b>%d support(s) touch the part with their base or shaft</b>, away from the tip; they fuse to it there and leave a scar to cut off.", $ct->{touch_part}) if $ct->{touch_part};
         }
+        if (my $cs = $sp->{cosmetic_tips}) {
+            push @e, sprintf("<b>%d tip(s) touch the cosmetic side %s</b>; each leaves a small dot there to sand.", $cs->{$_}, esc($_)) for sort keys %$cs;
+        }
         push @e, sprintf("The supports%s use about %.1f ml of resin.", ($sp->{lift_mm} > 0 ? ' and raft' : ''), $sp->{support_ml}) if $outside > 0;
     }
     if (my $h = $v->{prepared} && $v->{hollow}) {
@@ -90,7 +93,8 @@ sub expect_items ($v, $plan) {
     push @e, sprintf("%.0f mm&sup2; of near-flat ceilings print over open space; those undersides may come out rough or sag a little.", $m->{ceiling_mm2}) if $f->{large_ceiling};
     push @e, sprintf("%.2f ml of resin stays trapped inside (below the 1 ml limit for drain holes).", $m->{trapped_ml}) if $m->{trapped_ml} >= 0.05 && !$f->{needs_drains};
     push @e, sprintf("Overhangs reach at most %.1f mm past the layer below (the limit is 3 mm).", $m->{max_cantilever_mm}) if $m->{max_cantilever_mm} > 1.5 && !$f->{needs_supports} && !$sp;
-    push @e, sprintf("Orientation %s was tried first but supports did not fix it (%s); this is the next one that keeps the cosmetic sides up.", esc($_->{orient}), esc(join(', ', @{ $_->{left} })))
+    push @e, sprintf("Orientation %s was tried first but %s (%s); this is the next one that keeps the cosmetic sides up.", esc($_->{orient}),
+                     $_->{clean} ? 'its supports touch a cosmetic side' : 'supports did not fix it', esc(join(', ', @{ $_->{left} })))
         for @{ $v->{orient_skipped} // [] };
     if (my $o = $v->{hollow_offer}) {
         push @e, $o->{chosen}
