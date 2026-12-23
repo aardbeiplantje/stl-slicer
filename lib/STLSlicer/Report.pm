@@ -65,9 +65,10 @@ sub expect_items ($v, $plan) {
         push @e, sprintf("<b>%d support(s) stand on the part itself</b> (no straight way down to the plate); they leave marks on the surface below them too.", $sp->{on_part}) if $sp->{on_part};
         if (my $ct = $sp->{contacts}) {
             push @e, sprintf("Every tip was checked on the exact surface (moved at most %.2f mm from the planning grid).", $ct->{max_snap_mm})
-                unless $ct->{no_contact} || $ct->{through_part};
+                unless $ct->{no_contact} || $ct->{through_part} || $ct->{touch_part};
             push @e, sprintf("<b>%d tip(s) found no surface</b> right above them on the exact mesh and may end in air: look at the supports in the preview.", $ct->{no_contact}) if $ct->{no_contact};
             push @e, sprintf("<b>%d support(s) pass through the part</b> on the way down and fuse into it there.", $ct->{through_part}) if $ct->{through_part};
+            push @e, sprintf("<b>%d support(s) touch the part with their base or shaft</b>, away from the tip; they fuse to it there and leave a scar to cut off.", $ct->{touch_part}) if $ct->{touch_part};
         }
         push @e, sprintf("The supports%s use about %.1f ml of resin.", ($sp->{lift_mm} > 0 ? ' and raft' : ''), $sp->{support_ml}) if $outside > 0;
     }

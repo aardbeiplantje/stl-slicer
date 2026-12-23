@@ -49,6 +49,7 @@ void ss_support_opts_default(ss_support_opts *o) {
     o->shaft_d_mm = 1.0;
     o->base_d_mm = 3.0;
     o->base_len_mm = 1.0;
+    o->clear_mm = 0.3;
     o->max_points = 5000;
     o->min_tips = 0;
 }
@@ -157,6 +158,75 @@ static int snap_contacts(const ss_mesh *m, ss_support_pt *pts, size_t np, double
     }
     for (size_t i = 0; i < np; i++) if (sn[i].has_b & 2) info->through_part++;
     free(head); free(nxt); free(sn);
+    return 0;
+}
+
+/* clearance: points on a ring around each support (its radius plus clear_mm,
+ * 12 directions), over the height of its base and shaft but not its tip cone
+ * (nor its foot when it stands on the part); a part surface crossing the ring's
+ * vertical line in that height range, or the line being inside the part
+ * there (an odd number of surfaces above), means the support fuses with the part, as a raft foot did on the rim of a Lychee-printed lid */
+static int touch_check(const ss_mesh *m, const ss_support_pt *pts, size_t np, double c, const ss_support_opts *o,
+                       ss_support_info *info, char *err) {
+    static const double C12c[12][2] = {
+        {1, 0}, {0.8660254037844387, 0.5}, {0.5, 0.8660254037844387}, {0, 1}, {-0.5, 0.8660254037844387}, {-0.8660254037844387, 0.5},
+        {-1, 0}, {-0.8660254037844387, -0.5}, {-0.5, -0.8660254037844387}, {0, -1}, {0.5, -0.8660254037844387}, {0.8660254037844387, -0.5}};
+    size_t nq = np * 24;
+    double ox = info->origin_x - 4 * c, oy = info->origin_y - 4 * c, z0 = m->min[2];
+    int gw = (int)ceil((m->max[0] - ox) / c) + 8, gh = (int)ceil((m->max[1] - oy) / c) + 8;
+    typedef struct { double x, y, za, zb; int32_t sup; } q_t;
+    q_t *q = malloc(nq * sizeof *q);
+    int32_t *head = malloc((size_t)gw * gh * sizeof *head), *nxt = malloc(nq * sizeof *nxt);
+    unsigned char *hit = calloc(np, 1);
+    int32_t *above = calloc(nq, sizeof *above);         /* surfaces above the segment: odd = its top is inside the part */
+    if (!q || !head || !nxt || !hit || !above) { free(q); free(head); free(nxt); free(hit); free(above); snprintf(err, SS_ERRLEN, "out of memory (support clearance)"); return -1; }
+    size_t k = 0;
+    for (size_t i = 0; i < np; i++) {
+        const ss_support_pt *s = &pts[i];
+        double rfoot = s->on_part ? o->shaft_d_mm * 0.75 : o->base_d_mm / 2;
+        double ztip = s->z_top - o->tip_len_mm, zb1 = s->z_base + o->base_len_mm;
+        for (int seg = 0; seg < 2; seg++) {
+            double r = (seg == 0 ? rfoot : o->shaft_d_mm / 2) + o->clear_mm;
+            double za = seg == 0 ? s->z_base : zb1, zb = seg == 0 ? zb1 : ztip;
+            if (seg == 0 && s->on_part) za = zb;            /* the foot stands on the part on purpose */
+            if (zb > ztip) zb = ztip;
+            for (int d = 0; d < 12; d++) {
+                q_t *e = &q[k++];
+                /* nudged off exact grid values, so a ray rarely runs along a shared edge (the parity count below) */
+                e->x = s->x + r * C12c[d][0] + 1.2345e-7; e->y = s->y + r * C12c[d][1] + 0.7654e-7;
+                e->za = za; e->zb = zb; e->sup = (int32_t)i;
+            }
+        }
+    }
+    for (size_t g = 0; g < (size_t)gw * gh; g++) head[g] = -1;
+    for (size_t i = nq; i-- > 0;) {
+        int px = (int)floor((q[i].x - ox) / c), py = (int)floor((q[i].y - oy) / c);
+        px = px < 0 ? 0 : px >= gw ? gw - 1 : px;
+        py = py < 0 ? 0 : py >= gh ? gh - 1 : py;
+        size_t g = (size_t)py * gw + px;
+        nxt[i] = head[g]; head[g] = (int32_t)i;
+    }
+    int flip = ss_mesh_volume(m) < 0;
+    for (size_t t = 0; t < m->ntri; t++) {
+        const double *tv = m->v + t * 9;
+        double bx0 = fmin(tv[0], fmin(tv[3], tv[6])), bx1 = fmax(tv[0], fmax(tv[3], tv[6]));
+        double by0 = fmin(tv[1], fmin(tv[4], tv[7])), by1 = fmax(tv[1], fmax(tv[4], tv[7]));
+        int u0 = (int)floor((bx0 - ox) / c), u1 = (int)floor((bx1 - ox) / c);
+        int v0 = (int)floor((by0 - oy) / c), v1 = (int)floor((by1 - oy) / c);
+        u0 = u0 < 0 ? 0 : u0; v0 = v0 < 0 ? 0 : v0;
+        u1 = u1 >= gw ? gw - 1 : u1; v1 = v1 >= gh ? gh - 1 : v1;
+        for (int v = v0; v <= v1; v++) for (int u = u0; u <= u1; u++)
+            for (int32_t i = head[(size_t)v * gw + u]; i >= 0; i = nxt[i]) {
+                double z; int down;
+                if (q[i].za >= q[i].zb || !ray_z(tv, q[i].x, q[i].y, flip, &z, &down)) continue;
+                z -= z0;
+                if (z > q[i].za && z < q[i].zb) hit[q[i].sup] = 1;
+                else if (z >= q[i].zb) above[i]++;
+            }
+    }
+    for (size_t i = 0; i < nq; i++) if (q[i].za < q[i].zb && (above[i] & 1)) hit[q[i].sup] = 1;
+    for (size_t i = 0; i < np; i++) info->touch_part += hit[i];
+    free(q); free(head); free(nxt); free(hit); free(above);
     return 0;
 }
 
@@ -402,7 +472,7 @@ int ss_support_plan(const ss_mesh *m0, const ss_support_opts *o, ss_support_pt *
             if (bad) goto done;
         }
     }
-    if (np && snap_contacts(m0, pts, np, c, info, err)) goto done;
+    if (np && (snap_contacts(m0, pts, np, c, info, err) || touch_check(m0, pts, np, c, o, info, err))) goto done;
     info->npts = np;
     *pts_out = pts; pts = NULL;
     rc = 0;

@@ -236,6 +236,7 @@ sub plan (%o) {
             if ($s && $s->{clean} && $s->{supports} && (my $ct = $s->{supports}{contacts})) {
                 push @risks, sprintf("part %d: %d support tip(s) found no underside within a grid cell on the exact mesh; they may end in air", $i, $ct->{no_contact}) if $ct->{no_contact};
                 push @risks, sprintf("part %d: %d support(s) pass through the part on their way down; they fuse into it there", $i, $ct->{through_part}) if $ct->{through_part};
+                push @risks, sprintf("part %d: %d support(s) come within %.1f mm of the part away from their tip (base or shaft); they fuse to it there and leave a scar", $i, $ct->{touch_part}, 0.3) if $ct->{touch_part};
             }
         }
         push @vparts, { part => $i, copy => $in->{copy}, stl => $in->{stl}, (defined $in->{name} ? (name => $in->{name}) : ()),

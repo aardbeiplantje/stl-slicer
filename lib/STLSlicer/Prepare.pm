@@ -28,6 +28,7 @@ our %SUP = (
     raft_mm        => 1.0,
     raft_margin_mm => 2.0,
     tip_d_mm       => 0.4,    # contact diameter on the part
+    clear_mm       => 0.3,    # gap a support keeps from the part away from its tip
     tip_len_mm     => 2.0,
     tip_depth_mm   => 0.2,
     shaft_d_mm     => 1.0,
@@ -118,7 +119,7 @@ sub part ($stl, $cand, $params, $out_stl, %o) {
                 support_ml => _r2($r->{volume_mm3} / 1000 - $part_ml),
                 tip_d_mm => $so->{tip_d_mm},
                 contacts => { snapped => $i->{snapped}, max_snap_mm => _r2($i->{max_snap_mm}),
-                              no_contact => $i->{no_contact}, through_part => $i->{through_part} },
+                              no_contact => $i->{no_contact}, through_part => $i->{through_part}, touch_part => $i->{touch_part} },
             };
         }
         if ($hollow) {

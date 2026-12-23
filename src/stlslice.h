@@ -167,6 +167,7 @@ typedef struct {
     double tip_d_mm, tip_len_mm, tip_depth_mm;  /* contact diameter, cone length, depth into the part */
     double shaft_d_mm;
     double base_d_mm, base_len_mm;
+    double clear_mm;                            /* the gap a support keeps from the part away from its tip */
     int    max_points;
     int    min_tips;        /* lifted: at least this many tips standing on the raft (peel load); */
                             /* more are spread over the part's underside (farthest first) */
@@ -190,6 +191,7 @@ typedef struct {
     double max_snap_mm;     /* the largest such move */
     int    no_contact;      /* tips with no underside within a cell: they would end in air */
     int    through_part;    /* supports whose shaft would pass through the part */
+    int    touch_part;      /* supports whose base or shaft comes within clear_mm of the part away from the tip */
 } ss_support_info;
 void ss_support_opts_default(ss_support_opts *o);
 /* plan for m (already rotated; any position: the frame is m's own, shifted so

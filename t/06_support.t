@@ -31,6 +31,9 @@ is $r->{check}{unsupported_mm2}, 0, '... nothing unsupported after';
 is $r->{check}{islands}, 0, '... no islands after';
 is $r->{info}{no_contact}, 0, '... every tip found the cap on the exact mesh';
 is $r->{info}{through_part}, 0, '... no shaft through the part';
+is $r->{info}{touch_part}, 0, '... no base or shaft within 0.3 mm of the part';
+my $rw = sup("$T/mush.stl", clear_mm => 5);
+ok $rw->{info}{touch_part} > 0, "... with 5 mm clearance, $rw->{info}{touch_part} support(s) flagged next to the stem";
 ok -s "$T/mush_sup.stl" > 84, '... the supported part is written';
 
 # a cap underside off the planning grid (z 8.3): the tips are moved onto it exactly
