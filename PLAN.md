@@ -792,6 +792,22 @@ general VLMs.
     upload to the printer.
 11. **M10 – ARM (aarch64) build** (deferred, 2026-12-22): build and run the
     test suite on aarch64 and check the goldens are byte-identical to x86_64.
+12. **M11 – design proposals for own designs** (user, 2026-12-23): a model
+    that was downloaded is the designer's work. The engine never changes its
+    geometry; it only adds supports, a raft, and drain holes where M5 allows
+    them (enclosed cavities). For a part the user designs, e.g. made with
+    aicli's `generate_3d`, a plan may *propose* changes that make it print
+    better, as long as the part stays structurally sound (wall thickness and
+    load paths checked by the engine):
+    - a vent hole in a closed end so it can print upright without a suction cup;
+    - chamfers instead of flat overhangs (self-supporting at 45°);
+    - a flat on a cylinder to sit on;
+    - thicker walls where the resin's limits need them.
+
+    Each proposal names its reason and its numbers. It is applied only when
+    the user accepts it: a typed `accept` choice, recorded in job.json. A
+    choice says which kind of part it is (`design: downloaded|own`, default
+    `downloaded`).
 
 ## 11. Risks and mitigations
 | Risk | Mitigation |
