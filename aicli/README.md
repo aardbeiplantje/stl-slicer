@@ -1,7 +1,7 @@
 # aicli slice tools
 
 `0001-slice-tools.patch` adds four job tools and one quick tool to aicli (made against aicli
-`fbf20e7`; apply with `git am`):
+`fbf20e7`; on aicli `main` since 1486867, with d6f834e on top):
 
 | tool | runs | gives the model |
 |------|------|-----------------|
@@ -27,7 +27,9 @@ export AI_STL2GOO=$PWD/bin/stl2goo                # or put bin/ on the PATH
 
 The tools are offered only when the program is found. Time limits:
 `AI_SLICE_INSPECT_TIMEOUT` (900 s), `AI_SLICE_PLAN_TIMEOUT` (900 s),
-`AI_SLICE_EXPORT_TIMEOUT` (3600 s), `AI_SLICE_CALIBRATE_TIMEOUT` (900 s), `AI_SLICE_PROFILE_TIMEOUT` (60 s).
+`AI_SLICE_EXPORT_TIMEOUT` (3600 s), `AI_SLICE_CALIBRATE_TIMEOUT` (900 s).
+`slice_profile` is not a job, so it gets aicli's `AI_TOOL_TIMEOUT` (120 s), like `bash`
+(d6f834e removed the patch's `timeout => 60`, which had no effect).
 
 ## Tests
 
