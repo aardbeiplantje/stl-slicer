@@ -1,6 +1,6 @@
 # PLAN: unattended STL → GOO toolchain for resin printers
 
-Status: M1 done (STL → GOO works, not yet test-printed). Date: 2026-12-22.
+Status: M1, M1b and M2 done; v0 of M3–M7 and M11 built; none of stl2goo's own output is test-printed yet. Date: 2026-12-23.
 
 ## Progress
 
@@ -39,10 +39,11 @@ Status: M1 done (STL → GOO works, not yet test-printed). Date: 2026-12-22.
 | 2026-12-23 | **Supports go around the part** (M4 open item): a support that would stand on the part (not inside a closed cavity) now looks for a way around it. Below its tip cone it goes aside at 45° to a knee, then straight down to the raft or plate. The nearest knee wins, up to `route_max_mm` (10 mm; 0 turns it off). Every cell of the rod and the column, widened by its radius plus the 0.3 mm clearance, must be air, and knees may lie outside the part's footprint. It is built as a tip cone, a slanted 12-sided rod and a column with its base cone. The raft covers the knees, and the clearance and through-part checks follow the new path. A slab half over a low step: 5 of 6 supports that stood on the step go around it, and the result is clean and byte-identical. The maze cover lying on its side: 8 of 56 inside supports go around; the rest are deep in the tube with no way out at 45°. Plans count them (`supports.routed`), and the report says so. t/06. 433 tests. |
 | 2026-12-23 | **M11 v0, proposals for own designs**: part choices take `design` (`downloaded`, the default, or `own`) and `accept` (proposal ids). Proposals are made only for `own`, and accepting one on a downloaded part is refused (exit 2, options `own`). The first proposal is `vent`: a hole at the floor of each suction cup of the chosen orientation, meaning air that, while a layer prints, is open only toward the vat. Each cup of at least 100 mm² gets one. It is found by a cups mode of the drain planner (the same per-layer venting as the suction measure), kept off cosmetic sides, and dry-run on the part as oriented. The proposal gives the cup before and after; accepted, the hole is cut in the part as printed and the check confirms the cup is gone. A 20 mm open cup on the plate: 256 mm² → 0 with one 3 mm hole at the floor, export and replay byte-identical. The report offers each proposal with the exact `accept` to use. AGENTS.md rule 5 now says so. t/14. 465 tests. |
 
-Next: run the model eval (§8.5) on the user's
-machine; test prints of the re-sliced whistle, a supported part and a hollow
-part; print the calibration plate (`stl2goo calibrate`) for the default
-resin to check the loop end to end; then the M4/M5 open items.
+Next, needing the user: the model eval (§8.5) on the user's machine; test
+prints of the re-sliced whistle, the maze cover with our plan, a hollow part,
+and the calibration plate (`stl2goo calibrate`) for the default resin.
+Next without them: the M5 lattice for big inner roofs, then the rest of the
+M4/M5/M11 open items (§10).
 
 ## 1. Goal
 
@@ -296,8 +297,17 @@ close over a plate-sealed cavity and trap ~109 ml). With `cosmetic +z` the
 cover has no supportless orientation, so it waits for M4, which matches
 Lychee's tilted, supported choice.
 
+Built since (2026-12-23), with cosmetic sides: candidates that keep them up
+are ranked by score plus a layer-line cost per side (0 facing up or as a
+vertical wall, most at 45°, more leaning down); each placed part lists
+`cosmetic_tilt`; a thinner calibrated layer is advised when a side leans.
+With `supports auto`, `orient auto` moves on to the next such candidate when
+supports cannot fix the first or put tips on a cosmetic side
+(`orient_skipped`). The maze cover with +z, +x, -x cosmetic (snowflake,
+tree, stocking): c14, tilted 45° about x, 8 supports on the open end's rim.
+
 Not yet: Fibonacci-sphere and refined candidates, staircase error, hole axis
-preference, support contact on cosmetic faces (M4).
+preference.
 
 ### 5.4 Hollowing, drain holes, suction cups
 **Built (M5 v0, 2026-12-22)**: `src/hollow.c`, `lib/STLSlicer/Prepare.pm`,
@@ -321,6 +331,10 @@ preference, support contact on cosmetic faces (M4).
   (`drains.hole_d_mm`). Cut as cylinders from each sub-row span by the
   rasterizer, in the slice and in the checks. Closed voids in the input get
   holes too; openings that already drain need none.
+- Since 2026-12-23: holes leave through a cosmetic side only when there is no
+  other way out (`drains.avoid`, reported). A cups mode of the same planner
+  finds suction cups (air open only toward the vat while it prints) and puts
+  one hole at each cup's floor: the `vent` proposal for own designs (M11).
 
 The design below is the target; what v0 leaves out is listed under M5 in §10.
 
@@ -374,6 +388,13 @@ The design below is the target; what v0 leaves out is listed under M5 in §10.
 - Verify: the orientation measures of part + supports on the planning grid
   (`ss_support_check`); the plan is clean only with no islands, nothing
   unsupported, no trapped resin and no weak base.
+- Since 2026-12-23: tips and on-part feet are snapped onto the exact mesh
+  (vertical rays), and the touched face's normal is kept to count tips on
+  cosmetic sides. Shafts and bases are checked for 0.3 mm clearance from the
+  part. A support that would stand on the part goes aside at 45° below its
+  tip cone to a column down to the raft or plate when there is a way (up to
+  10 mm, `route_max_mm`). A tip too short to build no longer counts its
+  neighbours as covered.
 
 The design below is the full target; what v0 leaves out is listed under M4 in §10.
 

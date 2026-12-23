@@ -1,7 +1,8 @@
 # aicli slice tools
 
 `0001-slice-tools.patch` adds four job tools and one quick tool to aicli (made against aicli
-`fbf20e7`; on aicli `main` since 1486867, with d6f834e on top):
+`fbf20e7`; on aicli `main` since 1486867, with d6f834e, d98596a and 7d18404 on top, which
+change only descriptions and a timeout; the patch here is the record of 1486867):
 
 | tool | runs | gives the model |
 |------|------|-----------------|
@@ -44,11 +45,17 @@ A project file can make it stricter:
 
 1. `slice_inspect` with the `.stl` files (one per line for a shared plate).
 2. Look at the renders (`image` tool, when the model has vision) and the
-   numbers. Prefer a `printable_now` candidate. If the object has a show side
-   (a face, text, a lid top), name it in `cosmetic` so the plate and supports
-   stay off it.
+   numbers. Prefer a `printable_now` candidate. Name every side with visible
+   detail (relief, engraving, text), not only the top, in `cosmetic`: the plan
+   keeps them off the plate, away from support tips and drain holes, and ranks
+   orientations by how layer lines fall on them (d98596a).
 3. `slice_plan` with the ids, and `notes` on why it chose them. If the plan
    is not clean, read the problems and choose again.
 4. Show the user `report.html`. Its "one check before printing" box is the
    single human step.
 5. `slice_export` with the `plan_hash`, only after the user agrees.
+
+For a part the user designed, `choices` may say `"design":"own"`: the plan
+then lists proposals (so far `vent`), and one is applied only when planned
+again with `"accept":["vent"]`, after the user agrees (7d18404). Downloaded
+models (the default) are never changed.

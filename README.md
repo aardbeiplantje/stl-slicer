@@ -63,8 +63,20 @@ printed, or changes the exposure for a new plate when it printed wrong.
 Plans also warn about designed openings narrower than the resin keeps open
 (from the calibration plate), and support tips are placed on the exact mesh
 surface. Slicing runs in `STL2GOO_THREADS` threads (default 4) with the same bytes
-for any count: the whistle in 2.6 s, the maze plate in 6.6 s. Next: test
-prints and the model eval (PLAN.md §10).
+for any count: the whistle in 2.6 s, the maze plate in 6.6 s.
+
+**Cosmetic sides** (sides with relief, engraving or text, named by the
+model): no orientation turns one down; the rest are ranked by how layer lines
+fall on them; auto moves on when supports would touch one; drain holes stay
+off them; the report says per side whether it faces up, is a wall or leans,
+and suggests a thinner calibrated layer when one leans. **Supports** that
+have no straight way down go aside at 45° around the part instead of standing
+on it, when there is a way. **Own designs** (`"design":"own"`, M11): the
+plan may propose changes, so far a vent hole that breaks a suction cup,
+applied only when accepted by id; a downloaded model is never changed.
+
+Next: test prints and the model eval (both on the user's machine), then the
+lattice for big inner roofs (PLAN.md §10).
 
 ## Build and use
 
