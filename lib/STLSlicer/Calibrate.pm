@@ -21,6 +21,7 @@ use Digest::SHA ();
 use POSIX qw(strftime);
 use STLSlicer;
 use STLSlicer::Plate;
+use STLSlicer::Profile ();
 
 our $VERSION_CALIB = 1;
 our @CANTILEVER_MM = (1, 2, 3, 4, 5, 6, 8, 10);
@@ -287,9 +288,10 @@ sub apply (%o) {
     }
     push @{ $rs->{calibration} }, \%rec;
     # the changed profile must still work, as a job would use it
-    eval { $prof->_params_with($c->{printer}, $rs, $c->{layer_mm}); 1 } or do {
+    my $np = eval { $prof->_params_with($c->{printer}, $rs, $c->{layer_mm}) } or do {
         my $e = $@; _refuse('the calibrated profile does not work: ' . (ref $e ? $e->{reason} : $e));
     };
+    push @warn, STLSlicer::Profile::datasheet_warnings($np);
     my $path = $prof->save_resin($c->{resin}, $rs);
     my $applied = { changes => \@changes, notes => $notes };
     $c->{applied} = { %rec, changes => \@changes, warnings => \@warn, profile => $path };

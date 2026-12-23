@@ -131,7 +131,25 @@ sub params ($self, $printer_id, $resin_id, $layer_mm = undef) {
     $p{drains} = $rs->{drains} if ref $rs->{drains} eq 'HASH';
     # where the exposure comes from: 'printed ...' once a print confirmed it
     $p{exposure_source} = $L->{calibrated} // 'unknown';
+    $p{datasheet} = $rs->{datasheet} if ref $rs->{datasheet} eq 'HASH';
     return \%p;
+}
+
+# the resin maker's ranges (bottle label or TDS, for a monochrome LCD) against the
+# settings in use: a list of warnings, empty when everything is inside
+sub datasheet_warnings ($p) {
+    my $d = $p->{datasheet} // return ();
+    my @w;
+    for ([exposure_s => 'exposure', $p->{exposure_s}], [bottom_exposure_s => 'bottom exposure', $p->{bottom_exposure_s}]) {
+        my ($k, $what, $v) = @$_;
+        my $r = $d->{$k};
+        next unless ref $r eq 'ARRAY' && @$r == 2 && defined $v;
+        push @w, sprintf('%s %s s is outside the resin maker\'s range %s-%s s (%s)', $what, $v, @$r, $d->{source} // 'datasheet')
+            if $v < $r->[0] - 1e-9 || $v > $r->[1] + 1e-9;
+    }
+    push @w, sprintf('%d bottom layers, the resin maker says %d (%s)', $p->{bottom_layers}, $d->{bottom_layers}, $d->{source} // 'datasheet')
+        if defined $d->{bottom_layers} && !ref $d->{bottom_layers} && defined $p->{bottom_layers} && $p->{bottom_layers} != $d->{bottom_layers};
+    return @w;
 }
 
 # --- new profiles (M6): a base resin plus values from a datasheet ----------
@@ -140,7 +158,7 @@ sub params ($self, $printer_id, $resin_id, $layer_mm = undef) {
 my %TOP = (name => 'text', resin => 'text', tds => 'text', source => 'text', currency => 'text',
            density_g_ml => [0.8, 2.5], price_per_l => [0, 1000],
            viscosity_mpas_25c => 'range', density_solid_g_ml => 'range', volumetric_shrinkage_pct => 'range',
-           hollow => 'hash', drains => 'hash', supports => 'hash', support_model => 'hash', families => 'hash');
+           datasheet => 'hash', hollow => 'hash', drains => 'hash', supports => 'hash', support_model => 'hash', families => 'hash');
 
 sub _merge ($a, $b) {
     return $b unless ref $a eq 'HASH' && ref $b eq 'HASH';
@@ -191,9 +209,10 @@ sub new_resin ($self, $id, %o) {
     for my $pr (sort keys %{ $new->{families} // {} }) {
         next unless $self->path('printers', $pr);
         for my $h (sort keys %{ $new->{families}{$pr}{layers} // {} }) {
-            eval { $self->_params_with($pr, $new, $h); 1 } or do {
+            my $np = eval { $self->_params_with($pr, $new, $h) } or do {
                 my $e = $@; die { reason => "the new profile does not work for $pr at $h mm: " . (ref $e ? $e->{reason} : $e) };
             };
+            push @warn, map { "$pr at $h mm: $_" } datasheet_warnings($np);
         }
     }
     my $path = $self->save_resin($id, $new);

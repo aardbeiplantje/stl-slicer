@@ -17,6 +17,7 @@ use File::Basename qw(basename);
 use POSIX qw(strftime);
 use STLSlicer;
 use STLSlicer::Plate;
+use STLSlicer::Profile ();
 use STLSlicer::Orient;
 
 our $JOB_VERSION = 1;
@@ -242,6 +243,7 @@ sub plan (%o) {
     push @risks, sprintf("resin: the exposure %.2f s at %s mm is '%s', not a printed result: print the calibration plate first or expect failed layers",
                          $p->{exposure_s}, $job->{layer_mm}, $p->{exposure_source})
         unless ($p->{exposure_source} // '') =~ m/\Aprinted/;
+    push @risks, map { "resin: $_" } STLSlicer::Profile::datasheet_warnings($p);
     my $plan = {
         job => $job->{name}, engine => $STLSlicer::VERSION, created => $job->{created},
         printer => $job->{printer}, resin => $job->{resin}, layer_mm => $job->{layer_mm},

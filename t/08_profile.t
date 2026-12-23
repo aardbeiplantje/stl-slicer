@@ -35,6 +35,17 @@ my $p0 = $prof2->params('elegoo-saturn-4', 'test-abs', 0.03);
 like($p0->{exposure_source}, qr/\Aprinted/, 'printed layer stays printed');
 is($prof2->params('elegoo-saturn-4', 'default', 0.03)->{supports}, undef, 'default: no calibrated cantilever');
 
+# the resin maker's ranges (the SUNLU label): the printed default is inside them
+my $dp = $prof2->params('elegoo-saturn-4', 'default', 0.03);
+is_deeply($dp->{datasheet}{exposure_s}, [1.5, 4], 'label range in the params');
+is_deeply([STLSlicer::Profile::datasheet_warnings($dp)], [], 'default inside the label ranges');
+my @dw = STLSlicer::Profile::datasheet_warnings({ %$dp, exposure_s => 5, bottom_exposure_s => 70, bottom_layers => 6 });
+is(scalar @dw, 3, 'three settings outside');
+like($dw[0], qr/exposure 5 s is outside the resin maker's range 1\.5-4 s \(SUNLU ABS-Like bottle label/, 'names the range and source');
+my $hot = eval { $prof2->new_resin('too-long', data => { families => { 'elegoo-saturn-4' => { layers => { '0.05' => { exposure_s => 4.5 } } } } }) }
+    or diag explain $@;
+ok((grep { m/0\.05 mm: exposure 4\.5 s is outside/ } @{ $hot->{warnings} }), 'new resin warns outside the label');
+
 sub refused ($code, $re, $name) {
     my $ok = eval { $code->(); 1 };
     my $e = $@;
@@ -72,5 +83,8 @@ is($rc, 0, 'inspect with the new resin') or diag explain $ij;
 ($rc, my $pj) = run_cli('plan', '--job', $ij->{job});
 is($rc, 0, 'plan');
 ok((grep { m/resin: the exposure 2\.40 s at 0\.05 mm is 'datasheet/ } @{ $pj->{risks} }), 'datasheet risk in the plan') or diag explain $pj->{risks};
+($rc, $ij) = run_cli('inspect', '--stl', "$tmp/cube.stl", '--name', 'c2', '--dir', "$tmp/slices", '--resin', 'too-long', '--layer', '0.05');
+($rc, $pj) = run_cli('plan', '--job', $ij->{job});
+ok((grep { m/resin: exposure 4\.5 s is outside the resin maker's range/ } @{ $pj->{risks} }), 'label range risk in the plan') or diag explain $pj->{risks};
 
 done_testing;

@@ -8,6 +8,18 @@
   "viscosity_mpas_25c": [200, 400],
   "volumetric_shrinkage_pct": [6, 8],
   "tds": "https://cdn.shopify.com/s/files/1/0152/6507/1190/files/SUNLU_ABS-Like_UV_Resin_Data_Sheet.pdf (generic SUNLU ABS-Like sheet: liquid 1.04-1.14 g/cm3; 1.1 used)",
+  "datasheet": {
+    "source": "SUNLU ABS-Like bottle label (1000 g, photo by the user 2026-12-23), monochrome LCD column",
+    "exposure_s": [1.5, 4],
+    "bottom_exposure_s": [10, 60],
+    "bottom_layers": 5,
+    "rgb_lcd": { "exposure_s": [4, 12], "bottom_exposure_s": [20, 80], "bottom_layers": 5 },
+    "uv_nm": 405,
+    "storage_c": [15, 35],
+    "shelf_life_years": 2,
+    "wash": "over 95 % alcohol",
+    "note": "for large models, increase the exposure time"
+  },
   "price_per_l": 25.0,
   "currency": "EUR",
   "families": {
