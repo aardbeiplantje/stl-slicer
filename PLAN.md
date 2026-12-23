@@ -39,6 +39,7 @@ Status: M1, M1b and M2 done; v0 of M3–M7 and M11 built; none of stl2goo's own 
 | 2026-12-23 | **Supports go around the part** (M4 open item): a support that would stand on the part (not inside a closed cavity) now looks for a way around it. Below its tip cone it goes aside at 45° to a knee, then straight down to the raft or plate. The nearest knee wins, up to `route_max_mm` (10 mm; 0 turns it off). Every cell of the rod and the column, widened by its radius plus the 0.3 mm clearance, must be air, and knees may lie outside the part's footprint. It is built as a tip cone, a slanted 12-sided rod and a column with its base cone. The raft covers the knees, and the clearance and through-part checks follow the new path. A slab half over a low step: 5 of 6 supports that stood on the step go around it, and the result is clean and byte-identical. The maze cover lying on its side: 8 of 56 inside supports go around; the rest are deep in the tube with no way out at 45°. Plans count them (`supports.routed`), and the report says so. t/06. 433 tests. |
 | 2026-12-23 | **M5 lattice**: a hollow part's cavity can hold a lattice of struts along the four body diagonals (±1, ±1, 1), 1.5 mm thick on a 10 mm grid, anchored at the part's corner. Each strut leans 55° from level, so it builds on itself and needs no supports; it holds the inner roof from below instead of internal supports. Plan choice `lattice` (`auto`, the default, `yes` or `no`; CLI `--lattice`). Auto tries it when the plain hollow plan needs ≥ 20 supports inside, keeps it when its plan is clean, and records the offer (supports inside and resin, with and without). A 40 mm cube on the plate: 57 supports inside and 17.3 ml without, 0 and 21.2 ml with (the lattice is 5.4 ml); export and replay byte-identical. The report says which and why. t/05, t/07. 476 tests. aicli b676b2e names `lattice` in the `slice_plan` `choices` description (live after its next deploy). |
 | 2026-12-23 | **M11 v0, proposals for own designs**: part choices take `design` (`downloaded`, the default, or `own`) and `accept` (proposal ids). Proposals are made only for `own`, and accepting one on a downloaded part is refused (exit 2, options `own`). The first proposal is `vent`: a hole at the floor of each suction cup of the chosen orientation, meaning air that, while a layer prints, is open only toward the vat. Each cup of at least 100 mm² gets one. It is found by a cups mode of the drain planner (the same per-layer venting as the suction measure), kept off cosmetic sides, and dry-run on the part as oriented. The proposal gives the cup before and after; accepted, the hole is cut in the part as printed and the check confirms the cup is gone. A 20 mm open cup on the plate: 256 mm² → 0 with one 3 mm hole at the floor, export and replay byte-identical. The report offers each proposal with the exact `accept` to use. AGENTS.md rule 5 now says so. t/14. 465 tests. |
+| 2026-12-23 | **Raft chamfer** (M4 open item): the raft's edge slopes in at 45° by `raft_chamfer_mm` (1 mm, at most the raft's thickness and margin): full size on the plate, 1 mm smaller at its top, so a scraper gets under it. The top is the same hull around the same feet at the smaller radius (the hull keeps its vertices, so top and bottom pair up). The plan records it and the report says so. The maze cover (c14, lifted 5.7 mm, 8 supports, raft 628 mm²): clean, replay identical. t/06. 478 tests. |
 
 Next, needing the user: the model eval (§8.5) on the user's machine; test
 prints of the re-sliced whistle, the maze cover with our plan, a hollow part,
@@ -392,7 +393,8 @@ The design below is the target; what v0 leaves out is listed under M5 in §10.
   (more spread farthest-first over the underside). Lifting also vents a
   cavity that the plate would seal.
 - Geometry: base cone Ø3 → shaft Ø1 → tip cone Ø0.4, 0.2 mm into the part;
-  a smaller foot on the part; raft 1 mm, the convex hull of the bases + 2 mm.
+  a smaller foot on the part; raft 1 mm, the convex hull of the bases + 2 mm,
+  its edge sloped in 1 mm at 45° (`raft_chamfer_mm`) so a scraper gets under it.
   Closed 12-sided shells in the part's winding, unioned by the rasterizer.
 - Verify: the orientation measures of part + supports on the planning grid
   (`ss_support_check`); the plan is clean only with no islands, nothing
@@ -801,7 +803,7 @@ general VLMs.
 5. **M4 – supports**: island and cantilever model, routing, raft, verify loop.
    **v0 done 2026-12-22** (§5.5 as built). Open: branching (routing around the part instead of standing on
    it since 2026-12-23) (tips on cosmetic sides are counted and avoided
-   by orientation since 2026-12-23), tip size from the load, raft chamfer, exact footprints in the layout
+   by orientation since 2026-12-23), tip size from the load (raft chamfer done 2026-12-23), exact footprints in the layout
    (each tip's contact is checked on the exact mesh since 2026-12-23), and calibrating
    `tip_area_per_load` and the cantilever limit from prints (§8.4).
 6. **M5 – hollowing (always offered), drain holes, cup detection.**

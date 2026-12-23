@@ -111,6 +111,20 @@ ok $r->{check}{base_area_mm2} > 100, '... the raft is the base';
 my $mi = STLSlicer::mesh_info("$T/cube_raft.stl");
 is sprintf('%.2f', $mi->{min}[2]), '0.00', '... the raft on the plate';
 cmp_ok $mi->{max}[2], '>', 14.99, '... the part above it';
+# the raft's edge slopes in at 45 deg (raft_chamfer_mm, default 1): full size on the plate, 1 mm in at its top
+sub max_x_at ($stl, $z) {
+    open my $f, '<:raw', $stl or die "$stl: $!"; read $f, my $h, 84;
+    my $mx;
+    for (1 .. unpack 'V', substr($h, 80)) {
+        read $f, my $t, 50; my @v = unpack 'f<12', $t;
+        for my $k (0 .. 2) { my ($x, $vz) = @v[3 + 3 * $k, 5 + 3 * $k]; $mx = $x if abs($vz - $z) < 1e-4 && (!defined $mx || $x > $mx) }
+    }
+    $mx
+}
+my ($x0, $x1) = (max_x_at("$T/cube_raft.stl", 0), max_x_at("$T/cube_raft.stl", 1));
+is sprintf('%.2f', $x0 - $x1), '1.00', "... the raft's edge comes in 1 mm from the plate to its top (chamfer)";
+sup("$T/cube.stl", lift_mm => 5, raft_chamfer_mm => 0, out => "$T/cube_raft0.stl");
+is sprintf('%.2f', max_x_at("$T/cube_raft0.stl", 1)), sprintf('%.2f', $x0), '... and is straight with raft_chamfer_mm 0';
 
 # peel load: more tips on the raft when asked
 my $few = $r->{info}{points};

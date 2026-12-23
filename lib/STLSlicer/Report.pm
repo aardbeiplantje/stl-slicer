@@ -59,7 +59,8 @@ sub expect_items ($v, $plan) {
         push @e, sprintf("<b>%d supports inside the hollow</b> hold up its inner roof; they stay inside and cannot be seen. Nothing outside is supported.", $sp->{internal})
             if $sp->{internal} && $outside == 0;
         push @e, $sp->{lift_mm} > 0
-            ? sprintf("It is lifted %.1f mm off the plate on a raft of %.0f mm&sup2;, so the raft holds the plate, not the part. Take the raft off the plate, then snap or clip the supports off the part; the tips are %.1f mm and leave small dots on the side that faces down.", $sp->{lift_mm}, $sp->{raft_mm2}, $sp->{tip_d_mm} // 0.4)
+            ? sprintf("It is lifted %.1f mm off the plate on a raft of %.0f mm&sup2;, so the raft holds the plate, not the part. %sTake the raft off the plate, then snap or clip the supports off the part; the tips are %.1f mm and leave small dots on the side that faces down.", $sp->{lift_mm}, $sp->{raft_mm2},
+                ($sp->{raft_chamfer_mm} ? sprintf("Its edge slopes in %.1f mm at 45&deg;, so a scraper gets under it. ", $sp->{raft_chamfer_mm}) : ''), $sp->{tip_d_mm} // 0.4)
             : $outside > 0 ? sprintf("It still stands on the plate on its own base (%.0f mm&sup2;); the supports stand on the plate next to it. Clip them off after washing; the tips leave small dots.", $m->{base_area_mm2})
             : sprintf("It stands directly on the plate on %.0f mm&sup2;; loosen it with a scraper held flat.", $m->{base_area_mm2});
         push @e, sprintf("%d support(s) have no straight way down past the part, so they go aside at 45&deg; below the tip and then down, instead of standing on it.", $sp->{routed}) if $sp->{routed};

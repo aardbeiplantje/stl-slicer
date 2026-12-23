@@ -28,6 +28,7 @@ our %SUP = (
     lift_mm        => 5.0,    # when lifted: part bottom above the plate
     raft_mm        => 1.0,
     raft_margin_mm => 2.0,
+    raft_chamfer_mm => 1.0,  # the raft's edge slopes in at 45 deg, so a scraper gets under it
     tip_d_mm       => 0.4,    # contact diameter on the part
     clear_mm       => 0.3,    # gap a support keeps from the part away from its tip
     tip_len_mm     => 2.0,
@@ -213,6 +214,8 @@ sub _part ($stl, $cand, $params, $out_stl, %o) {
                 raft_mm2 => _r1($i->{raft_mm2}), cell_mm => _r2($i->{cell_mm}),
                 support_ml => _r2($r->{volume_mm3} / 1000 - $part_ml),
                 tip_d_mm => $so->{tip_d_mm},
+                ($i->{lift_mm} > 0 && $i->{raft_mm2} > 0
+                    ? (raft_chamfer_mm => _r2((sort { $a <=> $b } map { $_ > 0 ? $_ : 0 } @$so{qw(raft_chamfer_mm raft_mm raft_margin_mm)})[0])) : ()),
                 contacts => { snapped => $i->{snapped}, max_snap_mm => _r2($i->{max_snap_mm}),
                               no_contact => $i->{no_contact}, through_part => $i->{through_part}, touch_part => $i->{touch_part} },
             };

@@ -164,6 +164,7 @@ typedef struct {
     double lift_mm;         /* part bottom above the plate; 0 = on the plate (supports only where needed) */
     double raft_mm;         /* raft thickness when lifted (0 = none) */
     double raft_margin_mm;  /* raft past the base cones */
+    double raft_chamfer_mm; /* the raft's edge slopes in at 45 deg by this much, so a scraper gets under it (clamped to raft_mm and raft_margin_mm) */
     double tip_d_mm, tip_len_mm, tip_depth_mm;  /* contact diameter, cone length, depth into the part */
     double shaft_d_mm;
     double base_d_mm, base_len_mm;

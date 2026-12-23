@@ -320,7 +320,7 @@ _prepare(stl, rotation, opts, oopts, out_stl)
     if (sh) {
 #define SN(k) so.k = h_num(aTHX_ sh, #k, so.k)
         SN(cell_mm); SN(cantilever_mm); SN(slope_deg); SN(slope_window_mm); SN(base_zone_mm);
-        SN(lift_mm); SN(raft_mm); SN(raft_margin_mm); SN(tip_d_mm); SN(tip_len_mm); SN(tip_depth_mm); SN(clear_mm);
+        SN(lift_mm); SN(raft_mm); SN(raft_margin_mm); SN(raft_chamfer_mm); SN(tip_d_mm); SN(tip_len_mm); SN(tip_depth_mm); SN(clear_mm);
         SN(shaft_d_mm); SN(base_d_mm); SN(base_len_mm); SN(route_max_mm);
 #undef SN
         so.max_cells = (size_t)h_num(aTHX_ sh, "max_cells", (double)so.max_cells);

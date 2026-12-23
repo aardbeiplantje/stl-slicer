@@ -43,6 +43,7 @@ void ss_support_opts_default(ss_support_opts *o) {
     o->lift_mm = 0;
     o->raft_mm = 1.0;
     o->raft_margin_mm = 2.0;
+    o->raft_chamfer_mm = 1.0;
     o->tip_d_mm = 0.4;
     o->tip_len_mm = 2.0;
     o->tip_depth_mm = 0.2;
@@ -629,20 +630,23 @@ static int cmp_xy(const void *pa, const void *pb) {
     const double *a = pa, *b = pb;
     if (a[0] != b[0]) return a[0] < b[0] ? -1 : 1;
     if (a[1] != b[1]) return a[1] < b[1] ? -1 : 1;
+    if (a[2] != b[2]) return a[2] < b[2] ? -1 : 1;    /* the same point around two feet: a fixed order */
+    if (a[3] != b[3]) return a[3] < b[3] ? -1 : 1;
     return 0;
 }
 
-/* convex hull (Andrew), counter-clockwise; pts is n x 2, sorted in place; hull gets at most n+1 points */
+/* convex hull (Andrew), counter-clockwise; pts is n x 4, sorted in place; hull gets at most n+1 points */
+/* each point is x, y and the foot it is around (carried along) */
 static int hull2(double *pts, int n, double *hull) {
-    qsort(pts, (size_t)n, 2 * sizeof *pts, cmp_xy);
+    qsort(pts, (size_t)n, 4 * sizeof *pts, cmp_xy);
     int k = 0;
     for (int i = 0; i < n; i++) {
-        while (k >= 2 && cross2(hull + 2 * (k - 2), hull + 2 * (k - 1), pts + 2 * i) <= 0) k--;
-        hull[2 * k] = pts[2 * i]; hull[2 * k + 1] = pts[2 * i + 1]; k++;
+        while (k >= 2 && cross2(hull + 4 * (k - 2), hull + 4 * (k - 1), pts + 4 * i) <= 0) k--;
+        memcpy(hull + 4 * k, pts + 4 * i, 4 * sizeof *pts); k++;
     }
     for (int i = n - 2, t = k + 1; i >= 0; i--) {
-        while (k >= t && cross2(hull + 2 * (k - 2), hull + 2 * (k - 1), pts + 2 * i) <= 0) k--;
-        hull[2 * k] = pts[2 * i]; hull[2 * k + 1] = pts[2 * i + 1]; k++;
+        while (k >= t && cross2(hull + 4 * (k - 2), hull + 4 * (k - 1), pts + 4 * i) <= 0) k--;
+        memcpy(hull + 4 * k, pts + 4 * i, 4 * sizeof *pts); k++;
     }
     return k > 1 ? k - 1 : k;
 }
@@ -698,22 +702,30 @@ int ss_support_build(const ss_mesh *m0, const ss_support_pt *pts, size_t n,
         size_t nfoot = 0;
         for (size_t i = 0; i < n; i++) if (!pts[i].on_part) nfoot++;
         if (nfoot) {
-            hp = malloc(nfoot * 12 * 2 * sizeof *hp); hull = malloc((nfoot * 12 + 2) * 2 * sizeof *hull);
+            hp = malloc(nfoot * 12 * 4 * sizeof *hp); hull = malloc((nfoot * 12 + 2) * 4 * sizeof *hull);
             if (!hp || !hull) { snprintf(err, SS_ERRLEN, "out of memory (raft)"); goto fail; }
             int k = 0; double rr = rb + o->raft_margin_mm;
+            /* chamfer: the top is the same hull at radius rr - ch around the same feet (a Minkowski sum keeps its
+             * vertices when the radius changes, so top and bottom pair up one to one) */
+            double ch = o->raft_chamfer_mm > 0 ? o->raft_chamfer_mm : 0;
+            if (ch > o->raft_mm) ch = o->raft_mm;
+            if (ch > o->raft_margin_mm) ch = o->raft_margin_mm;
+            double sh = (rr - ch) / rr;
             for (size_t i = 0; i < n; i++) {
                 if (pts[i].on_part) continue;
                 double fx = pts[i].routed ? pts[i].kx : pts[i].x, fy = pts[i].routed ? pts[i].ky : pts[i].y;
-                for (int j = 0; j < 12; j++) { hp[2 * k] = fx + rr * C12[j][0]; hp[2 * k + 1] = fy + rr * C12[j][1]; k++; }
+                for (int j = 0; j < 12; j++) {
+                    hp[4 * k] = fx + rr * C12[j][0]; hp[4 * k + 1] = fy + rr * C12[j][1]; hp[4 * k + 2] = fx; hp[4 * k + 3] = fy; k++;
+                }
             }
             int nh = hull2(hp, k, hull);
             double (*bot)[3] = malloc((size_t)nh * sizeof *bot), (*top)[3] = malloc((size_t)nh * sizeof *top);
             if (!bot || !top) { free(bot); free(top); snprintf(err, SS_ERRLEN, "out of memory (raft)"); goto fail; }
             for (int j = 0; j < nh; j++) {
-                bot[j][0] = top[j][0] = hull[2 * j]; bot[j][1] = top[j][1] = hull[2 * j + 1];
-                bot[j][2] = 0; top[j][2] = o->raft_mm;
-                int jn = (j + 1) % nh;
-                info->raft_mm2 += (hull[2 * j] * hull[2 * jn + 1] - hull[2 * jn] * hull[2 * j + 1]) / 2;
+                const double *h = hull + 4 * j, *hn = hull + 4 * ((j + 1) % nh);
+                bot[j][0] = h[0]; bot[j][1] = h[1]; bot[j][2] = 0;
+                top[j][0] = h[2] + (h[0] - h[2]) * sh; top[j][1] = h[3] + (h[1] - h[3]) * sh; top[j][2] = o->raft_mm;
+                info->raft_mm2 += (h[0] * hn[1] - hn[0] * h[1]) / 2;
             }
             int bad = prism(&b, (const double (*)[3])bot, (const double (*)[3])top, nh);
             free(bot); free(top);
