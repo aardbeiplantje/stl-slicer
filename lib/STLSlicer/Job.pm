@@ -159,19 +159,24 @@ sub plan (%o) {
                        (defined $c->{at} ? (at => $c->{at}) : ()) };
     }
     # orientation per part first, then supports where it needs them (M4), then the plate
-    my (%an, @chosen, @sup, @offers);
+    my (%an, @chosen, @sup, @offers, @skips);
     for my $i (0 .. $#parts) {
         my $pt = $parts[$i];
         my $a = $an{ $pt->{stl} } //= STLSlicer::Orient::analyse($pt->{stl}, $p);
         my $want = delete $pt->{orient};
         my $cos = delete $pt->{cosmetic};
+        # auto with supports auto: when supports cannot fix the chosen orientation, try the next one that keeps the
+        # cosmetic sides up; when none is fixed, plan the first one again (its problem is then reported)
+        my (%skip, @skipped, $final);
+        AUTO: {
         my $j;
         # with presupported models, "auto" may pick a candidate that "needs supports" (they are in the mesh)
         if ($supports eq 'presupported' && $want eq 'auto') {
             my $cd = eval { STLSlicer::Orient::cosmetic_dirs($cos) } // [];
             ($j) = grep { !$_->{flags}{needs_drains} && !STLSlicer::Orient::cosmetic_down($_, $cd) } @{ $a->{candidates} };
         }
-        $j //= eval { STLSlicer::Orient::pick($a, $want, cosmetic => $cos, supports => $supports eq 'auto') };
+        $j //= eval { STLSlicer::Orient::pick($a, $want, cosmetic => $cos, supports => $supports eq 'auto', skip => \%skip) };
+        if (!$j && @skipped) { ($j) = grep { $_->{id} eq $skipped[0]{orient} } @{ $a->{candidates} }; $final = 1; @skipped = () }
         if (!$j) { my $e = $@; die(ref $e ? { %$e, reason => "part $i: $e->{reason}" } : $e) }
         $chosen[$i] = $j;
         $parts[$i]{cosmetic_sides} = $cos if defined $cos;
@@ -191,9 +196,18 @@ sub plan (%o) {
         if ($s) {
             $s->{stl_sha256} = _sha256_file($out);
             $sup[$i] = $s;
+            $skips[$i] = [@skipped];
             if ($s->{clean}) { $pt->{stl} = $out; $pt->{rotate} = [0, 0, 0]; next }
+            # auto: supports did not fix this orientation, so try the next one that keeps the cosmetic sides up
+            if ($want eq 'auto' && $supports eq 'auto' && !$final) {
+                $skip{ $j->{id} } = 1;
+                push @skipped, { orient => $j->{id}, label => $j->{label},
+                                 left => [map { s/_/ /gr } grep { $s->{check}{flags}{$_} } qw(needs_supports needs_drains weak_base)] };
+                redo AUTO;
+            }
         } else { unlink $out }
         $pt->{rotate} = $j->{rotate};
+        }
     }
     # designed openings narrower than the resin keeps open (on the source part as oriented)
     require STLSlicer::Openings;
@@ -246,6 +260,7 @@ sub plan (%o) {
                         cosmetic => $cos_sides[$i] // [],
                         hollow_offer => $offers[$i],
                         small_openings => $open[$i],
+                        ($skips[$i] && @{ $skips[$i] } ? (orient_skipped => $skips[$i]) : ()),
                         ($s && $s->{clean} ? (prepared => { stl_sha256 => $s->{stl_sha256}, tried => $s->{tried}, check => $s->{check}, resin_ml => $s->{resin_ml} },
                                               ($s->{supports} ? (supports => $s->{supports}) : ()), ($s->{hollow} ? (hollow => $s->{hollow}) : ()),
                                               ($s->{drains} ? (drains => $s->{drains}) : ()), cuts => $s->{cuts},

@@ -222,6 +222,8 @@ sub cosmetic_down ($cand, $dirs) {
 sub pick ($an, $want, %o) {
     my $cos = cosmetic_dirs($o{cosmetic});
     my @c = grep { !cosmetic_down($_, $cos) } @{ $an->{candidates} };
+    # auto skips candidates already tried that supports could not fix (Job::plan)
+    @c = grep { !$o{skip}{ $_->{id} } } @c if $o{skip} && $want eq 'auto';
     die { reason => "every candidate orientation of '$an->{stl}' turns a cosmetic side down", options => [sort keys %SIDES] } unless @c;
     my @opts = map { my $x = $_; "$x->{id}: $x->{label} (score $x->{score}" . ($x->{printable_now} ? ')' : '; needs ' . join(' and ', ($x->{flags}{needs_supports} || $x->{flags}{weak_base} ? 'supports' : ()), ($x->{flags}{needs_drains} ? 'drain holes' : ())) . ')') } @c[0 .. ($#c < 5 ? $#c : 5)];
     if ($want eq 'auto') {
