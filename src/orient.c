@@ -238,7 +238,9 @@ int ss_orient_eval(const ss_mesh *m0, const double rot[9], const ss_orient_opts 
             int nb = n - k < 0 ? 0 : n - k;
             const uint8_t *B = g + (size_t)nb * plane;
             const int32_t INF = INT32_MAX / 2;
-            for (size_t q = 0; q < plane; q++) dist[q] = (L[q] && B[q]) ? 0 : INF;
+            /* from any solid in the lower layer, not only what is still solid here: a thin strut at 55 deg moves
+             * further than its own width over the window, but its slope is steep */
+            for (size_t q = 0; q < plane; q++) dist[q] = B[q] ? 0 : INF;
             if (ss_chamfer(dist, gw, gh)) {
                 double lim_mm = (n - nb) * cell / tan(o->slope_deg * M_PI / 180);
                 double lim = lim_mm / cell * 3;

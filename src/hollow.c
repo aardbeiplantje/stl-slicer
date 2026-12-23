@@ -36,6 +36,7 @@ void ss_hollow_opts_default(ss_hollow_opts *o) {
     o->max_cavities = 8;
     o->lattice_mm = 0;
     o->lattice_d_mm = 1.5;
+    o->lattice_roof_mm = 0;
 }
 
 void ss_drain_opts_default(ss_drain_opts *o) {
@@ -195,6 +196,49 @@ int ss_hollow(const ss_mesh *m, const ss_hollow_opts *o, ss_mesh *cavity, ss_hol
     if (o->lattice_mm > 0 && o->lattice_d_mm > 0) {
         double a = o->lattice_mm, r2 = o->lattice_d_mm * o->lattice_d_mm / 4;
         size_t nl = 0;
+        /* lines u = X - sx Z = iu a, v = Y - sy Z = iv a (mesh-corner coordinates); with lattice_roof_mm, which
+         * layers of each line belong to a kept strut */
+        double x0 = ox - m->min[0], y0 = oy - m->min[1], z0 = oz - m->min[2];
+        double H = gd * c + 2 * c;
+        int iu0 = (int)floor((x0 - H) / a) - 1, iv0 = (int)floor((y0 - H) / a) - 1;
+        int nu = (int)ceil((x0 + gw * c + H) / a) + 1 - iu0 + 1, nv = (int)ceil((y0 + gh * c + H) / a) + 1 - iv0 + 1;
+        uint8_t *kz = NULL;
+        if (o->lattice_roof_mm > 0) {
+            kz = calloc((size_t)4 * nu * nv * gd, 1);
+            if (!kz) { snprintf(err, SS_ERRLEN, "out of memory (lattice)"); goto done; }
+            int R = (int)ceil(o->lattice_roof_mm / c), band = (int)ceil(o->lattice_d_mm / 2 / c) + 1;
+            for (int f = 0; f < 4; f++) {
+                int sx = f & 1 ? -1 : 1, sy = f & 2 ? -1 : 1;
+                for (int iu = 0; iu < nu; iu++) for (int iv = 0; iv < nv; iv++) {
+                    uint8_t *bits = kz + (((size_t)f * nu + iu) * nv + iv) * gd;
+                    int zs = -1, xt = 0, yt = 0;
+                    for (int z = 0; z <= gd; z++) {
+                        int in = 0, x = 0, y = 0;
+                        if (z < gd) {
+                            double Z = z0 + (z + 0.5) * c;
+                            x = (int)floor(((iu0 + iu) * a + sx * Z - x0) / c); y = (int)floor(((iv0 + iv) * a + sy * Z - y0) / c);
+                            in = x >= 0 && y >= 0 && x < gw && y < gh && g[(size_t)z * plane + (size_t)y * gw + x] == 2;
+                        }
+                        if (in) { if (zs < 0) zs = z; xt = x; yt = y; continue; }
+                        if (zs < 0) continue;
+                        /* a run from zs to z - 1 ends at (xt, yt): solid within R of it in that layer holds the roof there */
+                        int zt = z - 1, near = 0;
+                        const uint8_t *L = g + (size_t)zt * plane;
+                        for (int dy = -R; dy <= R && !near; dy++) for (int dx = -R; dx <= R; dx++) {
+                            if (dx * dx + dy * dy > R * R) continue;
+                            int X = xt + dx, Y = yt + dy;
+                            if (X < 0 || Y < 0 || X >= gw || Y >= gh || L[(size_t)Y * gw + X] != 2) { near = 1; break; }
+                        }
+                        info->lattice_runs++;
+                        if (!near) {
+                            info->lattice_kept++;
+                            for (int k = zs - band < 0 ? 0 : zs - band; k <= zt + band && k < gd; k++) bits[k] = 1;
+                        }
+                        zs = -1;
+                    }
+                }
+            }
+        }
         for (int z = 0; z < gd; z++) for (int y = 0; y < gh; y++) for (int x = 0; x < gw; x++) {
             size_t i = (size_t)z * plane + (size_t)y * gw + x;
             if (g[i] != 2) continue;
@@ -202,11 +246,18 @@ int ss_hollow(const ss_mesh *m, const ss_hollow_opts *o, ss_mesh *cavity, ss_hol
             for (int f = 0; f < 4; f++) {
                 int sx = f & 1 ? -1 : 1, sy = f & 2 ? -1 : 1;
                 double u = X - sx * Z, v = Y - sy * Z;
-                u -= a * floor(u / a + 0.5); v -= a * floor(v / a + 0.5);
+                double ku = floor(u / a + 0.5), kv = floor(v / a + 0.5);
+                u -= a * ku; v -= a * kv;
                 double t = sx * u + sy * v;
-                if (u * u + v * v - t * t / 3 <= r2) { g[i] = 1; nl++; break; }
+                if (u * u + v * v - t * t / 3 > r2) continue;
+                if (kz) {
+                    int iu = (int)ku - iu0, iv = (int)kv - iv0;
+                    if (iu < 0 || iv < 0 || iu >= nu || iv >= nv || !kz[(((size_t)f * nu + iu) * nv + iv) * gd + z]) continue;
+                }
+                g[i] = 1; nl++; break;
             }
         }
+        free(kz);
         info->lattice_mm3 = nl * c3;
         info->cavity_mm3 -= nl * c3;
     }

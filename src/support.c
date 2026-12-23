@@ -437,7 +437,7 @@ int ss_support_plan(const ss_mesh *m0, const ss_support_opts *o, ss_support_pt *
             int nb = n - k_win < 0 ? 0 : n - k_win;
             for (size_t q = 0; q < plane; q++) {
                 int below = g[(size_t)nb * plane + q] || S[(size_t)nb * plane + q];
-                dist2[q] = (L[q] && below) ? 0 : INF;
+                dist2[q] = below ? 0 : INF;                  /* any solid below, as orient.c */
             }
             if (ss_chamfer(dist2, gw, gh)) {
                 double lim = (n - nb) * c / tan(o->slope_deg * M_PI / 180) / c * 3;

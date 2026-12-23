@@ -85,8 +85,10 @@ sub expect_items ($v, $plan) {
     }
     if ($v->{prepared} && $v->{hollow} && $v->{hollow}{lattice_mm}) {
         my $h = $v->{hollow};
-        push @e, sprintf("Inside, a <b>lattice</b> of %.1f mm struts on a %.0f mm grid (%.1f ml) holds the inner roof and stiffens the walls; its struts lean 55&deg; from level, so they need no supports of their own.",
+        push @e, sprintf("Inside, a <b>lattice</b> of %.1f mm struts on a %.0f mm grid (%.1f ml) holds the inner roof; its struts lean 55&deg; from level, so they need no supports of their own.",
                          $h->{lattice_d_mm}, $h->{lattice_mm}, $h->{lattice_ml});
+        push @e, sprintf("Only the struts that reach the roof are kept (%d of %d); the ones that would end on a wall hold nothing and are left out.",
+                         $h->{lattice_struts}, $h->{lattice_struts_of}) if $h->{lattice_struts_of};
     }
     if (my $lo = $v->{prepared} && $v->{lattice_offer}) {
         push @e, $lo->{chosen}

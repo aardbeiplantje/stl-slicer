@@ -45,7 +45,8 @@ our %SUP = (
     # a lifted part that needs more tips for its peel load gets wider tips first (PLAN 5.5), up to this
     tip_d_max_mm => 0.6,
 );
-our %HOLLOW = (wall_mm => 2.0, min_cavity_ml => 1.0, lattice_mm => 0, lattice_d_mm => 1.5);   # resin profile: "hollow"
+our %HOLLOW = (wall_mm => 2.0, min_cavity_ml => 1.0, lattice_mm => 0, lattice_d_mm => 1.5,
+               lattice_roof_mm => 0);   # resin profile: "hollow"; lattice_roof_mm 0 = half the strut, < 0 = every strut
 our %DRAIN = (hole_d_mm => 3.0, min_ml => 0.5);         # resin profile: "drains"
 
 sub _opts ($def, $prof) {
@@ -173,6 +174,9 @@ sub _part ($stl, $cand, $params, $out_stl, %o) {
     return undef unless $need_sup || $hollow || $drains;
     my $so = support_options($params);
     my $ho = { %{ _opts(\%HOLLOW, $params->{hollow}) }, lattice_mm => $o{lattice_mm} // 0 };
+    # the lattice follows the roof: struts that end on a wall (solid within half a strut of their top end in
+    # their last layer) or under a steep roof hold nothing and are left out
+    $ho->{lattice_roof_mm} = $ho->{lattice_roof_mm} < 0 ? 0 : $ho->{lattice_roof_mm} > 0 ? $ho->{lattice_roof_mm} : $ho->{lattice_d_mm} / 2;
     my $do = _opts(\%DRAIN, $params->{drains});
     my $rot = STLSlicer::Plate::rotation_matrix($cand->{rotate});
     # cosmetic sides turned into the plate frame: drain holes do not leave through them unless they must
@@ -192,15 +196,19 @@ sub _part ($stl, $cand, $params, $out_stl, %o) {
         # are added; more points only for what is left
         my $need_mm2 = ($cand->{metrics}{peak_load_mm2} // 0) * $so->{tip_area_per_load};
         my ($tip_d, $tip_base, $r) = ($so->{tip_d_mm});
-        for my $pass (1, 2) {
+        my ($slope_l, $widened) = ($slope, 0);
+        for my $pass (1 .. 3) {
             if ($need_sup) {
-                my %s = (%$so, lift_mm => $lift, slope_deg => $slope, tip_d_mm => $tip_d);
+                my %s = (%$so, lift_mm => $lift, slope_deg => $slope_l, tip_d_mm => $tip_d);
                 delete @s{qw(tip_area_per_load tip_d_max_mm)};
                 $s{min_tips} = POSIX::ceil($need_mm2 / (3.14159265358979 * ($tip_d / 2) ** 2) - 1e-9) if $lift > 0;
                 $opt{supports} = \%s;
             }
             $r = STLSlicer::_prepare($stl, $rot, \%opt, { cantilever_mm => $so->{cantilever_mm} }, $out_stl);
-            last unless $need_sup && $lift > 0 && $pass == 1 && ($r->{info}{peel} // 0) > 0;
+            # the solid part had no long shallow overhangs, but the hollow one has (a cavity roof, the lattice's)
+            if ($need_sup && !$slope_l && ($r->{check}{shallow_mm2} // 0) >= $STLSlicer::Orient::T{shallow_mm2}) { $slope_l = 25; next }
+            last unless $need_sup && $lift > 0 && !$widened && ($r->{info}{peel} // 0) > 0;
+            $widened = 1;
             my $held = $r->{info}{points} - $r->{info}{on_part} - $r->{info}{peel};
             last if $held <= 0;
             my $d = POSIX::ceil(2 * sqrt($need_mm2 / (3.14159265358979 * $held)) / 0.05 - 1e-9) * 0.05;
@@ -239,7 +247,9 @@ sub _part ($stl, $cand, $params, $out_stl, %o) {
             $res->{hollow} = { wall_mm => $ho->{wall_mm}, cavities => $r->{hollow}{cavities}, cavity_ml => _r2($r->{hollow}{cavity_mm3} / 1000),
                                solid_ml => _r2($vol0 / 1000), part_ml => _r2($r->{hollow}{part_mm3} / 1000),
                                ($ho->{lattice_mm} > 0 ? (lattice_mm => $ho->{lattice_mm}, lattice_d_mm => $ho->{lattice_d_mm},
-                                                         lattice_ml => _r2(($r->{hollow}{lattice_mm3} // 0) / 1000)) : ()) };
+                                                         lattice_ml => _r2(($r->{hollow}{lattice_mm3} // 0) / 1000),
+                                                         ($ho->{lattice_roof_mm} > 0 ? (lattice_roof_mm => $ho->{lattice_roof_mm},
+                                                             lattice_struts => $r->{hollow}{lattice_kept}, lattice_struts_of => $r->{hollow}{lattice_runs}) : ())) : ()) };
         }
         if ($drains) {
             $res->{drains} = { enclosed => $r->{drains}{enclosed}, enclosed_ml => _r2($r->{drains}{enclosed_mm3} / 1000), holes => _holes($r, $avoid),

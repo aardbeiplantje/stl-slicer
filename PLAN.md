@@ -41,6 +41,7 @@ Status: M1, M1b and M2 done; v0 of M3–M7 and M11 built; none of stl2goo's own 
 | 2026-12-23 | **M11 v0, proposals for own designs**: part choices take `design` (`downloaded`, the default, or `own`) and `accept` (proposal ids). Proposals are made only for `own`, and accepting one on a downloaded part is refused (exit 2, options `own`). The first proposal is `vent`: a hole at the floor of each suction cup of the chosen orientation, meaning air that, while a layer prints, is open only toward the vat. Each cup of at least 100 mm² gets one. It is found by a cups mode of the drain planner (the same per-layer venting as the suction measure), kept off cosmetic sides, and dry-run on the part as oriented. The proposal gives the cup before and after; accepted, the hole is cut in the part as printed and the check confirms the cup is gone. A 20 mm open cup on the plate: 256 mm² → 0 with one 3 mm hole at the floor, export and replay byte-identical. The report offers each proposal with the exact `accept` to use. AGENTS.md rule 5 now says so. t/14. 465 tests. |
 | 2026-12-23 | **Raft chamfer** (M4 open item): the raft's edge slopes in at 45° by `raft_chamfer_mm` (1 mm, at most the raft's thickness and margin): full size on the plate, 1 mm smaller at its top, so a scraper gets under it. The top is the same hull around the same feet at the smaller radius (the hull keeps its vertices, so top and bottom pair up). The plan records it and the report says so. The maze cover (c14, lifted 5.7 mm, 8 supports, raft 628 mm²): clean, replay identical. t/06. 478 tests. |
 | 2026-12-23 | **Tip size from the load** (M4 open item, §5.5 step 3): a lifted part hangs on its raft tips while it peels. When its plan has to add tips for that load, it is planned again with the tips it needs anyway made wide enough to carry it (in 0.05 mm steps, up to `tip_d_max_mm` 0.6), and only the rest is added as more tips. A 20 mm cube on a raft (27 base tips): a peak load of 2000 mm² gives 0.45 mm tips and no extra tips instead of 5; 6000 mm² gives 0.6 mm tips and 43 supports instead of 96. The plan records `tip_d_mm` and `tip_d_from_mm`, and the report says why. t/06. 486 tests. |
+| 2026-12-24 | **The lattice follows the roof** (M5 open item): each line of the lattice is walked up through the cavity and split into runs (from the floor or a wall up to where it meets solid). A run is kept only when no solid lies within `hollow.lattice_roof_mm` (default half the strut, 0.75 mm) of its top end in its last layer; a run that ends on a wall holds nothing and is left out (< 0 keeps every strut). Since every run starts on solid, a kept strut never starts in the air. 40 mm cube: 36 of 148 struts, 1.2 ml of lattice instead of 5.4, still 0 supports inside, 17.0 ml in all (the plain hollow plan: 17.3 ml with 57 supports inside); 80×60×25 box: 7.4 ml instead of 10.4, the same 29 supports inside. Found on the way: the shallow-overhang measure (orient.c and the planner) counted a thin strut as new solid hanging free, because over the 2 mm window it moves further than its own width; it now measures from any solid in the lower layer, so a 55° strut is steep. And a hollow part whose solid form had no shallow overhangs is planned again with shallow tips when its check finds some. Whistle (c0, 0 supports) and cover (c14, 8) unchanged. Report: how many struts are kept. t/07. 491 tests. |
 
 Next, needing the user: the model eval (§8.5) on the user's machine; test
 prints of the re-sliced whistle, the maze cover with our plan, a hollow part,
@@ -346,6 +347,10 @@ preference.
   strut Ø are `hollow.lattice_mm` / `lattice_d_mm`; drains run after it, so
   the holes still find the cavity. Auto: only when the plain plan needs
   ≥ 20 supports inside (`$LATTICE_MIN`), kept only when clean.
+  Since 2026-12-24 it follows the roof: a strut (a run of a line through the
+  cavity) is kept only when its top end is further than
+  `hollow.lattice_roof_mm` (0.75 mm) from solid in its last layer, i.e. it
+  meets a roof and not a wall.
 
 The design below is the target; what v0 leaves out is listed under M5 in §10.
 
@@ -809,9 +814,9 @@ general VLMs.
    `tip_area_per_load` and the cantilever limit from prints (§8.4).
 6. **M5 – hollowing (always offered), drain holes, cup detection.**
    **v0 done 2026-12-22** (§5.4 as built). Lattice instead of
-   internal supports for big inner roofs and holes off cosmetic sides done 2026-12-23. Open:
-   a lattice that follows the roof (denser under flat roofs, none where the roof
-   self-supports), a strut size from the roof load,
+   internal supports for big inner roofs and holes off cosmetic sides done 2026-12-23,
+   only the struts that reach a roof since 2026-12-24. Open:
+   a denser lattice under wide flat roofs (now internal supports fill the gaps), a strut size from the roof load,
    the plug-free drain position for how the part is held after printing,
    uniform wall thickness at the voxel steps, and the cup model calibrated
    on the maze print.

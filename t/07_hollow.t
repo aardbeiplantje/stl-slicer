@@ -117,5 +117,21 @@ is $sa->{lattice_offer}{internal_without}, $sn->{supports}{internal}, '... and h
 STLSlicer::Prepare::part("$T/cube.stl", $cube_c, $p, "$T/cube_ly2.stl", hollow => 1, supports => 'auto', lattice => 'yes');
 is sha("$T/cube_ly2.stl"), sha("$T/cube_ly.stl"), '... byte-identical on a second run';
 
+# the lattice follows the roof: struts that end on a wall hold nothing and are left out
+my $pf = { %$p, hollow => { %{ $p->{hollow} // {} }, lattice_roof_mm => -1 } };
+my $sf = STLSlicer::Prepare::part("$T/cube.stl", $cube_c, $pf, "$T/cube_lf.stl", hollow => 1, supports => 'auto', lattice => 'yes');
+ok !exists $sf->{hollow}{lattice_struts}, 'lattice_roof_mm -1: every strut';
+my $h = $sl->{hollow};
+ok $h->{lattice_struts} > 0 && $h->{lattice_struts} < $h->{lattice_struts_of}, "following the roof: $h->{lattice_struts} of $h->{lattice_struts_of} struts kept";
+cmp_ok $h->{lattice_ml}, '<', $sf->{hollow}{lattice_ml}, "... $h->{lattice_ml} ml of lattice instead of $sf->{hollow}{lattice_ml}";
+cmp_ok $sl->{supports}{internal}, '<=', $sf->{supports}{internal} + 2, "... and about as few supports inside ($sl->{supports}{internal}, $sf->{supports}{internal} with every strut)";
+
+# a thin rod at 45 deg (1.5 mm, 0.5 mm steps) next to a pillar is steep, not a shallow overhang, though it moves more
+# than its width over the window (the pillar was the nearest solid both layers had)
+write_stl("$T/rod.stl", box_tris(0, 0, 0, 30, 10, 1), box_tris(26, 4, 1, 28, 6, 16), map { box_tris(2 + 0.5 * $_, 4, 1 + 0.5 * $_, 3.5 + 0.5 * $_, 5.5, 1.5 + 0.5 * $_) } 0 .. 29);
+my $ra = STLSlicer::Orient::analyse("$T/rod.stl", $p);
+my ($rc) = grep { $_->{id} eq 'c0' } @{ $ra->{candidates} };
+is $rc->{metrics}{shallow_mm2}, 0, 'a 45 deg rod is no shallow overhang';
+
 remove_tree($T);
 done_testing;

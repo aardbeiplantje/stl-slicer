@@ -77,7 +77,8 @@ on it, when there is a way. **Own designs** (`"design":"own"`, M11): the
 plan may propose changes, so far a vent hole that breaks a suction cup,
 applied only when accepted by id; a downloaded model is never changed.
 **Hollow parts** with a big inner roof get a lattice of 55° struts inside
-instead of dozens of supports there, when that plan is clean (`--lattice`).
+instead of dozens of supports there, when that plan is clean (`--lattice`);
+only the struts that reach the roof are kept.
 
 Next: test prints and the model eval (both on the user's machine), then the
 rest of the open items in PLAN.md §10.

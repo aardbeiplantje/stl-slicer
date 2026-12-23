@@ -223,8 +223,13 @@ typedef struct {
      * themselves, through every cavity, meeting on a cube grid of lattice_mm anchored at the mesh's minimum
      * corner; they hold the inner roof where they reach it (internal supports fill the rest). 0 = none */
     double lattice_mm, lattice_d_mm;
+    /* > 0: the lattice follows the roof: a strut (one run of a line through the cavity, from the floor or a wall
+     * up to where it meets solid) is kept only when no solid is within this reach of its top end in its last
+     * layer, so it holds a roof that cannot hold itself; struts that end on a wall or under a steep roof go.
+     * 0 = every strut */
+    double lattice_roof_mm;
 } ss_hollow_opts;
-typedef struct { double cell_mm, cavity_mm3, lattice_mm3; int cavities; } ss_hollow_info;
+typedef struct { double cell_mm, cavity_mm3, lattice_mm3; int cavities; int lattice_runs, lattice_kept; } ss_hollow_info;
 void ss_hollow_opts_default(ss_hollow_opts *o);
 /* append to cavity the inward-facing shell of m's inside deeper than wall_mm */
 int  ss_hollow(const ss_mesh *m, const ss_hollow_opts *o, ss_mesh *cavity, ss_hollow_info *info, char *err);
