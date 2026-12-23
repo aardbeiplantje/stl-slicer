@@ -37,6 +37,7 @@ Status: M1 done (STL → GOO works, not yet test-printed). Date: 2026-12-22.
 | 2026-12-23 | **aicli: name every decorated side**: aicli d98596a (by the aicli session) changes the `cosmetic` description of `slice_plan`: the model is to look at the renders and name every side with relief, engraving or text, not only the top. Only sessions started after it get the new text. |
 | 2026-12-23 | **Drain holes off cosmetic sides** (M5 open item): the cosmetic sides, turned into the plate frame, go to the hole planner (`drains.avoid`). A hole whose direction is within 60° of one ranks after every other way out. Each hole in the plan names the cosmetic side it still goes through (`cosmetic`), with a risk and a report line. Hollow 30 mm cube on the plate: with its holes' side marked cosmetic, both move to the opposite side. With all four sides cosmetic, the drain still goes through one (the plate seals the bottom) and says so, and the vent goes up through the top. t/07. |
 | 2026-12-23 | **Supports go around the part** (M4 open item): a support that would stand on the part (not inside a closed cavity) now looks for a way around it. Below its tip cone it goes aside at 45° to a knee, then straight down to the raft or plate. The nearest knee wins, up to `route_max_mm` (10 mm; 0 turns it off). Every cell of the rod and the column, widened by its radius plus the 0.3 mm clearance, must be air, and knees may lie outside the part's footprint. It is built as a tip cone, a slanted 12-sided rod and a column with its base cone. The raft covers the knees, and the clearance and through-part checks follow the new path. A slab half over a low step: 5 of 6 supports that stood on the step go around it, and the result is clean and byte-identical. The maze cover lying on its side: 8 of 56 inside supports go around; the rest are deep in the tube with no way out at 45°. Plans count them (`supports.routed`), and the report says so. t/06. 433 tests. |
+| 2026-12-23 | **M11 v0, proposals for own designs**: part choices take `design` (`downloaded`, the default, or `own`) and `accept` (proposal ids). Proposals are made only for `own`, and accepting one on a downloaded part is refused (exit 2, options `own`). The first proposal is `vent`: a hole at the floor of each suction cup of the chosen orientation, meaning air that, while a layer prints, is open only toward the vat. Each cup of at least 100 mm² gets one. It is found by a cups mode of the drain planner (the same per-layer venting as the suction measure), kept off cosmetic sides, and dry-run on the part as oriented. The proposal gives the cup before and after; accepted, the hole is cut in the part as printed and the check confirms the cup is gone. A 20 mm open cup on the plate: 256 mm² → 0 with one 3 mm hole at the floor, export and replay byte-identical. The report offers each proposal with the exact `accept` to use. AGENTS.md rule 5 now says so. t/14. 465 tests. |
 
 Next: run the model eval (§8.5) on the user's
 machine; test prints of the re-sliced whistle, a supported part and a hollow
@@ -815,6 +816,10 @@ general VLMs.
     the user accepts it: a typed `accept` choice, recorded in job.json. A
     choice says which kind of part it is (`design: downloaded|own`, default
     `downloaded`).
+    **v0 done 2026-12-23**: `design`/`accept` choices, the `vent` proposal
+    for suction cups. Open: chamfers, a flat to stand on, thicker walls,
+    proposals that make a better orientation possible (re-ranking with the
+    change), and the aicli `slice_plan` description naming `design`/`accept`.
 
 ## 11. Risks and mitigations
 | Risk | Mitigation |

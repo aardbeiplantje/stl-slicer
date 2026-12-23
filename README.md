@@ -79,6 +79,7 @@ bin/stl2goo slice --stl model.stl --orient auto --cosmetic +z --out model.goo
 bin/stl2goo inspect --stl a.stl --stl b.stl --name plate --dir slices   # job dir, renders
 bin/stl2goo plan --job slices/plate --orient auto --notes "why"           # plan_hash + report.html
 bin/stl2goo plan --job slices/plate --choices '{"parts":[{"orient":"c3","cosmetic":["+z"]}],"supports":"auto","hollow":"auto"}'
+bin/stl2goo plan --job slices/cup --choices '{"parts":[{"design":"own","accept":["vent"]}]}'   # own design: apply a proposal
 bin/stl2goo export --job slices/plate --plan-hash HASH                    # slices/plate/plate.goo
 bin/stl2goo info --stl model.stl
 bin/stl2goo decode --goo model.goo [--layers]

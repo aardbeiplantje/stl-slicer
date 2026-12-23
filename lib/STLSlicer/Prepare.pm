@@ -111,12 +111,40 @@ sub cosmetic_tips ($stl, $rot, $points, $cosmetic) {
     return \%n;
 }
 
+# the holes of a _prepare result: where, which way, the cosmetic side it goes through, and whether it vents a cup
+sub _holes ($r, $avoid) {
+    my $k = 0;
+    return [map {
+        my $c = $_; my @d = map { $c->[3 + $_] - $c->[$_] } 0 .. 2;
+        my ($ax) = sort { abs($d[$b]) <=> abs($d[$a]) || $a <=> $b } 0 .. 2;
+        my @e = (0, 0, 0); $e[$ax] = $d[$ax] > 0 ? 1 : -1;
+        my ($on) = map { $_->{name} } grep { $_->{plate}[0] * $e[0] + $_->{plate}[1] * $e[1] + $_->{plate}[2] * $e[2] > 0.5 } @$avoid;
+        my $cup = ($r->{drains}{cup_cut} // [])->[$k++];
+        { at => [map { _r1($_) } @$c[0 .. 2]], d_mm => _r2(2 * $c->[6]),
+          dir => ($d[$ax] > 0 ? '+' : '-') . (qw(x y z))[$ax], (defined $on ? (cosmetic => $on) : ()), ($cup ? (vents_cup => 1) : ()) }
+    } @{ $r->{cuts} }];
+}
+
+# M11 proposal for a part of the user's own design: a hole at the floor of each suction cup of this orientation
+# (air that, while a layer prints, is open only toward the vat), off the cosmetic sides where it can be. A dry run
+# on the part as oriented, on the plate; when accepted, Prepare::part cuts them on the part as printed
+our $CUP_MIN_MM2 = 100;
+sub cup_vents ($stl, $cand, $params, $cosmetic = undef) {
+    my $rot = STLSlicer::Plate::rotation_matrix($cand->{rotate});
+    my $avoid = cosmetic_frame($rot, $cosmetic);
+    my $do = _opts(\%DRAIN, $params->{drains});
+    my $r = STLSlicer::_prepare($stl, $rot, { drains => { %$do, cups => 1, min_cup_mm2 => $CUP_MIN_MM2, (@$avoid ? (avoid => [map { $_->{plate} } @$avoid]) : ()) } },
+                                { cantilever_mm => support_options($params)->{cantilever_mm} }, undef);
+    my @holes = grep { $_->{vents_cup} } @{ _holes($r, $avoid) };
+    return { holes => \@holes, cups => $r->{drains}{cups}, max_cup_mm2 => _r1($r->{check}{max_cup_mm2}) };
+}
+
 sub part ($stl, $cand, $params, $out_stl, %o) {
     my $hollow = $o{hollow} ? 1 : 0;
     my $supports = $o{supports} // 'auto';
     my $f = $cand->{flags};
     my $need_sup = $supports eq 'auto' && ($f->{needs_supports} || $f->{weak_base} || $f->{needs_drains} || $hollow);
-    my $drains = $hollow || $f->{needs_drains};
+    my $drains = $hollow || $f->{needs_drains} || $o{vent_cups};
     return undef unless $need_sup || $hollow || $drains;
     my $so = support_options($params);
     my $ho = _opts(\%HOLLOW, $params->{hollow});
@@ -132,7 +160,8 @@ sub part ($stl, $cand, $params, $out_stl, %o) {
     for my $lift (@lifts) {
         my %opt;
         $opt{hollow} = $ho if $hollow;
-        $opt{drains} = { %$do, (@$avoid ? (avoid => [map { $_->{plate} } @$avoid]) : ()) } if $drains;
+        $opt{drains} = { %$do, (@$avoid ? (avoid => [map { $_->{plate} } @$avoid]) : ()),
+                         ($o{vent_cups} ? (cups => 1, min_cup_mm2 => $CUP_MIN_MM2) : ()) } if $drains;
         if ($need_sup) {
             my %s = (%$so, lift_mm => $lift, slope_deg => $slope);
             delete $s{tip_area_per_load};
@@ -173,15 +202,8 @@ sub part ($stl, $cand, $params, $out_stl, %o) {
                                solid_ml => _r2($vol0 / 1000), part_ml => _r2($r->{hollow}{part_mm3} / 1000) };
         }
         if ($drains) {
-            my @holes = map {
-                my $c = $_; my @d = map { $c->[3 + $_] - $c->[$_] } 0 .. 2;
-                my ($ax) = sort { abs($d[$b]) <=> abs($d[$a]) || $a <=> $b } 0 .. 2;
-                my @e = (0, 0, 0); $e[$ax] = $d[$ax] > 0 ? 1 : -1;
-                my ($on) = map { $_->{name} } grep { $_->{plate}[0] * $e[0] + $_->{plate}[1] * $e[1] + $_->{plate}[2] * $e[2] > 0.5 } @$avoid;
-                { at => [map { _r1($_) } @$c[0 .. 2]], d_mm => _r2(2 * $c->[6]),
-                  dir => ($d[$ax] > 0 ? '+' : '-') . (qw(x y z))[$ax], (defined $on ? (cosmetic => $on) : ()) }
-            } @{ $r->{cuts} };
-            $res->{drains} = { enclosed => $r->{drains}{enclosed}, enclosed_ml => _r2($r->{drains}{enclosed_mm3} / 1000), holes => \@holes };
+            $res->{drains} = { enclosed => $r->{drains}{enclosed}, enclosed_ml => _r2($r->{drains}{enclosed_mm3} / 1000), holes => _holes($r, $avoid),
+                               ($o{vent_cups} ? (cups => $r->{drains}{cups}) : ()) };
         }
         push @tried, { lift_mm => $need_sup ? _r2($i->{lift_mm}) : 0, clean => $res->{clean},
                        flags => { map { ($_ => $j->{flags}{$_}) } qw(needs_supports needs_drains weak_base) } };

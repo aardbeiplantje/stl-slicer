@@ -338,6 +338,8 @@ _prepare(stl, rotation, opts, oopts, out_stl)
         dopt.hole_d_mm = h_num(aTHX_ dh, "hole_d_mm", dopt.hole_d_mm);
         dopt.min_ml = h_num(aTHX_ dh, "min_ml", dopt.min_ml);
         dopt.max_holes = (int)h_num(aTHX_ dh, "max_holes", dopt.max_holes);
+        dopt.cups = (int)h_num(aTHX_ dh, "cups", dopt.cups);
+        dopt.min_cup_mm2 = h_num(aTHX_ dh, "min_cup_mm2", dopt.min_cup_mm2);
         SV **av = hv_fetchs(dh, "avoid", 0);
         if (av && SvROK(*av) && SvTYPE(SvRV(*av)) == SVt_PVAV) {
             AV *a = (AV *)SvRV(*av);
@@ -415,7 +417,8 @@ _prepare(stl, rotation, opts, oopts, out_stl)
     hv_stores(hv, "cell_mm", newSVnv(hi.cell_mm)); hv_stores(hv, "cavity_mm3", newSVnv(hi.cavity_mm3));
     hv_stores(hv, "cavities", newSViv(hi.cavities)); hv_stores(hv, "solid_mm3", newSVnv(vol0)); hv_stores(hv, "part_mm3", newSVnv(part_vol));
     hv_stores(dv, "cell_mm", newSVnv(di.cell_mm)); hv_stores(dv, "enclosed_mm3", newSVnv(di.enclosed_mm3));
-    hv_stores(dv, "enclosed", newSViv(di.enclosed)); hv_stores(dv, "holes", newSViv(di.holes)); hv_stores(dv, "down", newSViv(di.down));
+    hv_stores(dv, "enclosed", newSViv(di.enclosed)); hv_stores(dv, "holes", newSViv(di.holes)); hv_stores(dv, "down", newSViv(di.down)); hv_stores(dv, "cups", newSViv(di.cups));
+    { AV *ck = newAV(); for (size_t i = 0; i < ncuts; i++) av_push(ck, newSViv((di.cup_mask >> i) & 1)); hv_stores(dv, "cup_cut", newRV_noinc((SV *)ck)); }
     for (size_t k = 0; k < ncuts; k++) {
         AV *c = newAV();
         for (int j = 0; j < 7; j++) av_push(c, newSVnv(cuts[7 * k + j]));

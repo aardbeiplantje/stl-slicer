@@ -234,8 +234,13 @@ typedef struct {
      * direction is within 60 deg of one is used only when the piece has no other way out */
     const double *avoid;    /* navoid x 3 */
     size_t navoid;
+    /* cups mode (a design proposal, M11): besides closed air, open suction cups: air that, at the layer
+     * being printed, reaches the outside only through the vat side (higher z). Each cup whose largest layer
+     * is at least min_cup_mm2 gets one hole at its lowest layer, into air that is open at the side or below */
+    int    cups;
+    double min_cup_mm2;
 } ss_drain_opts;
-typedef struct { double cell_mm, enclosed_mm3; int enclosed, holes, down; } ss_drain_info;
+typedef struct { double cell_mm, enclosed_mm3; int enclosed, holes, down, cups; uint32_t cup_mask; /* bit i: cut i vents a cup */ } ss_drain_info;
 void ss_drain_opts_default(ss_drain_opts *o);
 /* holes for every piece of enclosed air of m (plate frame, standing on z = 0):
  * up to max_cuts cylinders (7 doubles each, see ss_params.cuts) */

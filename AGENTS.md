@@ -33,7 +33,10 @@ those steps.
    fallback when allocation fails.
 5. **Never remove or close holes the model was designed with.** Through-holes,
    drain holes and openings that exist in the input are preserved; only
-   *enclosed* cavities get new drain/vent holes.
+   *enclosed* cavities get new drain/vent holes. Any other change to the
+   geometry (M11) is a proposal, made only for a part marked
+   `"design": "own"` (the default is `downloaded`, which is never changed),
+   and applied only when the user accepts it by id.
 6. **Supports are minimal and justified.** Every support point is traceable to
    a reason (island, cantilever over the calibrated limit, peel load). No
    blanket "every face below N degrees" support.

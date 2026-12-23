@@ -100,6 +100,15 @@ sub expect_items ($v, $plan) {
     push @e, sprintf("Orientation %s was tried first but %s (%s); this is the next one that keeps the cosmetic sides up.", esc($_->{orient}),
                      $_->{clean} ? 'its supports touch a cosmetic side' : 'supports did not fix it', esc(join(', ', @{ $_->{left} })))
         for @{ $v->{orient_skipped} // [] };
+    if (($v->{design} // '') eq 'own') {
+        my %acc = map { ($_ => 1) } @{ $v->{accepted} // [] };
+        push @e, 'Your own design: no changes are proposed for this orientation.' unless @{ $v->{proposals} // [] };
+        for my $pr (@{ $v->{proposals} // [] }) {
+            push @e, sprintf('Proposed change <b>%s</b> (your own design): %s. %s', esc($pr->{id}), esc($pr->{why}),
+                $acc{ $pr->{id} } ? '<b>Accepted: it is in this plan.</b>'
+                                  : sprintf('Not applied; to apply it, plan again with <code>"accept": ["%s"]</code> for this part.', esc($pr->{id})));
+        }
+    }
     if (my $t = $v->{cosmetic_tilt}) {
         my @s = map { my $a = $t->{$_}; sprintf('%s %s', esc($_), $a <= 10 ? 'faces up (no layer steps)' : abs($a - 90) <= 10 ? 'is a vertical wall (fine layer lines, no steps)'
                                                        : $a < 90 ? "leans $a&deg; from up (fine layer steps show)" : sprintf('faces %d&deg; below level (rougher steps)', $a - 90)) } sort keys %$t;

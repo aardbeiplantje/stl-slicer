@@ -126,7 +126,7 @@ sub load_job ($jd) {
 #            supports => 'none'|'auto'|'presupported', hollow => 'no'|'auto'|'yes',
 #            gap_mm => N, notes => "model's rationale" }
 my %CHOICE_KEYS = map { $_ => 1 } qw(parts supports hollow gap_mm notes);
-my %PART_CHOICE = map { $_ => 1 } qw(orient cosmetic at);
+my %PART_CHOICE = map { $_ => 1 } qw(orient cosmetic at design accept);
 
 sub plan_hash ($plan) {
     my %h = %$plan; delete $h{plan_hash};
@@ -172,17 +172,27 @@ sub plan (%o) {
         my @b = grep { !$PART_CHOICE{$_} } sort keys %$c;
         _refuse("part $i: unknown key '$b[0]'", [sort keys %PART_CHOICE]) if @b;
         my $jp = $job->{parts}[$i];
+        # M11: a downloaded model is the designer's work and is never changed; for the user's own design the plan
+        # may propose changes, which apply only when accepted by id
+        my $design = $c->{design} // 'downloaded';
+        _refuse("part $i: design must be downloaded or own", [qw(downloaded own)]) unless $design =~ m/\A(?:downloaded|own)\z/;
+        my $acc = $c->{accept} // [];
+        _refuse("part $i: accept must be a list of proposal ids") unless ref $acc eq 'ARRAY' && !grep { !defined || ref } @$acc;
+        _refuse("part $i: proposals change the model, so they are only made for design 'own' (this part is '$design')", [qw(own)])
+            if @$acc && $design ne 'own';
         push @parts, { stl => $jp->{stl}, copies => $jp->{copies}, (defined $jp->{name} ? (name => $jp->{name}) : ()),
                        orient => $c->{orient} // 'auto', (defined $c->{cosmetic} ? (cosmetic => $c->{cosmetic}) : ()),
-                       (defined $c->{at} ? (at => $c->{at}) : ()) };
+                       (defined $c->{at} ? (at => $c->{at}) : ()), design => $design, accept => [map { "$_" } @$acc] };
     }
     # orientation per part first, then supports where it needs them (M4), then the plate
-    my (%an, @chosen, @sup, @offers, @skips);
+    my (%an, @chosen, @sup, @offers, @skips, @props);
     for my $i (0 .. $#parts) {
         my $pt = $parts[$i];
         my $a = $an{ $pt->{stl} } //= STLSlicer::Orient::analyse($pt->{stl}, $p);
         my $want = delete $pt->{orient};
         my $cos = delete $pt->{cosmetic};
+        my $design = delete $pt->{design};
+        my $accept = delete $pt->{accept};
         # auto with supports auto: when supports cannot fix the chosen orientation, try the next one that keeps the
         # cosmetic sides up; when none is fixed, plan the first one again (its problem is then reported)
         my (%skip, @skipped, $final);
@@ -213,8 +223,24 @@ sub plan (%o) {
             : $do_hollow ? sprintf('it saves %.1f ml (at least %d ml and a quarter of the resin)', $offer->{cavity_ml}, $STLSlicer::Prepare::HOLLOW_MIN_ML)
             : sprintf('it would save only %.1f ml (auto hollows from %d ml and a quarter of the resin)', $offer->{cavity_ml}, $STLSlicer::Prepare::HOLLOW_MIN_ML);
         $offers[$i] = $offer;
+        # proposals for the user's own design (M11), for this orientation
+        my @pr;
+        if ($design eq 'own' && ($j->{metrics}{max_cup_mm2} // 0) >= $STLSlicer::Prepare::CUP_MIN_MM2) {
+            my $v = STLSlicer::Prepare::cup_vents($pt->{stl}, $j, $p, $cos);
+            push @pr, { id => 'vent', kind => 'vent', holes => $v->{holes}, cups => $v->{cups},
+                        max_cup_mm2 => { before => $j->{metrics}{max_cup_mm2}, after => $v->{max_cup_mm2} },
+                        why => sprintf('a suction cup of up to %.0f mm2 is pulled at every peel; %d hole(s) of %.1f mm at its floor let resin in, which leaves %.0f mm2',
+                                       $j->{metrics}{max_cup_mm2}, scalar @{ $v->{holes} }, ($v->{holes}[0] // {})->{d_mm} // 0, $v->{max_cup_mm2}) }
+                if @{ $v->{holes} };
+        }
+        $props[$i] = { design => $design, proposals => \@pr, accept => $accept };
+        my %ok = map { ($_->{id} => 1) } @pr;
+        my @bad = grep { !$ok{$_} } @$accept;
+        _refuse("part $i: no proposal '$bad[0]' for this orientation" . (@pr ? '' : ' (none is made)'), [map { $_->{id} } @pr]) if @bad;
+        my %acc = map { ($_ => 1) } @$accept;
         my $out = "$jd/prepared_part$i.stl";
-        my $s = STLSlicer::Prepare::part($pt->{stl}, $j, $p, $out, hollow => $do_hollow, supports => $supports, cosmetic => $cos);
+        my $s = STLSlicer::Prepare::part($pt->{stl}, $j, $p, $out, hollow => $do_hollow, supports => $supports, cosmetic => $cos,
+                                         vent_cups => $acc{vent} ? 1 : 0);
         if ($s) {
             $s->{stl_sha256} = _sha256_file($out);
             $sup[$i] = $s;
@@ -290,6 +316,7 @@ sub plan (%o) {
                         z_mm => $in->{z_mm}, size_mm => [map { 0 + sprintf('%.3f', $_) } @{ $in->{size} }],
                         score => $j->{score}, flags => $j->{flags}, metrics => $j->{metrics},
                         cosmetic => $cos_sides[$i] // [],
+                        ($props[$i]{design} eq 'own' ? (design => 'own', proposals => $props[$i]{proposals}, accepted => $props[$i]{accept}) : ()),
                         ($cos_sides[$i] && @{ $cos_sides[$i] } ? (cosmetic_tilt => STLSlicer::Orient::cosmetic_tilts($j, $cos_sides[$i])) : ()),
                         hollow_offer => $offers[$i],
                         small_openings => $open[$i],

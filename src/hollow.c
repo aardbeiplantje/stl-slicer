@@ -43,6 +43,7 @@ void ss_drain_opts_default(ss_drain_opts *o) {
     o->min_ml = 0.5;
     o->max_holes = 16;
     o->avoid = NULL; o->navoid = 0;
+    o->cups = 0; o->min_cup_mm2 = 100;
 }
 
 static double grid_cell(const ss_mesh *m, double want, size_t max_cells, double min_cell) {
@@ -245,6 +246,8 @@ int ss_drain_plan(const ss_mesh *m, const ss_drain_opts *o, double *cuts, size_t
     if (N > o->max_cells * 2 + plane * 8) { snprintf(err, SS_ERRLEN, "drain grid too large (%zu cells)", N); return -1; }
     uint8_t *g = calloc(N, 1), *out = calloc(N, 1);
     int32_t *stack = malloc(N * sizeof *stack), *lab = calloc(N, sizeof *lab);
+    uint8_t *low = NULL, *cupc = NULL;                    /* cups mode: air vented within the layers printed so far; cup cells */
+    int32_t *zcnt = NULL;                                 /* cups mode: cells per layer of the piece */
     int rc = -1;
     if (!g || !out || !stack || !lab) { snprintf(err, SS_ERRLEN, "out of memory (drain grid)"); goto done; }
     if (voxelize(m, c, ox, oy, 0, gw, gh, nz, g, err)) goto done;
@@ -265,33 +268,67 @@ int ss_drain_plan(const ss_mesh *m, const ss_drain_opts *o, double *cuts, size_t
             if (!g[q] && !out[q]) { out[q] = 1; stack[sp++] = (int32_t)q; }
         }
     }
-    /* enclosed pieces */
+    /* cups mode: air vented from the sides or from vented air below, within the layers printed so far
+     * (as orient.c measures suction); air that is outside but not vented this way is a cup */
+    if (o->cups) {
+        low = calloc(N, 1); cupc = calloc(N, 1); zcnt = calloc((size_t)gd, sizeof *zcnt);
+        if (!low || !cupc || !zcnt) { snprintf(err, SS_ERRLEN, "out of memory (cup grid)"); goto done; }
+        for (int n = 0; n < gd; n++) {
+            sp = 0;
+            for (int y = 0; y < gh; y++) for (int x = 0; x < gw; x++) {
+                size_t i = (size_t)n * plane + (size_t)y * gw + x;
+                if (g[i] || low[i]) continue;
+                if (x == 0 || y == 0 || x == gw - 1 || y == gh - 1 || (n > 0 && low[i - plane])) { low[i] = 1; stack[sp++] = (int32_t)i; }
+            }
+            while (sp) {
+                size_t i = (size_t)stack[--sp]; int z = (int)(i / plane), rr = (int)(i % plane), y = rr / gw, x = rr % gw;
+                for (int k = 0; k < 6; k++) {
+                    int X = x + dx6[k], Y = y + dy6[k], Z = z + dz6[k];
+                    if (X < 0 || Y < 0 || Z < 0 || X >= gw || Y >= gh || Z > n) continue;
+                    size_t q = (size_t)Z * plane + (size_t)Y * gw + X;
+                    if (!g[q] && !low[q]) { low[q] = 1; stack[sp++] = (int32_t)q; }
+                }
+            }
+            /* air of layer n not vented now: a cup while layer n prints (later layers may vent it from above) */
+            for (size_t q = (size_t)n * plane; q < (size_t)(n + 1) * plane; q++) if (!g[q] && !low[q]) cupc[q] = 1;
+        }
+    }
+#define PIECE(i) ((!g[i] && !out[i]) || (o->cups && cupc[i] && out[i]))
+    /* enclosed pieces (cups mode: cups) */
     double c3 = c * c * c, r = o->hole_d_mm / 2;
     int rcell = (int)ceil(r / c);
     int32_t ncomp = 0;
     for (size_t i0 = 0; i0 < N; i0++) {
-        if (g[i0] || out[i0] || lab[i0]) continue;
+        if (!PIECE(i0) || lab[i0]) continue;
+        int is_cup = out[i0];                                  /* cups mode: a cup (open to the vat), not closed air */
         int32_t id = ++ncomp;
         size_t cnt = 0; int zlo = gd, zhi = -1;
+        if (zcnt) memset(zcnt, 0, (size_t)gd * sizeof *zcnt);
         sp = 0; lab[i0] = id; stack[sp++] = (int32_t)i0;
         while (sp) {
             size_t j = (size_t)stack[--sp]; cnt++;
             int z = (int)(j / plane), rr = (int)(j % plane), y = rr / gw, x = rr % gw;
             if (z < zlo) zlo = z;
             if (z > zhi) zhi = z;
+            if (zcnt) zcnt[z]++;
             for (int k = 0; k < 6; k++) {
                 int X = x + dx6[k], Y = y + dy6[k], Z = z + dz6[k];
                 if (X < 0 || Y < 0 || Z < 0 || X >= gw || Y >= gh || Z >= gd) continue;
                 size_t q = (size_t)Z * plane + (size_t)Y * gw + X;
-                if (!g[q] && !out[q] && !lab[q]) { lab[q] = id; stack[sp++] = (int32_t)q; }
+                if (PIECE(q) && !lab[q] && out[q] == is_cup) { lab[q] = id; stack[sp++] = (int32_t)q; }
             }
         }
-        if (cnt * c3 < o->min_ml * 1000) continue;
-        info->enclosed++; info->enclosed_mm3 += cnt * c3;
+        if (is_cup) {
+            int32_t mx = 0;
+            for (int z = 0; z < gd; z++) if (zcnt[z] > mx) mx = zcnt[z];
+            if (mx * c * c < o->min_cup_mm2) continue;
+        } else if (cnt * c3 < o->min_ml * 1000) continue;
+        if (is_cup) info->cups++;
+        else { info->enclosed++; info->enclosed_mm3 += cnt * c3; }
         /* drain at the lowest layer, vent at the highest */
         for (int pass = 0; pass < 2; pass++) {
             int zl = pass == 0 ? zlo : zhi;
-            if (pass == 1 && zhi - zlo < 2 * rcell) break;      /* a flat piece: one hole does both */
+            if (pass == 1 && (is_cup || zhi - zlo < 2 * rcell)) break;   /* a flat piece: one hole does both; a cup is open on top */
             /* directions: drain +x -x +y -y -z; vent +x -x +y -y +z */
             int dirs[5] = {0, 1, 2, 3, pass == 0 ? 5 : 4};
             long long best = -1; size_t bi = 0; int bk = 0, bsteps = 0;
@@ -313,7 +350,7 @@ int ss_drain_plan(const ss_mesh *m, const ss_drain_opts *o, double *cuts, size_t
                         size_t q = (size_t)Z * plane + (size_t)Y * gw + X;
                         if (lab[q] == id && len == 0) continue;   /* still in the piece */
                         if (g[q]) { len++; continue; }
-                        ok = out[q];                              /* outside air, not another void */
+                        ok = out[q] && !(o->cups && cupc[q]);       /* outside air, not another void (or cup) */
                         break;
                     }
                     if (!ok || len == 0) continue;
@@ -361,12 +398,14 @@ int ss_drain_plan(const ss_mesh *m, const ss_drain_opts *o, double *cuts, size_t
             double reach = bsteps * c + 1.0;                     /* to the exit, and 1 mm past it */
             cu[3] = cx + dx6[bk] * reach; cu[4] = cy + dy6[bk] * reach; cu[5] = cz + dz6[bk] * reach;
             cu[6] = r;
+            if (is_cup && *ncuts < 32) info->cup_mask |= (uint32_t)1 << *ncuts;
             (*ncuts)++; info->holes++;
             if (bk == 5) info->down++;
         }
     }
     rc = 0;
 done:
-    free(g); free(out); free(stack); free(lab);
+#undef PIECE
+    free(g); free(out); free(stack); free(lab); free(low); free(cupc); free(zcnt);
     return rc;
 }
