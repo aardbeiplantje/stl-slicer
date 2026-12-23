@@ -231,6 +231,19 @@ static int touch_check(const ss_mesh *m, const ss_support_pt *pts, size_t np, do
     return 0;
 }
 
+/* a tip at cell pq of layer n would stand on the part one layer down (within the foot radius), with a gap of
+ * less than a cell: too short to build, so it is never placed (the planner then skips it) */
+static int short_tip(const uint8_t *g, size_t plane, int gw, int gh, int n, size_t pq, int foot_r) {
+    if (n == 0 || g[(size_t)(n - 1) * plane + pq]) return 0;
+    int px = (int)(pq % gw), py = (int)(pq / gw);
+    for (int v = py - foot_r; v <= py + foot_r; v++) for (int u = px - foot_r; u <= px + foot_r; u++) {
+        if (u < 0 || v < 0 || u >= gw || v >= gh) continue;
+        if ((u - px) * (u - px) + (v - py) * (v - py) > foot_r * foot_r) continue;
+        if (g[(size_t)(n - 1) * plane + (size_t)v * gw + u]) return 1;
+    }
+    return 0;
+}
+
 int ss_support_plan(const ss_mesh *m0, const ss_support_opts *o, ss_support_pt **pts_out,
                     ss_support_info *info, char *err) {
     memset(info, 0, sizeof *info);
@@ -378,6 +391,7 @@ int ss_support_plan(const ss_mesh *m0, const ss_support_opts *o, ss_support_pt *
                 size_t pq = (size_t)y * gw + x;
                 if (!L[pq]) continue;
                 if (reason != SS_SUP_SHALLOW && dist[pq] == 0) continue;
+                if (short_tip(g, plane, gw, gh, n, pq, foot_r)) continue;
                 long cnt = 0;
                 for (int v = y - rr; v <= y + rr; v++) for (int u = x - rr; u <= x + rr; u++) {
                     if (u < 0 || v < 0 || u >= gw || v >= gh) continue;
@@ -388,12 +402,15 @@ int ss_support_plan(const ss_mesh *m0, const ss_support_opts *o, ss_support_pt *
                 if (cnt > best) { best = cnt; bp = pq; }
             }
             int px = (int)(bp % gw), py = (int)(bp / gw);
+            cov[q] = 1;
+            /* no cell near q takes a tip (each would stand on the part right below): q is left to that part, and
+               its neighbours are not counted as covered, so they get their own tips (the maze cover, tilted) */
+            if (best < 0 && short_tip(g, plane, gw, gh, n, bp, foot_r)) continue;
             for (int v = py - rr; v <= py + rr; v++) for (int u = px - rr; u <= px + rr; u++) {
                 if (u < 0 || v < 0 || u >= gw || v >= gh) continue;
                 if ((u - px) * (u - px) + (v - py) * (v - py) > reach2) continue;
                 cov[(size_t)v * gw + u] = 1;
             }
-            cov[q] = 1;
             /* contact: the underside of the solid run at (bp, n) */
             int k = n;
             while (k > 0 && g[(size_t)(k - 1) * plane + bp]) k--;

@@ -72,6 +72,15 @@ is $r->{check}{islands}, 0, '... no islands (no foot in air)';
 ok !grep({ abs($_->{z_base} - (2 + $_->{x})) > 1e-6 } @{ $r->{points} }), '... every foot on the ramp under its axis'
     or diag explain [map { [$_->{x}, $_->{z_base}] } @{ $r->{points} }];
 
+# a thin flange with air above it, next to a plate that starts one layer higher and reaches 8 mm from a wall:
+# tips next to the flange would stand on it with no gap and are not built; the cells around them still get
+# tips (they were counted as covered, which left a 4 mm cantilever on the tilted maze cover)
+write_stl("$T/flange.stl", box_tris(8, 0, 0, 9, 8, 6), box_tris(1, 0, 5.3, 8, 8, 6), box_tris(0, 0, 4.9, 1, 8, 5.3));
+$r = sup("$T/flange.stl", cell_mm => 0.5);
+ok $r->{info}{points} > 0, "flange: $r->{info}{points} supports";
+is $r->{check}{unsupported_mm2}, 0, '... no cantilever left past the limit' or diag explain $r->{check};
+is $r->{check}{islands}, 0, '... no islands';
+
 # lifted on a raft: tips under the whole bottom, the raft is the base
 $r = sup("$T/cube.stl", lift_mm => 5, out => "$T/cube_raft.stl");
 ok $r->{info}{base} > 0, "lifted cube: $r->{info}{base} base supports";
