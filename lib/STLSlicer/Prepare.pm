@@ -42,6 +42,8 @@ our %SUP = (
     # peak peel area (solid + cups). 0.002 = peel ~0.01 N/mm2, x2 safety, over a
     # green-state strength of ~10 N/mm2: a first guess for the calibration loop
     tip_area_per_load => 0.002,
+    # a lifted part that needs more tips for its peel load gets wider tips first (PLAN 5.5), up to this
+    tip_d_max_mm => 0.6,
 );
 our %HOLLOW = (wall_mm => 2.0, min_cavity_ml => 1.0, lattice_mm => 0, lattice_d_mm => 1.5);   # resin profile: "hollow"
 our %DRAIN = (hole_d_mm => 3.0, min_ml => 0.5);         # resin profile: "drains"
@@ -185,16 +187,27 @@ sub _part ($stl, $cand, $params, $out_stl, %o) {
         $opt{hollow} = $ho if $hollow;
         $opt{drains} = { %$do, (@$avoid ? (avoid => [map { $_->{plate} } @$avoid]) : ()),
                          ($o{vent_cups} ? (cups => 1, min_cup_mm2 => $CUP_MIN_MM2) : ()) } if $drains;
-        if ($need_sup) {
-            my %s = (%$so, lift_mm => $lift, slope_deg => $slope);
-            delete $s{tip_area_per_load};
-            if ($lift > 0) {
-                my $tip_mm2 = 3.14159265358979 * ($so->{tip_d_mm} / 2) ** 2;
-                $s{min_tips} = POSIX::ceil(($cand->{metrics}{peak_load_mm2} // 0) * $so->{tip_area_per_load} / $tip_mm2 - 1e-9);
+        # lifted, the peel load hangs on the tips on the raft: when the plan has to add tips for it, plan again with
+        # the tips it needs anyway made wide enough to carry it (up to tip_d_max_mm, in 0.05 mm steps), so fewer
+        # are added; more points only for what is left
+        my $need_mm2 = ($cand->{metrics}{peak_load_mm2} // 0) * $so->{tip_area_per_load};
+        my ($tip_d, $tip_base, $r) = ($so->{tip_d_mm});
+        for my $pass (1, 2) {
+            if ($need_sup) {
+                my %s = (%$so, lift_mm => $lift, slope_deg => $slope, tip_d_mm => $tip_d);
+                delete @s{qw(tip_area_per_load tip_d_max_mm)};
+                $s{min_tips} = POSIX::ceil($need_mm2 / (3.14159265358979 * ($tip_d / 2) ** 2) - 1e-9) if $lift > 0;
+                $opt{supports} = \%s;
             }
-            $opt{supports} = \%s;
+            $r = STLSlicer::_prepare($stl, $rot, \%opt, { cantilever_mm => $so->{cantilever_mm} }, $out_stl);
+            last unless $need_sup && $lift > 0 && $pass == 1 && ($r->{info}{peel} // 0) > 0;
+            my $held = $r->{info}{points} - $r->{info}{on_part} - $r->{info}{peel};
+            last if $held <= 0;
+            my $d = POSIX::ceil(2 * sqrt($need_mm2 / (3.14159265358979 * $held)) / 0.05 - 1e-9) * 0.05;
+            $d = $so->{tip_d_max_mm} if $d > $so->{tip_d_max_mm};
+            last if $d <= $tip_d + 1e-9;
+            ($tip_base, $tip_d) = ($tip_d, 0 + sprintf('%.2f', $d));
         }
-        my $r = STLSlicer::_prepare($stl, $rot, \%opt, { cantilever_mm => $so->{cantilever_mm} }, $out_stl);
         my $j = STLSlicer::Orient::judge($r->{check}, $params);
         my $clean = !$j->{flags}{needs_supports} && !$j->{flags}{needs_drains} && !$j->{flags}{weak_base};
         my $i = $r->{info};
@@ -213,7 +226,7 @@ sub _part ($stl, $cand, $params, $out_stl, %o) {
                 on_part => $i->{on_part} - $i->{internal}, internal => $i->{internal}, routed => $i->{routed} // 0,
                 raft_mm2 => _r1($i->{raft_mm2}), cell_mm => _r2($i->{cell_mm}),
                 support_ml => _r2($r->{volume_mm3} / 1000 - $part_ml),
-                tip_d_mm => $so->{tip_d_mm},
+                tip_d_mm => $tip_d, (defined $tip_base ? (tip_d_from_mm => $tip_base) : ()),
                 ($i->{lift_mm} > 0 && $i->{raft_mm2} > 0
                     ? (raft_chamfer_mm => _r2((sort { $a <=> $b } map { $_ > 0 ? $_ : 0 } @$so{qw(raft_chamfer_mm raft_mm raft_margin_mm)})[0])) : ()),
                 contacts => { snapped => $i->{snapped}, max_snap_mm => _r2($i->{max_snap_mm}),

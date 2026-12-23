@@ -151,6 +151,22 @@ ok $s->{clean}, '... supports or drain holes make it clean' or diag explain $s->
 ok $s->{drains} && @{ $s->{drains}{holes} }, '... with a drain hole in the side' or diag explain $s;
 is $s->{tried}[0]{lift_mm}, 0, '... on the plate first';
 
+# the peel load of a lifted part: wider tips first (up to tip_d_max_mm), then more of them
+write_stl("$T/c20.stl", box_tris(0, 0, 0, 20, 20, 20));
+my %pk;
+for my $load (400, 2000, 6000) {
+    my $c = { id => 'c0', rotate => [0, 0, 0], flags => { weak_base => 1 }, metrics => { peak_load_mm2 => $load } };
+    $pk{$load} = STLSlicer::Prepare::part("$T/c20.stl", $c, $p, "$T/c20_$load.stl", supports => 'auto')->{supports};
+}
+is $pk{400}{tip_d_mm}, 0.4, 'peel load: a small load keeps 0.4 mm tips';
+ok !exists $pk{400}{tip_d_from_mm}, '... and says nothing about it';
+is $pk{2000}{tip_d_mm}, 0.45, '... a larger one widens them to 0.45 mm';
+is $pk{2000}{tip_d_from_mm}, 0.4, '... from 0.4 mm';
+is $pk{2000}{by_reason}{peel}, 0, '... so no tips are added for it';
+is $pk{6000}{tip_d_mm}, 0.6, '... a much larger one stops at tip_d_max_mm';
+ok $pk{6000}{by_reason}{peel} > 0, "... and adds $pk{6000}{by_reason}{peel} tips for the rest";
+ok $pk{6000}{points} * 3.14159265358979 * 0.3 ** 2 >= 6000 * 0.002 - 1e-9, '... enough tip area for the load';
+
 # tips on a cosmetic side: the touched face faces the side and lies in the outer half toward it
 write_stl("$T/c20.stl", box_tris(0, 0, 0, 20, 20, 20));
 my @tp = ({ x => 19.9, y => 10, z_top => 10, n_top => [1, 0, 0] },          # on +x
