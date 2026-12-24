@@ -176,6 +176,8 @@ typedef struct {
     double merge_mm;        /* tree: supports down to the raft or plate within this of each other share one trunk; each
                                goes in at 45 deg below its tip cone, up to 4 per trunk and no more tip area than one
                                shaft carries (0 = never) */
+    int    merge_levels;    /* 2: trunks within merge2_mm (0: merge_mm) of each other join again in pairs (1 = one level) */
+    double merge2_mm;
     int    max_points;
     int    min_tips;        /* lifted: at least this many tips standing on the raft (peel load); */
                             /* more are spread over the part's underside (farthest first) */
@@ -192,6 +194,9 @@ typedef struct {
     double kx, ky, kz;      /* the knee of a routed support (part frame) */
     int    trunk;           /* > 0: it goes into this shared trunk (its knee is on the trunk's axis); the trunk's column
                                is built once, from the highest knee */
+    int    trunk2;          /* > 0: its trunk joins this second-level trunk: the trunk's column ends at tz, goes at
+                               45 deg to (jx, jy, jz), and the joined column (radius jr) stands under (jx, jy) */
+    double tz, jx, jy, jz, jr;
 } ss_support_pt;
 typedef struct {
     double cell_mm, origin_x, origin_y;   /* the planning grid (for a check on the same grid) */
@@ -200,6 +205,7 @@ typedef struct {
     int    on_part, internal;
     int    routed;          /* supports that go around the part instead of standing on it */
     int    trunks, merged;  /* tree: shared trunks, and the supports that go into one */
+    int    trunks2;         /* tree: second-level trunks (each joins two trunks) */
     double raft_mm2;
     /* exact contacts (a vertical ray through each tip on the mesh, after the grid plan) */
     int    snapped;         /* tips and feet moved onto the mesh surface */

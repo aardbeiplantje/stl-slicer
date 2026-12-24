@@ -169,6 +169,24 @@ is sha("$T/shelf6b.stl"), sha("$T/shelf6.stl"), '... byte-identical on a second 
 my $tw = sup("$T/shelf.stl", merge_mm => 6, tip_d_mm => 0.8);
 is $tw->{info}{trunks}, 0, '... none when two tips carry more than one shaft (0.8 mm tips on a 1 mm shaft)';
 
+# tree, second level: trunks whose axes are close join again in pairs on a thicker column
+write_stl("$T/wshelf.stl", box_tris(0, 0, 0, 4, 60, 30), box_tris(0, 0, 30, 40, 60, 32));
+my $w1 = sup("$T/wshelf.stl", merge_mm => 6, out => "$T/wshelf1.stl");
+my $w2 = sup("$T/wshelf.stl", merge_mm => 6, merge_levels => 2, merge2_mm => 9, out => "$T/wshelf2.stl");
+is $w1->{info}{trunks2}, 0, 'one level: no trunk joins another';
+cmp_ok $w2->{info}{trunks2}, '>', 5, "two levels: $w2->{info}{trunks2} pairs of the $w2->{info}{trunks} trunks join";
+is $w2->{info}{points}, $w1->{info}{points}, '... the same tips';
+is $w2->{check}{islands}, 0, '... no islands (every joined column is built)';
+is $w2->{check}{unsupported_mm2}, 0, '... nothing unsupported';
+is $w2->{info}{touch_part} + $w2->{info}{through_part}, 0, '... no rod or column near the part';
+my $wv = STLSlicer::mesh_info("$T/wshelf.stl")->{volume_mm3};
+my ($u1, $u2) = map { STLSlicer::mesh_info($_)->{volume_mm3} - $wv } "$T/wshelf1.stl", "$T/wshelf2.stl";
+cmp_ok $u2, '<', $u1 * 0.95, sprintf('... %.0f mm3 of supports instead of %.0f', $u2, $u1);
+my ($jp) = grep { $_->{joint} } @{ $w2->{points} };
+ok $jp && $jp->{joint}[2] < $jp->{turn_z} && $jp->{turn_z} < $jp->{knee}[2], '... a joined trunk turns below its knees and goes down to the joint';
+sup("$T/wshelf.stl", merge_mm => 6, merge_levels => 2, merge2_mm => 9, out => "$T/wshelf2b.stl");
+is sha("$T/wshelf2b.stl"), sha("$T/wshelf2.stl"), '... byte-identical on a second run';
+
 # the peel load of a lifted part: wider tips first (up to tip_d_max_mm), then more of them
 write_stl("$T/c20.stl", box_tris(0, 0, 0, 20, 20, 20));
 my %pk;

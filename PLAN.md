@@ -793,8 +793,8 @@ general VLMs.
    score, `orient` command with renders, `--orient auto`, `cosmetic`. The
    model's pick arrives with M2.
 5. **M4 – supports**: island and cantilever model, routing, raft, verify loop.
-   **v0 done 2026-12-22** (§5.5 as built). Open: branching beyond one level (trunks that merge
-   again; shared trunks since 2026-12-24, routing around the part instead of standing on
+   **v0 done 2026-12-22** (§5.5 as built). Open: branching beyond two levels (shared trunks and
+   trunks that join again in pairs since 2026-12-24, routing around the part instead of standing on
    it since 2026-12-23) (tips on cosmetic sides are counted and avoided
    by orientation since 2026-12-23), tip size per tip from the load it holds (wider tips for the peel load of a lifted part and the raft chamfer done 2026-12-23), exact footprints in the layout (done 2026-12-24)
    (each tip's contact is checked on the exact mesh since 2026-12-23), and calibrating

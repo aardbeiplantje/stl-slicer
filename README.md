@@ -50,7 +50,8 @@ log: [docs/progress.md](docs/progress.md).
 - **Supports (M4)**: only where the orientation would fail (islands,
   overhangs past the calibrated limit, long shallow overhangs, the peel load
   of a lifted part), each with its reason. Around the part at 45° when there
-  is no straight way down; nearby ones share a trunk; tips widen before more
+  is no straight way down; nearby ones share a trunk, and nearby trunks join
+  again on a thicker column; tips widen before more
   are added; the raft's edge slopes in at 45°.
 - **Hollowing (M5)**: always offered, taken on `auto` when it saves enough.
   The wall is even (a 2 mm wall measures 1.9–2.3 mm). Every closed cavity

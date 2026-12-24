@@ -347,11 +347,12 @@ _prepare(stl, rotation, opts, oopts, out_stl)
 #define SN(k) so.k = h_num(aTHX_ sh, #k, so.k)
         SN(cell_mm); SN(cantilever_mm); SN(slope_deg); SN(slope_window_mm); SN(base_zone_mm);
         SN(lift_mm); SN(raft_mm); SN(raft_margin_mm); SN(raft_chamfer_mm); SN(tip_d_mm); SN(tip_len_mm); SN(tip_depth_mm); SN(clear_mm);
-        SN(shaft_d_mm); SN(base_d_mm); SN(base_len_mm); SN(route_max_mm); SN(merge_mm);
+        SN(shaft_d_mm); SN(base_d_mm); SN(base_len_mm); SN(route_max_mm); SN(merge_mm); SN(merge2_mm);
 #undef SN
         so.max_cells = (size_t)h_num(aTHX_ sh, "max_cells", (double)so.max_cells);
         so.max_points = (int)h_num(aTHX_ sh, "max_points", so.max_points);
         so.min_tips = (int)h_num(aTHX_ sh, "min_tips", so.min_tips);
+        so.merge_levels = (int)h_num(aTHX_ sh, "merge_levels", so.merge_levels);
     }
     if (hh) {
         ho.cell_mm = h_num(aTHX_ hh, "cell_mm", ho.cell_mm);
@@ -429,6 +430,8 @@ _prepare(stl, rotation, opts, oopts, out_stl)
         hv_stores(ph, "internal", newSViv(pts[i].internal));
         { AV *na = newAV(); for (int k = 0; k < 3; k++) av_push(na, newSVnv(pts[i].n_top[k])); hv_stores(ph, "n_top", newRV_noinc((SV *)na)); }
         if (pts[i].routed) { AV *ka = newAV(); av_push(ka, newSVnv(pts[i].kx)); av_push(ka, newSVnv(pts[i].ky)); av_push(ka, newSVnv(pts[i].kz)); hv_stores(ph, "knee", newRV_noinc((SV *)ka)); }
+        if (pts[i].trunk2 > 0) { AV *ja = newAV(); av_push(ja, newSVnv(pts[i].jx)); av_push(ja, newSVnv(pts[i].jy)); av_push(ja, newSVnv(pts[i].jz)); hv_stores(ph, "joint", newRV_noinc((SV *)ja));
+                                 hv_stores(ph, "turn_z", newSVnv(pts[i].tz)); hv_stores(ph, "trunk", newSViv(pts[i].trunk)); }
         av_push(pa, newRV_noinc((SV *)ph));
     }
     hv_stores(ih, "cell_mm", newSVnv(info.cell_mm));
@@ -442,7 +445,7 @@ _prepare(stl, rotation, opts, oopts, out_stl)
     hv_stores(ih, "peel", newSViv(info.by_reason[5]));
     hv_stores(ih, "on_part", newSViv(info.on_part));
     hv_stores(ih, "internal", newSViv(info.internal));
-    hv_stores(ih, "trunks", newSViv(info.trunks)); hv_stores(ih, "merged", newSViv(info.merged));
+    hv_stores(ih, "trunks", newSViv(info.trunks)); hv_stores(ih, "trunks2", newSViv(info.trunks2)); hv_stores(ih, "merged", newSViv(info.merged));
     hv_stores(ih, "raft_mm2", newSVnv(info.raft_mm2));
     hv_stores(ih, "lift_mm", newSVnv(sh && so.lift_mm > 0 ? ceil(so.lift_mm / info.cell_mm - 1e-9) * info.cell_mm : 0));
     hv_stores(ih, "volume_mm3", newSVnv(ss_mesh_volume(&all)));

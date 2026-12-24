@@ -68,6 +68,10 @@ sub expect_items ($v, $plan) {
         push @e, sprintf("%d supports share %s: each goes in at 45&deg; below its tip, so fewer columns stand on the %s.", $sp->{merged},
                          $sp->{trunks} == 1 ? 'one trunk' : "$sp->{trunks} trunks", $sp->{lift_mm} > 0 ? 'raft' : 'plate')
             if $sp->{trunks};
+        push @e, sprintf("%s join again below their knees, each pair on one thicker column (%d columns where there were %d).",
+                         $sp->{trunks2} == 1 ? 'Two of the trunks' : sprintf('%d pairs of trunks', $sp->{trunks2}),
+                         $sp->{trunks} - $sp->{trunks2}, $sp->{trunks})
+            if $sp->{trunks2};
         push @e, sprintf("%d support(s) have no straight way down past the part, so they go aside at 45&deg; below the tip and then down, instead of standing on it.", $sp->{routed}) if $sp->{routed};
         push @e, sprintf("<b>%d support(s) stand on the part itself</b> (no way down to the plate, straight or at 45&deg;); they leave marks on the surface below them too.", $sp->{on_part}) if $sp->{on_part};
         if (my $ct = $sp->{contacts}) {

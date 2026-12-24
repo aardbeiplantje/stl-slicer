@@ -53,6 +53,7 @@ void ss_support_opts_default(ss_support_opts *o) {
     o->clear_mm = 0.3;
     o->route_max_mm = 10.0;
     o->merge_mm = 0;
+    o->merge_levels = 1; o->merge2_mm = 0;
     o->max_points = 5000;
     o->min_tips = 0;
 }
@@ -181,7 +182,7 @@ static int touch_check(const ss_mesh *m, const ss_support_pt *pts, size_t np, do
     static const double C12c[12][2] = {
         {1, 0}, {0.8660254037844387, 0.5}, {0.5, 0.8660254037844387}, {0, 1}, {-0.5, 0.8660254037844387}, {-0.8660254037844387, 0.5},
         {-1, 0}, {-0.8660254037844387, -0.5}, {-0.5, -0.8660254037844387}, {0, -1}, {0.5, -0.8660254037844387}, {0.8660254037844387, -0.5}};
-    size_t nq = np * 24;
+    size_t nq = np * 36;
     double ox = info->origin_x - 4 * c, oy = info->origin_y - 4 * c, z0 = m->min[2];
     int gw = (int)ceil((m->max[0] - ox) / c) + 8, gh = (int)ceil((m->max[1] - oy) / c) + 8;
     typedef struct { double x, y, za, zb; int32_t sup; } q_t;
@@ -194,21 +195,24 @@ static int touch_check(const ss_mesh *m, const ss_support_pt *pts, size_t np, do
     for (size_t i = 0; i < np; i++) {
         const ss_support_pt *s = &pts[i];
         double rfoot = s->on_part ? o->shaft_d_mm * 0.75 : o->base_d_mm / 2;
-        double ztip = s->routed ? s->kz : s->z_top - o->tip_len_mm, zb1 = s->z_base + o->base_len_mm;
-        double sx = s->routed ? s->kx : s->x, sy = s->routed ? s->ky : s->y;   /* a routed one: its column under the knee */
-        for (int seg = 0; seg < 2; seg++) {
-            double r = (seg == 0 ? rfoot : o->shaft_d_mm / 2) + o->clear_mm;
-            double za = seg == 0 ? s->z_base : zb1, zb = seg == 0 ? zb1 : ztip;
+        int j2 = s->trunk2 > 0;                             /* a second-level trunk: its joined column, and its own above tz */
+        double ztip = j2 ? s->jz : s->routed ? s->kz : s->z_top - o->tip_len_mm, zb1 = s->z_base + o->base_len_mm;
+        double sx = j2 ? s->jx : s->routed ? s->kx : s->x, sy = j2 ? s->jy : s->routed ? s->ky : s->y;   /* a routed one: its column under the knee */
+        for (int seg = 0; seg < (j2 ? 3 : 2); seg++) {
+            double r = (seg == 0 ? rfoot : seg == 1 && j2 && s->jr > o->shaft_d_mm / 2 ? s->jr : o->shaft_d_mm / 2) + o->clear_mm;
+            double za = seg == 0 ? s->z_base : seg == 1 ? zb1 : s->tz, zb = seg == 0 ? zb1 : seg == 1 ? ztip : s->kz;
             if (seg == 0 && s->on_part) za = zb;            /* the foot stands on the part on purpose */
-            if (zb > ztip) zb = ztip;
+            if (seg < 2 && zb > ztip) zb = ztip;
+            double cx0 = seg == 2 ? s->kx : sx, cy0 = seg == 2 ? s->ky : sy;
             for (int d = 0; d < 12; d++) {
                 q_t *e = &q[k++];
                 /* nudged off exact grid values, so a ray rarely runs along a shared edge (the parity count below) */
-                e->x = sx + r * C12c[d][0] + 1.2345e-7; e->y = sy + r * C12c[d][1] + 0.7654e-7;
+                e->x = cx0 + r * C12c[d][0] + 1.2345e-7; e->y = cy0 + r * C12c[d][1] + 0.7654e-7;
                 e->za = za; e->zb = zb; e->sup = (int32_t)i;
             }
         }
     }
+    nq = k;                                             /* a second-level trunk has a third segment */
     for (size_t g = 0; g < (size_t)gw * gh; g++) head[g] = -1;
     for (size_t i = nq; i-- > 0;) {
         int px = (int)floor((q[i].x - ox) / c), py = (int)floor((q[i].y - oy) / c);
@@ -345,6 +349,65 @@ static int merge_trunks(const uint8_t *g, int gw, int gh, int nz, size_t plane, 
         }
     }
     free(done);
+    return 0;
+}
+
+/* tree, second level: trunks whose axes lie within merge_mm of each other join in pairs (the first one left and
+ * its nearest, by distance then id). The joined axis is the grid cell under their midpoint; each trunk's column
+ * ends one cell below its lowest knee and goes at 45 deg to that axis, and the joined column, of the tip area of
+ * all its tips (at most 1.2 shafts across, which the clearance checks allow for), stands from there to the floor.
+ * The rods and the column must pass air with the clearance. */
+static int merge_trunks2(const uint8_t *g, int gw, int gh, int nz, size_t plane, double c, double ox, double oy,
+                         ss_support_pt *pts, size_t np, double z_floor, const ss_support_opts *o, ss_support_info *info, char *err) {
+    int nt = info->trunks;
+    if (o->merge_mm <= 0 || o->merge_levels < 2 || nt < 2) return 0;
+    double *ax = calloc((size_t)nt + 1, sizeof *ax), *ay = calloc((size_t)nt + 1, sizeof *ay), *kmin = malloc(((size_t)nt + 1) * sizeof *kmin);
+    int *cnt = calloc((size_t)nt + 1, sizeof *cnt); uint8_t *used = calloc((size_t)nt + 1, 1);
+    if (!ax || !ay || !kmin || !cnt || !used) { free(ax); free(ay); free(kmin); free(cnt); free(used); snprintf(err, SS_ERRLEN, "out of memory (trunks)"); return -1; }
+    for (int t = 0; t <= nt; t++) kmin[t] = 1e30;
+    for (size_t i = 0; i < np; i++) {
+        int t = pts[i].trunk;
+        if (t <= 0 || t > nt) continue;
+        ax[t] = pts[i].kx; ay[t] = pts[i].ky; cnt[t]++;
+        if (pts[i].kz < kmin[t]) kmin[t] = pts[i].kz;
+    }
+    double mr = o->merge2_mm > 0 ? o->merge2_mm : o->merge_mm;
+    double m2 = mr * mr, ta = o->tip_d_mm * o->tip_d_mm, cap = 1.44 * o->shaft_d_mm * o->shaft_d_mm;
+    for (int a = 1; a <= nt; a++) {
+        if (used[a] || !cnt[a]) continue;
+        int bb = 0; double bd = 0;
+        for (int b2 = a + 1; b2 <= nt; b2++) {
+            if (used[b2] || !cnt[b2]) continue;
+            double d2 = (ax[b2] - ax[a]) * (ax[b2] - ax[a]) + (ay[b2] - ay[a]) * (ay[b2] - ay[a]);
+            if (d2 > m2 || (cnt[a] + cnt[b2]) * ta > cap + 1e-12) continue;
+            if (!bb || d2 < bd) { bb = b2; bd = d2; }
+        }
+        if (!bb) continue;
+        double mx = (ax[a] + ax[bb]) / 2, my = (ay[a] + ay[bb]) / 2;
+        int u = (int)floor((mx - ox) / c), v = (int)floor((my - oy) / c);
+        double jx = ox + (u + 0.5) * c, jy = oy + (v + 0.5) * c;
+        int tt[2] = {a, bb}, ok = 1; double tz[2], jz[2], top = -1e30;
+        for (int q = 0; q < 2 && ok; q++) {
+            int t = tt[q];
+            tz[q] = kmin[t] - c;
+            double d = sqrt((ax[t] - jx) * (ax[t] - jx) + (ay[t] - jy) * (ay[t] - jy));
+            if (d < c) d = c;
+            jz[q] = tz[q] - d;
+            if (jz[q] < z_floor + o->base_len_mm + 0.5 || !rod_clear(g, gw, gh, nz, plane, c, ox, oy, ax[t], ay[t], jx, jy, tz[q], d, o)) ok = 0;
+            if (jz[q] > top) top = jz[q];
+        }
+        if (!ok || !column_clear(g, gw, gh, nz, plane, c, u, v, top, z_floor, o)) continue;
+        double jr = o->tip_d_mm / 2 * sqrt((double)(cnt[a] + cnt[bb]));
+        if (jr < o->shaft_d_mm / 2) jr = o->shaft_d_mm / 2;
+        info->trunks2++;
+        for (size_t i = 0; i < np; i++) {
+            int q = pts[i].trunk == a ? 0 : pts[i].trunk == bb ? 1 : -1;
+            if (q < 0) continue;
+            pts[i].trunk2 = info->trunks2; pts[i].tz = tz[q]; pts[i].jx = jx; pts[i].jy = jy; pts[i].jz = jz[q]; pts[i].jr = jr;
+        }
+        used[a] = used[bb] = 1;
+    }
+    free(ax); free(ay); free(kmin); free(cnt); free(used);
     return 0;
 }
 
@@ -644,6 +707,7 @@ int ss_support_plan(const ss_mesh *m0, const ss_support_opts *o, ss_support_pt *
     }
     if (np && (snap_contacts(m0, pts, np, c, o->tip_len_mm, info, err) ||
                merge_trunks(g, gw, gh, nz, plane, c, ox, oy, pts, np, foot_raft, o, info, err) ||
+               merge_trunks2(g, gw, gh, nz, plane, c, ox, oy, pts, np, foot_raft, o, info, err) ||
                touch_check(m0, pts, np, c, o, info, err))) goto done;
     info->npts = np;
     *pts_out = pts; pts = NULL;
@@ -740,7 +804,7 @@ int ss_support_build(const ss_mesh *m0, const ss_support_pt *pts, size_t n,
     int raft = lift > 0 && o->raft_mm > 0 && n > 0;
     double rt = o->tip_d_mm / 2, rs = o->shaft_d_mm / 2, rb = o->base_d_mm / 2;
     double *hp = NULL, *hull = NULL;
-    size_t *ttop = NULL;
+    size_t *ttop = NULL, *t2top = NULL;
     /* a shared trunk's column comes with its highest member (the lowest index on a tie) */
     int ntr = 0;
     for (size_t i = 0; i < n; i++) if (pts[i].trunk > ntr) ntr = pts[i].trunk;
@@ -750,6 +814,16 @@ int ss_support_build(const ss_mesh *m0, const ss_support_pt *pts, size_t n,
     for (size_t i = 0; i < n; i++) {
         int t = pts[i].trunk;
         if (t > 0 && (ttop[t] == SIZE_MAX || pts[i].kz > pts[ttop[t]].kz)) ttop[t] = i;
+    }
+    /* a second-level trunk's joined column comes with the member whose trunk arrives highest */
+    int nt2 = 0;
+    for (size_t i = 0; i < n; i++) if (pts[i].trunk2 > nt2) nt2 = pts[i].trunk2;
+    if (nt2) t2top = malloc(((size_t)nt2 + 1) * sizeof *t2top);
+    if (nt2 && !t2top) { snprintf(err, SS_ERRLEN, "out of memory (trunks)"); goto fail; }
+    for (int t = 0; nt2 && t <= nt2; t++) t2top[t] = SIZE_MAX;
+    for (size_t i = 0; i < n; i++) {
+        int t = pts[i].trunk2;                              /* among the members that build their trunk's column */
+        if (t > 0 && pts[i].trunk > 0 && ttop[pts[i].trunk] == i && (t2top[t] == SIZE_MAX || pts[i].jz > pts[t2top[t]].jz)) t2top[t] = i;
     }
     for (size_t i = 0; i < n; i++) {
         const ss_support_pt *s = &pts[i];
@@ -775,9 +849,23 @@ int ss_support_build(const ss_mesh *m0, const ss_support_pt *pts, size_t n,
             double z1 = zb + o->base_len_mm;
             int column = s->trunk <= 0 || ttop[s->trunk] == i;
             bad = frustum(&b, s->x, s->y, ze, rs, zt, rt) ||
-                  prism(&b, (const double (*)[3])bot, (const double (*)[3])top, 12) ||
-                  (column && (frustum(&b, s->kx, s->ky, zb, rb, z1, rs) ||
-                              frustum(&b, s->kx, s->ky, z1 - 0.01, rs, zk + rr, rs)));
+                  prism(&b, (const double (*)[3])bot, (const double (*)[3])top, 12);
+            if (!bad && column && s->trunk2 > 0) {
+                /* the trunk's column down to tz, a rod at 45 deg to the joined axis; the joined column once */
+                double tzl = s->tz + lift, jzl = s->jz + lift, jr = s->jr > rs ? s->jr : rs;
+                double b2[12][3], t2[12][3];
+                for (int j = 0; j < 12; j++) {
+                    b2[j][0] = s->jx + rr * C12[j][0]; b2[j][1] = s->jy + rr * C12[j][1]; b2[j][2] = jzl;
+                    t2[j][0] = s->kx + rr * C12[j][0]; t2[j][1] = s->ky + rr * C12[j][1]; t2[j][2] = tzl + 0.05;
+                }
+                bad = frustum(&b, s->kx, s->ky, tzl - 0.01, rs, zk + rr, rs) ||
+                      prism(&b, (const double (*)[3])b2, (const double (*)[3])t2, 12) ||
+                      (t2top[s->trunk2] == i && (frustum(&b, s->jx, s->jy, zb, rb, z1, jr) ||
+                                                 frustum(&b, s->jx, s->jy, z1 - 0.01, jr, jzl + rr, jr)));
+            } else if (!bad && column) {
+                bad = frustum(&b, s->kx, s->ky, zb, rb, z1, rs) ||
+                      frustum(&b, s->kx, s->ky, z1 - 0.01, rs, zk + rr, rs);
+            }
         } else if (h < o->base_len_mm + o->tip_len_mm) {
             bad = frustum(&b, s->x, s->y, zb, rfoot, zt, rt);
         } else {
@@ -804,7 +892,8 @@ int ss_support_build(const ss_mesh *m0, const ss_support_pt *pts, size_t n,
             double sh = (rr - ch) / rr;
             for (size_t i = 0; i < n; i++) {
                 if (pts[i].on_part) continue;
-                double fx = pts[i].routed ? pts[i].kx : pts[i].x, fy = pts[i].routed ? pts[i].ky : pts[i].y;
+                double fx = pts[i].trunk2 > 0 ? pts[i].jx : pts[i].routed ? pts[i].kx : pts[i].x;
+                double fy = pts[i].trunk2 > 0 ? pts[i].jy : pts[i].routed ? pts[i].ky : pts[i].y;
                 for (int j = 0; j < 12; j++) {
                     hp[4 * k] = fx + rr * C12[j][0]; hp[4 * k + 1] = fy + rr * C12[j][1]; hp[4 * k + 2] = fx; hp[4 * k + 3] = fy; k++;
                 }
@@ -828,10 +917,10 @@ int ss_support_build(const ss_mesh *m0, const ss_support_pt *pts, size_t n,
         ss_mesh_bounds(&sup);
         if (ss_mesh_append(out, &part, err) || ss_mesh_append(out, &sup, err)) goto fail;
     }
-    free(b.v); free(hp); free(hull); free(ttop); ss_mesh_free(&part);
+    free(b.v); free(hp); free(hull); free(ttop); free(t2top); ss_mesh_free(&part);
     return 0;
 fail:
-    free(b.v); free(hp); free(hull); free(ttop); ss_mesh_free(&part);
+    free(b.v); free(hp); free(hull); free(ttop); free(t2top); ss_mesh_free(&part);
     return -1;
 }
 
