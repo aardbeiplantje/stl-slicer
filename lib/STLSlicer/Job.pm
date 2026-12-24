@@ -340,6 +340,7 @@ sub plan (%o) {
     my $plan = {
         job => $job->{name}, engine => $STLSlicer::VERSION, created => $job->{created},
         printer => $job->{printer}, resin => $job->{resin}, layer_mm => $job->{layer_mm},
+        ($p->{bottom_xy_comp_mm} ? (bottom_xy_comp_mm => $p->{bottom_xy_comp_mm}) : ()),
         inputs => [map { { stl => $_->{stl}, sha256 => $_->{sha256} } } @{ $job->{parts} }],
         supports => $supports, hollow => $hollow, ($lattice ne 'auto' ? (lattice => $lattice) : ()), gap_mm => 0 + ($ch->{gap_mm} // STLSlicer::Plate::default_gap_mm()),
         placed => \@vparts,

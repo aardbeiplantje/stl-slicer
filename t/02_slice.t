@@ -79,5 +79,29 @@ is $rc, 2, 'placement off the plate refused';
 is $rc, 0, 'info ok';
 is_deeply $j->{size_mm}, [10, 10, 10], 'info size';
 
+# elephant-foot compensation: the bottom layers' solid shrinks in x and y
+{
+    require STLSlicer::Profile;
+    my $q = STLSlicer::Profile->new(dir => 'profiles')->params('elegoo-saturn-4', 'default', 0.03);
+    $q->{created} = '2026-12-24T00:00:00Z';
+    write_stl("$T/blk.stl", box_tris(0, 0, 0, 20, 10, 3));
+    my %c = (%$q, bottom_xy_comp_mm => 0.1);
+    my $px = ($q->{size_x} / $q->{res_x}) * ($q->{size_y} / $q->{res_y});
+    my @goo;
+    for my $th (1, 4) { $c{threads} = $th; STLSlicer::slice_goo("$T/blk.stl", "$T/blk$th.goo", \%c); push @goo, do { open my $f, '<:raw', "$T/blk$th.goo" or die; local $/; <$f> } }
+    ok $goo[0] eq $goo[1], 'compensated: the same bytes with 1 and 4 threads';
+    my $g = STLSlicer::Goo::read("$T/blk1.goo", layers => 1, rle => 1);
+    my @a = map { my (undef, undef, $cv) = STLSlicer::Goo::rle_stats($g->{layers}[$_]{rle}); $cv * $px } 0, $q->{bottom_layers} - 1, $q->{bottom_layers}, 50;
+    cmp_ok abs($a[0] - 19.8 * 9.8), '<', 1, sprintf('bottom layer 0: %.1f mm2 (19.8 x 9.8 = 194)', $a[0]);
+    cmp_ok abs($a[1] - $a[0]), '<', 1e-9, '... every bottom layer';
+    cmp_ok abs($a[2] - 200), '<', 0.5, sprintf('the first normal layer is not changed (%.1f mm2)', $a[2]);
+    cmp_ok abs($a[3] - 200), '<', 0.5, '... nor later ones';
+    $c{threads} = 1; delete $c{bottom_xy_comp_mm};
+    STLSlicer::slice_goo("$T/blk.stl", "$T/blk0.goo", \%c);
+    my $g0 = STLSlicer::Goo::read("$T/blk0.goo", layers => 1, rle => 1);
+    my (undef, undef, $c0) = STLSlicer::Goo::rle_stats($g0->{layers}[0]{rle});
+    cmp_ok abs($c0 * $px - 200), '<', 0.5, 'without it the bottom is the full 200 mm2';
+}
+
 remove_tree($T);
 done_testing;

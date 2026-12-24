@@ -1,6 +1,7 @@
 /* GOO V3.0 writer and reader. Layout: docs/goo-format.md (verified against a
  * Lychee-sliced Saturn 4 file that printed). Everything is big-endian. */
 #include "stlslice.h"
+#include "internal.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -156,6 +157,7 @@ static int slice_layers(const ss_mesh *m, const ss_params *p, uint32_t nl, wr_t 
     if (T <= 1) {
         ss_raster *r = ss_raster_new(m, p, err);
         if (!r) return -1;
+        ss_raster_bottom_comp(r, p->bottom_xy_comp_mm);
         for (uint32_t i = 0; i < nl && !w->bad; i++) {
             const uint8_t *rle; size_t len; double area;
             if (ss_raster_layer(r, p->layer_mm * (i + 1), &rle, &len, &area, err)) { ss_raster_free(r); return -1; }
@@ -175,6 +177,7 @@ static int slice_layers(const ss_mesh *m, const ss_params *p, uint32_t nl, wr_t 
     for (int t = 0; t < T; t++) {
         k[t].p = p;
         if (!(k[t].r = ss_raster_new(m, p, err))) goto done;
+        ss_raster_bottom_comp(k[t].r, p->bottom_xy_comp_mm);
     }
     uint32_t next_progress = 0;
     for (uint32_t base = 0; base < nl && !w->bad; base += (uint32_t)T * SS_BATCH) {

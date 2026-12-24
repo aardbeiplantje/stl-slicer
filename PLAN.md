@@ -188,7 +188,7 @@ predicts), and an interpolated value is marked "uncalibrated" in the report.
 | `density_g_ml`, `price_per_kg`, `currency` | volume/weight/cost in the header and report |
 | `viscosity_mpas`, `temp_min_c` | affects wait times and the warm-up warning |
 | `xy_shrink_pct`, `z_shrink_pct` | dimensional compensation |
-| `bottom_xy_comp_mm`, `hole_comp_mm` | elephant foot and small-hole closure compensation |
+| `bottom_xy_comp_mm`, `hole_comp_mm` | elephant foot and small-hole closure compensation (the elephant foot is built since 2026-12-24: resin family `bottom.xy_comp_mm`, default none) |
 | `cantilever_max_mm`, `overhang_min_deg`, `island_min_area_mm2` | **support model**, from calibration |
 | `tip_strength_n_per_mm2`, `peel_stress_kpa` | **support sizing**, from calibration |
 | `post_cure_min`, `wash` | report only (not in GOO) |
@@ -803,7 +803,9 @@ general VLMs.
    **v0 done 2026-12-22** (§5.4 as built). Lattice instead of
    internal supports for big inner roofs and holes off cosmetic sides done 2026-12-23,
    only the struts that reach a roof, an even wall (smooth cavity) and a hole for every pocket that keeps resin while the part hangs since 2026-12-24. Open:
-   a strut size from the roof load (a denser grid under wide flat roofs since 2026-12-24),
+   a strut size from the roof load (deferred: by the calibrated tip area a 1.5 mm strut holds about
+   880 mm² of roof and a strut on the 10 mm grid holds under 100, so load would only thin them, and how
+   thin a slanted strut prints needs the calibration print; a denser grid under wide flat roofs since 2026-12-24),
    and the cup model calibrated
    on the maze print.
 7. **M6 – profiles from datasheets** (`slice_profile`), thicker bottom layers
@@ -820,7 +822,8 @@ general VLMs.
    `slice_calibrate`. v2 (2026-12-24): ramps 10–45° (the shallowest
    overhang) and islands of 4–144 mm² on one tip (tip area per area held).
    Open: an exposure matrix (per-layer exposure bands or grey
-   levels), XY/hole compensation from measured sizes, a per-release plate
+   levels), hole compensation and the measured elephant foot (the compensation
+   itself is built: `bottom.xy_comp_mm`), a per-release plate
    (Ultra tilt), arms at several angles (the ramps cover the angle for now). Built since: `hole_min_d_mm` warns about designed openings
    that may close.
 9. **M8 – HIP helper**, memory budget next to inference, CPU/GPU equivalence.

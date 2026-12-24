@@ -121,6 +121,8 @@ sub params ($self, $printer_id, $resin_id, $layer_mm = undef) {
         currency => $rs->{currency} // 'EUR',
         volume_in_mm3 => 1,
         threads => _threads(),
+        # elephant foot: the bottom layers' solid shrinks by this much (resin family "bottom": "xy_comp_mm")
+        (defined $bottom->{xy_comp_mm} ? (bottom_xy_comp_mm => _num($bottom->{xy_comp_mm}, 'bottom xy compensation', 0, 0.5)) : ()),
     );
     # what the support, hollow and drain stages take from the resin (STLSlicer::Prepare)
     my %sup = %{ $rs->{supports} // {} };

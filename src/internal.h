@@ -7,4 +7,7 @@
 int ss_decode_binary(const uint8_t *rle, size_t len, uint8_t *g, size_t npx);
 /* 3-4 chamfer distance from every cell to the nearest 0 cell (others start large); 0 if no seed */
 int ss_chamfer(int32_t *dist, int gw, int gh);
+/* raster: the bottom layers' solid shrinks by mm in x and y (set by the GOO writer) */
+#include "stlslice.h"
+void ss_raster_bottom_comp(ss_raster *r, double mm);
 #endif

@@ -186,7 +186,8 @@ code{background:#eef1f4;padding:0 4px;border-radius:3px} footer{margin-top:28px;
 </style></head><body>
 CSS
     $h .= '<h1>' . esc("Print plan: $job->{name}") . "</h1>\n";
-    $h .= '<p class="meta">' . esc(sprintf('%s, resin %s, %.3f mm layers, about %.1f h. Plan %s.', $plan->{printer}, $plan->{resin}, $plan->{layer_mm}, $plan->{hours}, $plan->{plan_hash})) . "</p>\n";
+    $h .= '<p class="meta">' . esc(sprintf('%s, resin %s, %.3f mm layers, about %.1f h.%s Plan %s.', $plan->{printer}, $plan->{resin}, $plan->{layer_mm}, $plan->{hours},
+        ($plan->{bottom_xy_comp_mm} ? sprintf(' The bottom layers shrink by %.2f mm in x and y (elephant-foot compensation).', $plan->{bottom_xy_comp_mm}) : ''), $plan->{plan_hash})) . "</p>\n";
     $h .= '<p class="meta">' . esc('Layer lines: ' . $plan->{layer_advice}{why} . '.') . "</p>\n" if $plan->{layer_advice};
 
     $h .= '<div class="check' . ($clean ? '' : ' bad') . '"><h2 style="margin-top:0">' . ($clean ? 'One check before printing' : 'Not ready to print') . "</h2>\n";

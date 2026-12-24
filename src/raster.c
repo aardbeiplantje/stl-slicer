@@ -7,6 +7,7 @@
  * -ffp-contract=off), fixed processing order, so x86_64 and aarch64 give the
  * same bytes. */
 #include "stlslice.h"
+#include "internal.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -35,6 +36,9 @@ struct ss_raster {
     /* rle state */
     int cur; uint64_t run;
     double last_z;
+    /* elephant-foot compensation of the bottom layers: radius in pixels (x, y), image and column counts */
+    int comp_rx, comp_ry;
+    uint8_t *img; uint16_t *cnt;
 };
 
 /* triangles sorted by zmin, then index: a total order, so any correct sort gives
@@ -87,6 +91,7 @@ void ss_raster_free(ss_raster *r) {
     if (!r) return;
     free(r->order); free(r->zmin); free(r->zmax); free(r->active);
     free(r->seg); free(r->aet); free(r->xs); free(r->acc); free(r->diff); free(r->out); free(r->cutact);
+    free(r->img); free(r->cnt);
     free(r);
 }
 
@@ -306,6 +311,76 @@ static int cmp_i32(const void *a, const void *b) {
     return x < y ? -1 : x > y;
 }
 
+void ss_raster_bottom_comp(ss_raster *r, double mm) {
+    r->comp_rx = mm > 0 ? (int)floor(mm / r->pitch_x + 0.5) : 0;
+    r->comp_ry = mm > 0 ? (int)floor(mm / r->pitch_y + 0.5) : 0;
+}
+
+/* elephant-foot compensation: erode the layer's solid (pixels >= 128) by a
+ * (2 rx + 1) x (2 ry + 1) box; pixels that stay keep their value, the rest
+ * become 0. In place on the decoded image: each row is eroded along x, then a
+ * pixel ry rows up is kept when the 2 ry + 1 rows around it all are (a count
+ * per column). The layer is encoded again and its area recounted. */
+static int bottom_comp(ss_raster *r, double *area_units) {
+    const ss_params *p = r->p;
+    int W = p->res_x, H = p->res_y, rx = r->comp_rx, ry = r->comp_ry;
+    size_t npx = (size_t)W * H;
+    if (!r->img && !(r->img = malloc(npx))) return -1;
+    if (!r->cnt && !(r->cnt = malloc((size_t)W * sizeof *r->cnt))) return -1;
+    /* decode */
+    size_t q = 0, px = 0;
+    while (q < r->nout && px < npx) {
+        uint8_t b0 = r->out[q++]; int t = b0 >> 6;
+        int val = t == 0 ? 0 : t == 3 ? 255 : r->out[q++];
+        int ls = (b0 >> 4) & 3; uint64_t hi = 0;
+        for (int k = 0; k < ls; k++) hi = hi << 8 | r->out[q++];
+        uint64_t n = hi << 4 | (b0 & 15);
+        if (n > npx - px) n = npx - px;
+        memset(r->img + px, val, (size_t)n); px += (size_t)n;
+    }
+    memset(r->cnt, 0, (size_t)W * sizeof *r->cnt);
+    uint8_t *keep = malloc((size_t)W);
+    if (!keep) return -1;
+    int need = 2 * ry + 1;
+    for (int y = 0; y < H + ry; y++) {
+        if (y < H) {
+            /* row y eroded along x: solid runs shrink by rx at both ends */
+            const uint8_t *row = r->img + (size_t)y * W;
+            memset(keep, 0, (size_t)W);
+            int x = 0;
+            while (x < W) {
+                if (row[x] < 128) { x++; continue; }
+                int a = x;
+                while (x < W && row[x] >= 128) x++;
+                for (int i = a + rx; i < x - rx; i++) keep[i] = 1;
+            }
+            for (int i = 0; i < W; i++) r->cnt[i] = keep[i] ? (uint16_t)(r->cnt[i] < 65535 ? r->cnt[i] + 1 : 65535) : 0;
+        } else {
+            memset(r->cnt, 0, (size_t)W * sizeof *r->cnt);
+        }
+        int yc = y - ry;
+        if (yc < 0) continue;
+        /* row yc stays where rows yc - ry .. yc + ry were all kept along x; rows
+         * yc + 1 .. y are still the originals, and row yc's own erosion was taken */
+        uint8_t *out = r->img + (size_t)yc * W;
+        for (int i = 0; i < W; i++) if (r->cnt[i] < need) out[i] = 0;
+    }
+    free(keep);
+    /* encode again */
+    r->nout = 0; r->cur = 0; r->run = 0;
+    double au = 0;
+    for (size_t i = 0; i < npx; ) {
+        size_t j = i + 1;
+        while (j < npx && r->img[j] == r->img[i]) j++;
+        au += (double)r->img[i] * (double)(j - i);
+        if (rle_put(r, r->img[i], (uint64_t)(j - i))) return -1;
+        i = j;
+    }
+    if (r->run && rle_emit(r, r->cur, r->run)) return -1;
+    *area_units = au;
+    return 0;
+}
+
 int ss_raster_layer(ss_raster *r, double z_top, const uint8_t **rle, size_t *len, double *area_mm2, char *err) {
     const ss_params *p = r->p;
     int W = p->res_x, H = p->res_y, S = r->S;
@@ -408,6 +483,9 @@ int ss_raster_layer(ss_raster *r, double z_top, const uint8_t **rle, size_t *len
         if (rle_put(r, 0, (uint64_t)(W - 1 - cmax))) goto oom;
     }
     if (r->run && rle_emit(r, r->cur, r->run)) goto oom;
+    if ((r->comp_rx > 0 || r->comp_ry > 0) && z_top <= p->bottom_layers * p->layer_mm + 1e-9) {
+        if (bottom_comp(r, &area_units)) goto oom;
+    }
     *rle = r->out; *len = r->nout;
     if (area_mm2) *area_mm2 = area_units / 255.0 * r->pitch_x * r->pitch_y;
     return 0;
