@@ -59,6 +59,7 @@ sub _opts ($def, $prof) {
 sub support_options ($params) { _opts(\%SUP, $params->{supports}) }
 
 sub _r1 ($v) { 0 + sprintf('%.1f', $v) }
+sub _max0 ($v) { $v > 0 ? $v : 0 }
 sub _r2 ($v) { 0 + sprintf('%.2f', $v) }
 sub _r4 ($v) { my $x = 0 + sprintf('%.4f', $v); $x == 0 ? 0 : $x }
 
@@ -226,7 +227,7 @@ sub _part ($stl, $cand, $params, $out_stl, %o) {
             check => { flags => $j->{flags}, risks => $j->{risks}, hours => $j->{hours}, metrics => STLSlicer::Orient::metrics_out($r->{check}) },
             stl => $out_stl,
             cuts => [map { [map { _r4($_) } @$_] } @{ $r->{cuts} }],
-            resin_ml => _r2($r->{volume_mm3} / 1000),
+            resin_ml => _r2(($r->{cured_mm3} // $r->{volume_mm3}) / 1000),   # as cured: overlapping shells once
         };
         if ($need_sup) {
             my $part_ml = $r->{hollow}{part_mm3} / 1000;
@@ -236,7 +237,7 @@ sub _part ($stl, $cand, $params, $out_stl, %o) {
                 on_part => $i->{on_part} - $i->{internal}, internal => $i->{internal}, routed => $i->{routed} // 0,
                 trunks => $i->{trunks} // 0, merged => $i->{merged} // 0,
                 raft_mm2 => _r1($i->{raft_mm2}), cell_mm => _r2($i->{cell_mm}),
-                support_ml => _r2($r->{volume_mm3} / 1000 - $part_ml),
+                support_ml => _r2(_max0(($r->{cured_mm3} // $r->{volume_mm3}) / 1000 - $part_ml)),
                 tip_d_mm => $tip_d, (defined $tip_base ? (tip_d_from_mm => $tip_base) : ()),
                 ($i->{lift_mm} > 0 && $i->{raft_mm2} > 0
                     ? (raft_chamfer_mm => _r2((sort { $a <=> $b } map { $_ > 0 ? $_ : 0 } @$so{qw(raft_chamfer_mm raft_mm raft_margin_mm)})[0])) : ()),

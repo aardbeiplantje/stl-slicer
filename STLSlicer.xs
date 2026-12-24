@@ -389,6 +389,8 @@ _prepare(stl, rotation, opts, oopts, out_stl)
     if (sh) crc = ss_support_check(&all, &info, &oo, &x, err);
     else crc = ss_orient_eval(&all, NULL, &oo, &x, err);
     if (crc) { free(pts); ss_mesh_free(&all); croak("%s\n", err); }
+    double cured = 0;
+    if (ss_mesh_cured_mm3(&all, 0, &cured, err)) { free(pts); ss_mesh_free(&all); croak("%s\n", err); }
     HV *res = newHV(), *ih = newHV(), *hv = newHV(), *dv = newHV();
     AV *pa = newAV(), *ca = newAV();
     static const char *reasons[6] = {"", "island", "cantilever", "shallow", "base", "peel"};
@@ -436,6 +438,7 @@ _prepare(stl, rotation, opts, oopts, out_stl)
     hv_stores(res, "cuts", newRV_noinc((SV *)ca));
     hv_stores(res, "check", newRV_noinc((SV *)metrics_hv(aTHX_ &x)));
     hv_stores(res, "volume_mm3", newSVnv(ss_mesh_volume(&all)));
+    hv_stores(res, "cured_mm3", newSVnv(cured));
     hv_stores(res, "size", vec3(aTHX_ (double[3]){all.max[0] - all.min[0], all.max[1] - all.min[1], all.max[2] - all.min[2]}));
     free(pts); ss_mesh_free(&all);
     RETVAL = newRV_noinc((SV *)res);

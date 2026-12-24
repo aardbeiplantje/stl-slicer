@@ -82,6 +82,37 @@ done:
     return rc;
 }
 
+int ss_mesh_cured_mm3(const ss_mesh *m0, double cell_mm, double *out, char *err) {
+    *out = 0;
+    double dx = m0->max[0] - m0->min[0], dy = m0->max[1] - m0->min[1], dz = m0->max[2] - m0->min[2];
+    if (dx <= 0 || dy <= 0 || dz <= 0) return 0;
+    double c = cell_mm;
+    if (c <= 0) { c = ceil(cbrt(dx * dy * dz / 20e6) * 100) / 100; if (c < 0.1) c = 0.1; }
+    double ox = m0->min[0] - c, oy = m0->min[1] - c, oz = m0->min[2];
+    int gw = (int)ceil(dx / c) + 2, gh = (int)ceil(dy / c) + 2, nz = (int)ceil(dz / c);
+    ss_mesh m; memset(&m, 0, sizeof m);
+    if (ss_mesh_append(&m, m0, err)) return -1;
+    ss_mesh_translate(&m, -ox, -oy, -oz);
+    ss_params p; ss_params_default_saturn4(&p);
+    p.res_x = gw; p.res_y = gh; p.size_x = gw * c; p.size_y = gh * c;
+    p.flip_rows = p.flip_cols = 0; p.aa_level = 1; p.layer_mm = c;
+    ss_raster *r = ss_raster_new(&m, &p, err);
+    int rc = -1;
+    if (!r) goto done;
+    double v = 0;
+    for (int z = 0; z < nz; z++) {
+        const uint8_t *rle; size_t len; double a = 0;
+        if (ss_raster_layer(r, (z + 1) * c, &rle, &len, &a, err)) goto done;
+        v += a * c;
+    }
+    *out = v;
+    rc = 0;
+done:
+    if (r) ss_raster_free(r);
+    ss_mesh_free(&m);
+    return rc;
+}
+
 /* 1-D squared distance transform of f (n values, stride st) in place: lower
  * envelope of parabolas over the finite entries; d, v (n) and zb (n+1) are scratch */
 static void edt1(int32_t *f, size_t st, int n, int32_t *d, int *v, double *zb) {

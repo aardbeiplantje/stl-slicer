@@ -238,6 +238,9 @@ typedef struct {
 typedef struct { double cell_mm, cavity_mm3, lattice_mm3; int cavities; int lattice_runs, lattice_kept; } ss_hollow_info;
 void ss_hollow_opts_default(ss_hollow_opts *o);
 /* append to cavity the inward-facing shell of m's inside deeper than wall_mm */
+/* the volume the printer cures: the mesh sliced into binary layers of cell mm (0 = about 20M cells, at least 0.1 mm),
+ * so shells that overlap (supports into the part, trunks, the raft) count once, as on the plate */
+int  ss_mesh_cured_mm3(const ss_mesh *m, double cell_mm, double *out, char *err);
 int  ss_hollow(const ss_mesh *m, const ss_hollow_opts *o, ss_mesh *cavity, ss_hollow_info *info, char *err);
 
 typedef struct {
