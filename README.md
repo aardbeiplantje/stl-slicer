@@ -53,7 +53,10 @@ by the rasterizer; supports inside a hollow hold its inner roof. **M6 v0
 (resin profiles from datasheets)**: `stl2goo profiles --new ID --data JSON`
 makes a resin profile from a datasheet's values on top of a base resin, checks
 it against every printer and layer height, and marks its exposures "datasheet
-(not printed yet)"; plans with such a resin carry that risk. `STL2GOO_PROFILES`
+(not printed yet)"; plans with such a resin carry that risk. `stl2goo datasheet
+--pdf F` reads one resin TDS the model found for the run (aicli's SearXNG
+search, then a fetch of that one PDF): each value with the line it came from,
+and `data` ready for `profiles --new`. `STL2GOO_PROFILES`
 is a ':'-separated list of profile folders (new ones go to the first; the
 built-in ones always come last). A calibrated cantilever limit in a resin
 replaces the 3 mm default. **M7 v0 (calibration plate)**: `stl2goo
@@ -106,6 +109,7 @@ bin/stl2goo decode --goo model.goo [--layers]
 bin/stl2goo profiles [--printer ID | --resin ID]
 bin/stl2goo calibrate --resin my-abs --layer 0.05 --dir slices            # slices/calib-my-abs-0.05/
 bin/stl2goo calibrate --job slices/calib-my-abs-0.05 --survived '{"cantilever_mm":4,"pin_d_mm":0.5,"hole_d_mm":0.8,"slope_deg":30,"island_mm2":36,"plate":"ok"}'
+bin/stl2goo datasheet --pdf slices/tds/abs-like.pdf --url URL           # values + the lines they came from
 bin/stl2goo profiles --new my-abs --from default --data '{"name":"My ABS","tds":"URL","density_g_ml":1.08,
     "families":{"elegoo-saturn-4":{"layers":{"0.05":{"exposure_s":2.4}}}}}'   # or --data-file F, --replace
 ```

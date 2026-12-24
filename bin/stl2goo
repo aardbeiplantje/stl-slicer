@@ -10,7 +10,7 @@ use JSON::PP ();
 use POSIX qw(strftime);
 use File::Spec;
 
-my $JSON = JSON::PP->new->canonical->pretty;
+my $JSON = JSON::PP->new->canonical->pretty->utf8;      # UTF-8 bytes (datasheet lines carry ℃, µ, ±)
 
 sub out ($obj) { print $JSON->encode($obj); }
 sub refuse ($reason, $options = undef) {
@@ -40,6 +40,7 @@ usage:
   stl2goo calibrate [--printer ID] [--resin ID] [--layer MM] [--dir DIR] [--name NAME]
   stl2goo calibrate --job DIR --survived '{"cantilever_mm":4,"pin_d_mm":0.5,"hole_d_mm":0.8,"slope_deg":30,"island_mm2":36,"plate":"ok","notes":"..."}'
   stl2goo profiles --new ID [--from RESIN] (--data JSON | --data-file FILE) [--replace]
+  stl2goo datasheet (--pdf FILE | --text FILE) [--url URL]
 
   defaults: --printer elegoo-saturn-4 --resin default, the resin's first
   calibrated layer height, model centred on the plate and standing on it.
@@ -326,6 +327,15 @@ sub cmd_profiles (@args) {
     out({ dir => $prof->dir, dirs => [$prof->dirs], printers => [$prof->list('printers')], resins => [$prof->list('resins')] });
 }
 
+# the values in one resin datasheet (TDS) that the model fetched for this run; no network here
+sub cmd_datasheet (@args) {
+    my %o; GetOptionsFromArray(\@args, \%o, 'pdf=s', 'text=s', 'url=s') or usage();
+    require STLSlicer::Datasheet;
+    refuse('give one of --pdf FILE or --text FILE', ['--pdf FILE', '--text FILE']) if defined $o{pdf} && defined $o{text};
+    refuse('--url must be http(s)') if defined $o{url} && $o{url} !~ m{\Ahttps?://\S+\z};
+    out(with_refusal(sub { STLSlicer::Datasheet::from_file(%o) }));
+}
+
 sub cmd_calibrate (@args) {
     my %o = (printer => 'elegoo-saturn-4', resin => 'default', dir => 'slices');
     GetOptionsFromArray(\@args, \%o, 'printer=s', 'resin=s', 'layer=f', 'dir=s', 'name=s', 'created=s',
@@ -356,7 +366,7 @@ sub cmd_calibrate (@args) {
 my $cmd = shift @ARGV // usage();
 my %cmds = (slice => \&cmd_slice, orient => \&cmd_orient, inspect => \&cmd_inspect, plan => \&cmd_plan, export => \&cmd_export,
             replay => \&cmd_replay, info => \&cmd_info, decode => \&cmd_decode, profiles => \&cmd_profiles,
-            calibrate => \&cmd_calibrate);
+            calibrate => \&cmd_calibrate, datasheet => \&cmd_datasheet);
 my $f = $cmds{$cmd} // do { usage() };
 eval { $f->(@ARGV); 1 } or do {
     my $e = $@; chomp $e;

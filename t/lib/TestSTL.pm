@@ -27,7 +27,7 @@ sub run_cli (@args) {
     { local $/; $out = <$fh> }
     close $fh;
     my $code = $? >> 8;
-    my $j = eval { JSON::PP->new->decode($out) };
+    my $j = eval { JSON::PP->new->utf8->decode($out) };     # the CLI prints UTF-8
     return ($code, $j // { raw => $out });
 }
 
