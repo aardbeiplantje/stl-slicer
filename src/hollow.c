@@ -143,15 +143,34 @@ static void edt1(int32_t *f, size_t st, int n, int32_t *d, int *v, double *zb) {
     for (int q = 0; q < n; q++) f[(size_t)q * st] = d[q];
 }
 
-static void emit_quad(double *t, const double a[3], const double b[3], const double c[3], const double d[3], const double want[3]) {
-    /* two triangles a b c, a c d; flipped when their normal does not point along want */
-    double ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
-    double vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
-    double n0 = uy * vz - uz * vy, n1 = uz * vx - ux * vz, n2 = ux * vy - uy * vx;
-    int flip = n0 * want[0] + n1 * want[1] + n2 * want[2] < 0;
-    const double *q[6] = {a, b, c, a, c, d};
-    if (flip) { q[1] = c; q[2] = b; q[4] = d; q[5] = c; }
-    for (int i = 0; i < 6; i++) memcpy(t + i * 3, q[i], 3 * sizeof *t);
+#define SD_HALF INT8_MIN
+
+/* surface-net vertex of the dual cell whose lowest corner is the centre of
+ * cell (i, j, k): the mean of the points where its 12 edges cross from cavity
+ * (g == 2) to not, placed by the depth past the wall (sd) at both ends */
+static void net_vertex(const uint8_t *g, const int8_t *sd, int gw, size_t plane, int i, int j, int k,
+                       double c, double ox, double oy, double oz, double out[3]) {
+    double sx = 0, sy = 0, sz = 0; int n = 0;
+    for (int e = 0; e < 12; e++) {
+        int ax = e / 4, a1 = (ax + 1) % 3, a2 = (ax + 2) % 3, u = e & 1, w = (e >> 1) & 1;
+        int p[3] = { i, j, k };
+        p[a1] += u; p[a2] += w;
+        int q[3] = { p[0], p[1], p[2] };
+        q[ax] += 1;
+        size_t ip = (size_t)p[2] * plane + (size_t)p[1] * gw + p[0], iq = (size_t)q[2] * plane + (size_t)q[1] * gw + q[0];
+        int cp = g[ip] == 2, cq = g[iq] == 2;
+        if (cp == cq) continue;
+        double t = 0.5;
+        if (sd[ip] != SD_HALF && sd[iq] != SD_HALF) {
+            double vp = sd[ip], vq = sd[iq];
+            t = vp / (vp - vq);
+        }
+        double pt[3] = { p[0], p[1], p[2] };
+        pt[ax] += t;
+        sx += pt[0]; sy += pt[1]; sz += pt[2]; n++;
+    }
+    /* n >= 1: the dual cell holds the edge the quad is built around */
+    out[0] = ox + (sx / n + 0.5) * c; out[1] = oy + (sy / n + 0.5) * c; out[2] = oz + (sz / n + 0.5) * c;
 }
 
 int ss_hollow(const ss_mesh *m, const ss_hollow_opts *o, ss_mesh *cavity, ss_hollow_info *info, char *err) {
@@ -168,6 +187,7 @@ int ss_hollow(const ss_mesh *m, const ss_hollow_opts *o, ss_mesh *cavity, ss_hol
     int32_t *d = malloc((size_t)nmax * sizeof *d); int *v = malloc((size_t)nmax * sizeof *v);
     double *zb = malloc(((size_t)nmax + 1) * sizeof *zb);
     int32_t *stack = NULL; int32_t *lab = NULL;
+    int8_t *sd = NULL;
     double *tri = NULL; size_t ntri = 0, cap = 0;
     int rc = -1;
     if (!g || !f || !d || !v || !zb) { snprintf(err, SS_ERRLEN, "out of memory (hollow grid)"); goto done; }
@@ -178,10 +198,26 @@ int ss_hollow(const ss_mesh *m, const ss_hollow_opts *o, ss_mesh *cavity, ss_hol
     for (int z = 0; z < gd; z++) for (int y = 0; y < gh; y++) edt1(f + (size_t)z * plane + (size_t)y * gw, 1, gw, d, v, zb);
     for (int z = 0; z < gd; z++) for (int x = 0; x < gw; x++) edt1(f + (size_t)z * plane + x, (size_t)gw, gh, d, v, zb);
     for (int y = 0; y < gh; y++) for (int x = 0; x < gw; x++) edt1(f + (size_t)y * gw + x, plane, gd, d, v, zb);
-    double w = o->wall_mm / c;
+    /* the part's surface lies about half a cell from the centre of the last
+     * solid cell, so a cell is wall_mm deep when its distance to the nearest
+     * air cell centre is wall + 0.5 cells */
+    double w = o->wall_mm / c + 0.5;
     int32_t w2 = (int32_t)floor(w * w);
-    /* cavity: deeper than the wall; reuse g: 2 = cavity */
-    for (size_t i = 0; i < N; i++) if (g[i] && f[i] > w2) g[i] = 2;
+    /* cavity: deeper than the wall; reuse g: 2 = cavity. sd: how far past the
+     * wall a cell lies, in 1/32 cells (sign = cavity or not), for the smooth
+     * cavity surface; SD_HALF marks a cell made solid here (lattice, a dropped
+     * piece), whose surface lies halfway */
+    sd = malloc(N);
+    if (!sd) { snprintf(err, SS_ERRLEN, "out of memory (hollow grid)"); goto done; }
+    for (size_t i = 0; i < N; i++) {
+        if (g[i] && f[i] > w2) g[i] = 2;
+        double q = floor((sqrt((double)f[i]) - w) * 32 + 0.5);
+        if (q > 120) q = 120;
+        if (q < -120) q = -120;
+        if (g[i] == 2 && q < 1) q = 1;
+        if (g[i] != 2 && q > -1) q = -1;
+        sd[i] = (int8_t)q;
+    }
     free(f); f = NULL;
     /* components (6-connected): keep the largest max_cavities of at least min_cavity_ml */
     lab = calloc(N, sizeof *lab); stack = malloc(N * sizeof *stack);
@@ -221,7 +257,7 @@ int ss_hollow(const ss_mesh *m, const ss_hollow_opts *o, ss_mesh *cavity, ss_hol
         if (!best) break;
         keep[best] = 1; info->cavities++; info->cavity_mm3 += sizes[best] * c3;
     }
-    for (size_t i = 0; i < N; i++) if (g[i] == 2 && !keep[lab[i]]) g[i] = 1;
+    for (size_t i = 0; i < N; i++) if (g[i] == 2 && !keep[lab[i]]) { g[i] = 1; sd[i] = SD_HALF; }
     free(keep); free(sizes);
     /* lattice: cavity cells within the strut radius of a line x - sx z = i a, y - sy z = j a (sx, sy = +-1) stay solid */
     if (o->lattice_mm > 0 && o->lattice_d_mm > 0) {
@@ -285,14 +321,19 @@ int ss_hollow(const ss_mesh *m, const ss_hollow_opts *o, ss_mesh *cavity, ss_hol
                     int iu = (int)ku - iu0, iv = (int)kv - iv0;
                     if (iu < 0 || iv < 0 || iu >= nu || iv >= nv || !kz[(((size_t)f * nu + iu) * nv + iv) * gd + z]) continue;
                 }
-                g[i] = 1; nl++; break;
+                g[i] = 1; sd[i] = SD_HALF; nl++; break;
             }
         }
         free(kz);
         info->lattice_mm3 = nl * c3;
         info->cavity_mm3 -= nl * c3;
     }
-    /* inward-facing shell: a face between a cavity cell and any other cell, its normal into the cavity */
+    /* inward-facing shell, smooth (surface nets): one vertex per dual cell (the
+     * cube between 8 cell centres) that the surface passes, at the mean of the
+     * points where its edges cross the wall depth; a quad around every edge
+     * from a cavity cell to another cell, its normal into the cavity. Each
+     * vertex is computed the same way wherever it is used, so the shell is
+     * closed. */
     int flipw = ss_mesh_volume(m) < 0;                     /* an inside-out part: the cavity flips too */
     for (int z = 0; z < gd; z++) for (int y = 0; y < gh; y++) for (int x = 0; x < gw; x++) {
         size_t i = (size_t)z * plane + (size_t)y * gw + x;
@@ -300,34 +341,45 @@ int ss_hollow(const ss_mesh *m, const ss_hollow_opts *o, ss_mesh *cavity, ss_hol
         for (int k = 0; k < 6; k++) {
             int X = x + dx6[k], Y = y + dy6[k], Z = z + dz6[k];
             if (X >= 0 && Y >= 0 && Z >= 0 && X < gw && Y < gh && Z < gd && g[(size_t)Z * plane + (size_t)Y * gw + X] == 2) continue;
+            if (X < 1 || Y < 1 || Z < 1 || X >= gw - 1 || Y >= gh - 1 || Z >= gd - 1
+                || x < 1 || y < 1 || z < 1 || x >= gw - 1 || y >= gh - 1 || z >= gd - 1) {
+                snprintf(err, SS_ERRLEN, "cavity reaches the edge of the hollow grid"); goto done;
+            }
             if (ntri + 2 > cap) {
                 size_t nc = cap ? cap * 2 : 4096;
                 double *nt = realloc(tri, nc * 9 * sizeof *nt);
                 if (!nt) { snprintf(err, SS_ERRLEN, "out of memory (cavity mesh)"); goto done; }
                 tri = nt; cap = nc;
             }
-            /* the face at the side of the cell toward (dx, dy, dz) */
-            double x0 = ox + x * c, y0 = oy + y * c, z0 = oz + z * c, x1 = x0 + c, y1 = y0 + c, z1 = z0 + c;
-            double a[3], b[3], cc[3], dd[3], want[3] = {-dx6[k], -dy6[k], -dz6[k]};
-            if (flipw) { want[0] = -want[0]; want[1] = -want[1]; want[2] = -want[2]; }
-            if (dx6[k]) { double fx = dx6[k] > 0 ? x1 : x0; a[0] = b[0] = cc[0] = dd[0] = fx;
-                a[1] = y0; a[2] = z0; b[1] = y1; b[2] = z0; cc[1] = y1; cc[2] = z1; dd[1] = y0; dd[2] = z1; }
-            else if (dy6[k]) { double fy = dy6[k] > 0 ? y1 : y0; a[1] = b[1] = cc[1] = dd[1] = fy;
-                a[0] = x0; a[2] = z0; b[0] = x1; b[2] = z0; cc[0] = x1; cc[2] = z1; dd[0] = x0; dd[2] = z1; }
-            else { double fz = dz6[k] > 0 ? z1 : z0; a[2] = b[2] = cc[2] = dd[2] = fz;
-                a[0] = x0; a[1] = y0; b[0] = x1; b[1] = y0; cc[0] = x1; cc[1] = y1; dd[0] = x0; dd[1] = y1; }
-            emit_quad(tri + ntri * 9, a, b, cc, dd, want);
+            /* the edge runs along axis ax; the 4 dual cells around it, in the
+             * order that turns about +ax (normal +ax by the right-hand rule) */
+            int ax = dx6[k] ? 0 : dy6[k] ? 1 : 2, pos = dx6[k] + dy6[k] + dz6[k] > 0;
+            int base[3] = { x < X ? x : X, y < Y ? y : Y, z < Z ? z : Z };
+            int a1 = (ax + 1) % 3, a2 = (ax + 2) % 3;
+            static const int ord[4][2] = { {-1, -1}, {0, -1}, {0, 0}, {-1, 0} };
+            double vq[4][3];
+            for (int n = 0; n < 4; n++) {
+                int dc[3] = { base[0], base[1], base[2] };
+                dc[a1] += ord[n][0]; dc[a2] += ord[n][1];
+                net_vertex(g, sd, gw, plane, dc[0], dc[1], dc[2], c, ox, oy, oz, vq[n]);
+            }
+            /* the cavity is on the -ax side when the other cell is at +ax: normal -ax */
+            int rev = pos ^ flipw;
+            const double *t0[6] = { vq[0], vq[1], vq[2], vq[0], vq[2], vq[3] };
+            if (rev) { t0[1] = vq[2]; t0[2] = vq[1]; t0[4] = vq[3]; t0[5] = vq[2]; }
+            for (int n = 0; n < 6; n++) memcpy(tri + ntri * 9 + n * 3, t0[n], 3 * sizeof *tri);
             ntri += 2;
         }
     }
     if (ntri) {
         ss_mesh cm = {tri, ntri, {0, 0, 0}, {0, 0, 0}};
         ss_mesh_bounds(&cm);
+        info->cavity_mm3 = fabs(ss_mesh_volume(&cm));      /* what the smooth shell takes out (struts excluded) */
         if (ss_mesh_append(cavity, &cm, err)) goto done;
     }
     rc = 0;
 done:
-    free(g); free(f); free(d); free(v); free(zb); free(lab); free(stack); free(tri);
+    free(g); free(f); free(d); free(v); free(zb); free(lab); free(stack); free(tri); free(sd);
     return rc;
 }
 

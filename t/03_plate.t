@@ -69,11 +69,11 @@ my %FP = (info => sub ($s, $r) { STLSlicer::mesh_info($s, $r) }, footprint => su
 write_stl("$T/L.stl", box_tris(0, 0, 0, 60, 20, 10), box_tris(0, 20, 0, 20, 60, 10));
 my $f = STLSlicer::mesh_footprint("$T/L.stl", undef, 0.5);
 is_deeply [@$f{qw(w h)}], [121, 121], 'footprint grid covers the part';
-my $cov = $f->{mask} =~ tr/\1//;
-ok $cov >= 8000 && $cov <= 8400, "L footprint covers its area, conservatively ($cov cells of 0.25 mm2 for 2000 mm2)";
+my $fcov = $f->{mask} =~ tr/\1//;
+ok $fcov >= 8000 && $fcov <= 8400, "L footprint covers its area, conservatively ($fcov cells of 0.25 mm2 for 2000 mm2)";
 is substr($f->{mask}, 100 * 121 + 60, 1), "\0", 'the notch of the L is free';
 my $rot = STLSlicer::mesh_footprint("$T/L.stl", STLSlicer::Plate::rotation_matrix([0, 0, 90]), 0.5);
-is $rot->{mask} =~ tr/\1//, $cov, 'rotated about z: same area';
+is $rot->{mask} =~ tr/\1//, $fcov, 'rotated about z: same area';
 
 like refusal(sub { STLSlicer::Plate::plan(\%P, [{ stl => "$T/L.stl", copies => 4 }], info => $FP{info}) }), qr/3 of 4 placed/,
     'four 60 mm Ls do not fit by bounding boxes';

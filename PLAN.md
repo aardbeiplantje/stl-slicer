@@ -47,6 +47,7 @@ Status: M1, M1b and M2 done; v0 of M3–M7 and M11 built; none of stl2goo's own 
 | 2026-12-24 | **Resin as cured**: the plan's `resin_ml` and `support_ml` came from the mesh's signed volume, which counts overlapping shells (tip cones in the part, trunks, the raft under the bases) more than once. `_prepare` now also slices the supported mesh into binary layers (about 20 M cells, at least 0.1 mm; `ss_mesh_cured_mm3`) and the plan uses that: the shelf with trunks 4.56 ml (the printer's own slice: 4.58; the mesh sum said 4.62). Supports are the cured total less the part's exact volume, never below 0. |
 | 2026-12-24 | **Datasheets per run** (M6 open item, reading the TDS): no bulk scraping of maker sites. When a job needs a resin with no profile, the model finds its TDS with aicli's SearXNG `search` (deployed), saves that one PDF with `fetch` + `output` (aicli dcbccdc: PDF or text only, 20 MB, journaled; squid has no domain allow-list, ports 80/443 only), and `stl2goo datasheet --pdf F [--url U]` (or `--text F`, e.g. aicli `read_document`'s output) reads it: pdftotext with a fixed argv, no network. Every value comes with the line it was read from (exposure and bottom exposure ranges, the light intensity they assume, lifts and speeds, wavelength, density, viscosity, shrinkage, Shore D, tensile, elongation, flexural, impact, HDT, post-cure, the date, from the file name when the text has none); test-method codes (ASTM D2240, ISO 527) and temperature notes are not taken as values; nothing is made up. `data` goes straight into `profiles --new` (the maker's ranges under `datasheet`, which plans check exposures against), and `missing` says what to find elsewhere (Inslogic's TDS has no print settings; they are on its product page). Read correctly: Elegoo ABS-Like 3.0 (every field), Inslogic Nylon-Like Tough and ABS-Like Pro (properties). CLI output is UTF-8 now. Existing databases looked at: Maker Trainer (crowdsourced exposure wiki), Photonsters (settings, mostly Anycubic): exposures, not datasheets. t/15 (made-up sheets in both layouts; no maker text in the repo). 564 tests. |
 | 2026-12-24 | **Exact footprints in the layout** (M4/§5.9 open item): parts are kept apart by their real xy footprint, not their bounding box. `ss_mesh_footprint` marks every cell of a 0.5 mm grid that a triangle's projection meets (a separating-axis test per cell, so it never misses one); a supported part's footprint includes its raft. The placed parts are grown by the gap (a disc of gap + √2 cells, one more cell for a part off the grid) into a plate grid, and a new part is tested against it with string ANDs. A spot whose bounding box clears every placed part is taken as before, so layouts that do not nest are unchanged (the maze plate is identical); only where boxes would be too close is the footprint compared, with the part moved onto the grid. If the spot nearest the centre leaves a part without room, the parts are laid out again in rows from the plate's corner. Four 60 mm L shapes: 3 fit by boxes, 4 by footprints (one in the notch of another, 24 mm off diagonally); a 15 mm part goes into the 30 mm hole of a ring, and with an 8 mm gap it does not. Fixed `at` positions are checked the same way. t/03. 578 tests. |
+| 2026-12-24 | **Even walls** (M5 open item): the cavity shell is no longer made of voxel faces, which made a 2 mm wall anywhere from 1.35 to 2.39 mm on a 60 mm sphere (cells from the diagonal: 0.52 mm there, about 0.9 mm on a 100 mm part). It is a surface net on the distance field: the depth past the wall is kept per cell (1/32 cell), each dual cell the surface passes gets one vertex at the mean of its edge crossings, and each edge from a cavity cell to another gives a quad with its normal into the cavity; cells made solid by the lattice or a dropped piece cross halfway. The depth now counts half a cell for the part's surface, so the wall is at least about what was asked: the sphere's 2 mm wall is 1.89–2.27 mm (mean 2.16). The sliced volume matches the mesh (closed shell, also for an inside-out part), `cavity_mm3` is the shell's own volume, and valgrind is clean. The wide 80×60×25 box with a lattice now keeps 140 of 296 struts and needs no internal supports (it had 192 and 29): the roof is 0.26 mm lower against the lattice. With the old depth, the smooth shell gives exactly the old 192 and 29. Prepared parts of old jobs are reused by sha, so replay is unchanged. t/07. 581 tests. |
 
 Next, needing the user: the model eval (§8.5) on the user's machine; test
 prints of the re-sliced whistle, the maze cover with our plan, a hollow part,
@@ -324,10 +325,19 @@ preference.
 - Hollow: voxel grid (cell from the diagonal, ≥ 0.25 mm), exact Euclidean
   distance of each solid cell to air (separable squared DT), cavity = deeper
   than the wall (2 mm, resin profile `hollow.wall_mm`), pieces < 1 ml dropped.
-  The cavity is an inward-facing shell of voxel faces added to the part, so
+  The cavity is an inward-facing shell added to the part, so
   the rasterizer's non-zero rule subtracts it (no CSG), and support columns
   inside it still print. The inner roof is held by internal supports from the
   normal support planner, or, since 2026-12-23, by a lattice (below).
+  Since 2026-12-24 the shell is smooth (surface nets): one vertex per dual
+  cell, at the mean of the points where its edges cross the wall depth
+  (interpolated on the distance field, 1/32 cell), so the wall no longer
+  steps by a cell. The depth counts half a cell for the part's own surface
+  (wall + 0.5 cells), so walls come out at or a little above `wall_mm`; the
+  cavity's sharp edges are bevelled by about half a cell (more wall, never
+  less). `cavity_mm3` is the volume the shell takes out. A 60 mm sphere on
+  0.52 mm cells: the 2 mm wall measures 1.89–2.27 mm (mean 2.16), where the
+  voxel faces gave 1.35–2.39 mm.
 - Offer: every plan computes solid and hollow resin; auto hollows when the
   cavity saves ≥ 10 ml and ≥ 25 % of the part.
 - Drain holes: on the prepared part in plate coordinates, air with no path to
@@ -828,10 +838,10 @@ general VLMs.
 6. **M5 – hollowing (always offered), drain holes, cup detection.**
    **v0 done 2026-12-22** (§5.4 as built). Lattice instead of
    internal supports for big inner roofs and holes off cosmetic sides done 2026-12-23,
-   only the struts that reach a roof since 2026-12-24. Open:
+   only the struts that reach a roof and an even wall (smooth cavity) since 2026-12-24. Open:
    a denser lattice under wide flat roofs (now internal supports fill the gaps), a strut size from the roof load,
    the plug-free drain position for how the part is held after printing,
-   uniform wall thickness at the voxel steps, and the cup model calibrated
+   and the cup model calibrated
    on the maze print.
 7. **M6 – profiles from datasheets** (`slice_profile`), thicker bottom layers
    after the firmware test, adaptive lift. **v0 done 2026-12-22**: datasheet

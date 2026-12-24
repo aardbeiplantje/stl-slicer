@@ -7,7 +7,7 @@ use STLSlicer;
 use STLSlicer::Profile;
 use STLSlicer::Orient;
 use STLSlicer::Prepare;
-use TestSTL qw(box_tris write_stl);
+use TestSTL qw(box_tris write_stl sphere_tris read_stl_tris);
 
 # hollowing and drain holes (M5 v0)
 my $T = 't/tmp7'; remove_tree($T); make_path($T);
@@ -36,6 +36,21 @@ cmp_ok $r->{check}{trapped_mm3} / 1000, '<', 0.05, '... no resin trapped after';
 my $h1 = sha("$T/cube_h.stl");
 STLSlicer::_prepare("$T/cube.stl", undef, { hollow => { wall_mm => 2 }, drains => {} }, {}, "$T/cube_h2.stl");
 is sha("$T/cube_h2.stl"), $h1, '... byte-identical on a second run';
+
+# an even wall: the cavity surface follows the wall depth between the cells
+# (a 60 mm sphere hollows on 0.52 mm cells; the voxel faces it had before
+# gave a 2 mm wall of 1.35 to 2.39 mm)
+write_stl("$T/ball.stl", sphere_tris(0, 0, 30, 30));
+my $nball = () = sphere_tris(0, 0, 30, 30);
+my $rb = STLSlicer::_prepare("$T/ball.stl", undef, { hollow => { wall_mm => 2 } }, {}, "$T/ball_h.stl");
+my @cavt = (read_stl_tris("$T/ball_h.stl"))[$nball .. 1e9];
+@cavt = grep { defined } @cavt;
+my @wall = sort { $a <=> $b } map { my $t = $_; map { 30 - sqrt($_->[0] ** 2 + $_->[1] ** 2 + ($_->[2] - 30) ** 2) } @$t } @cavt;
+my $mean = 0; $mean += $_ for @wall; $mean /= @wall;
+ok @wall > 1000 && $wall[0] > 1.8 && $wall[-1] < 2.35, sprintf('sphere: the 2 mm wall is %.2f to %.2f mm (mean %.2f) on %.2f mm cells', $wall[0], $wall[-1], $mean, $rb->{hollow}{cell_mm});
+cmp_ok abs($rb->{volume_mm3} / 1000 - (STLSlicer::mesh_info("$T/ball.stl")->{volume_mm3} - $rb->{hollow}{cavity_mm3}) / 1000), '<', 0.001,
+    '... cavity_mm3 is what the shell takes out';
+cmp_ok abs($rb->{cured_mm3} - $rb->{volume_mm3}) / $rb->{volume_mm3}, '<', 0.02, sprintf('... the shell is closed: sliced %.0f mm3, mesh %.0f mm3', $rb->{cured_mm3}, $rb->{volume_mm3});
 
 # the slicer cuts the holes: pixels in a layer at the drain's height
 my $st = STLSlicer::_slice_parts("$T/cube.goo", $p, [{ stl => "$T/cube_h.stl", place => { at_x => 100, at_y => 60 }, cuts => $r->{cuts} }]);
