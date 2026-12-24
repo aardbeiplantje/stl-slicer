@@ -321,7 +321,7 @@ _prepare(stl, rotation, opts, oopts, out_stl)
 #define SN(k) so.k = h_num(aTHX_ sh, #k, so.k)
         SN(cell_mm); SN(cantilever_mm); SN(slope_deg); SN(slope_window_mm); SN(base_zone_mm);
         SN(lift_mm); SN(raft_mm); SN(raft_margin_mm); SN(raft_chamfer_mm); SN(tip_d_mm); SN(tip_len_mm); SN(tip_depth_mm); SN(clear_mm);
-        SN(shaft_d_mm); SN(base_d_mm); SN(base_len_mm); SN(route_max_mm);
+        SN(shaft_d_mm); SN(base_d_mm); SN(base_len_mm); SN(route_max_mm); SN(merge_mm);
 #undef SN
         so.max_cells = (size_t)h_num(aTHX_ sh, "max_cells", (double)so.max_cells);
         so.max_points = (int)h_num(aTHX_ sh, "max_points", so.max_points);
@@ -414,6 +414,7 @@ _prepare(stl, rotation, opts, oopts, out_stl)
     hv_stores(ih, "peel", newSViv(info.by_reason[5]));
     hv_stores(ih, "on_part", newSViv(info.on_part));
     hv_stores(ih, "internal", newSViv(info.internal));
+    hv_stores(ih, "trunks", newSViv(info.trunks)); hv_stores(ih, "merged", newSViv(info.merged));
     hv_stores(ih, "raft_mm2", newSVnv(info.raft_mm2));
     hv_stores(ih, "lift_mm", newSVnv(sh && so.lift_mm > 0 ? ceil(so.lift_mm / info.cell_mm - 1e-9) * info.cell_mm : 0));
     hv_stores(ih, "volume_mm3", newSVnv(ss_mesh_volume(&all)));

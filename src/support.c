@@ -52,6 +52,7 @@ void ss_support_opts_default(ss_support_opts *o) {
     o->base_len_mm = 1.0;
     o->clear_mm = 0.3;
     o->route_max_mm = 10.0;
+    o->merge_mm = 0;
     o->max_points = 5000;
     o->min_tips = 0;
 }
@@ -244,11 +245,112 @@ static int touch_check(const ss_mesh *m, const ss_support_pt *pts, size_t np, do
  * cone) down at 45 deg to a knee at (u, v, kz), then straight down to z_floor (raft top or plate). Every cell the
  * slanted rod and the column pass, widened by their radius plus clear_mm, must be air; below z = 0 (lifted) it is.
  * The nearest knee wins (Chebyshev ring, then distance, then scan order). Returns 1 when found. */
+/* the slanted rod from (x0, y0, z_from) down to (x1, y1, z_from - hz), widened by the shaft radius plus clear_mm,
+ * passes only air (samples every quarter cell along it) */
+static int rod_clear(const uint8_t *g, int gw, int gh, int nz, size_t plane, double c, double ox, double oy,
+                     double x0, double y0, double x1, double y1, double z_from, double hz, const ss_support_opts *o) {
+    int rc_s = (int)ceil((o->shaft_d_mm / 2 * 1.2 + o->clear_mm) / c);
+    int ns = (int)ceil(hz * 1.41421356 / (c * 0.25)); if (ns < 1) ns = 1;
+    for (int i = 0; i <= ns; i++) {
+        double t = (double)i / ns;
+        double X = x0 + t * (x1 - x0), Y = y0 + t * (y1 - y0), Z = z_from - t * hz;
+        if (Z < 0) continue;
+        int zc = (int)floor(Z / c); if (zc >= nz) zc = nz - 1;
+        int cx = (int)floor((X - ox) / c), cy = (int)floor((Y - oy) / c);
+        for (int b = -rc_s; b <= rc_s; b++) for (int a = -rc_s; a <= rc_s; a++) {
+            if (a * a + b * b > rc_s * rc_s) continue;
+            int U = cx + a, V = cy + b;
+            if (U < 0 || V < 0 || U >= gw || V >= gh) continue;
+            if (g[(size_t)zc * plane + (size_t)V * gw + U] || (zc + 1 < nz && g[(size_t)(zc + 1) * plane + (size_t)V * gw + U])) return 0;
+        }
+    }
+    return 1;
+}
+
+/* the column at cell (u, v) from height zk down to the floor, with the base cone at its bottom, passes only air */
+static int column_clear(const uint8_t *g, int gw, int gh, int nz, size_t plane, double c, int u, int v,
+                        double zk, double z_floor, const ss_support_opts *o) {
+    int rc_s = (int)ceil((o->shaft_d_mm / 2 * 1.2 + o->clear_mm) / c), rc_b = (int)ceil((o->base_d_mm / 2 + o->clear_mm) / c);
+    int ztop = (int)floor(zk / c); if (ztop >= nz) ztop = nz - 1;
+    for (int z = 0; z <= ztop; z++) {
+        int r = z * c < z_floor + o->base_len_mm + c ? rc_b : rc_s;
+        for (int b = -r; b <= r; b++) for (int a = -r; a <= r; a++) {
+            if (a * a + b * b > r * r) continue;
+            int U = u + a, V = v + b;
+            if (U < 0 || V < 0 || U >= gw || V >= gh) continue;
+            if (g[(size_t)z * plane + (size_t)V * gw + U]) return 0;
+        }
+    }
+    return 1;
+}
+
+/* tree: supports that stand on the raft or plate (straight down, not routed, not inside a cavity) are grouped in a
+ * fixed order: the first one left and its nearest neighbours within merge_mm (distance, then index), at most nmax.
+ * The trunk stands on the grid cell under the group's centre; each member goes from below its tip cone at 45 deg to
+ * the trunk's axis (a knee one cell down for a member on the axis), and its column is the trunk, so the columns
+ * coincide and union. The rods and the trunk must pass air with the clearance, and the knees must leave a trunk
+ * of at least base_len + 0.5 mm; a group that does not fit drops its farthest member until it does or is one. */
+static int merge_trunks(const uint8_t *g, int gw, int gh, int nz, size_t plane, double c, double ox, double oy,
+                        ss_support_pt *pts, size_t np, double z_floor, const ss_support_opts *o, ss_support_info *info, char *err) {
+    if (o->merge_mm <= 0 || np < 2) return 0;
+    double ta = o->tip_d_mm * o->tip_d_mm, sa = o->shaft_d_mm * o->shaft_d_mm;      /* areas over pi/4 */
+    int nmax = ta > 0 ? (int)floor(sa / ta + 1e-9) : 4;
+    if (nmax > 4) nmax = 4;
+    if (nmax < 2) return 0;
+    uint8_t *done = calloc(np, 1);
+    if (!done) { snprintf(err, SS_ERRLEN, "out of memory (trunks)"); return -1; }
+    double m2 = o->merge_mm * o->merge_mm;
+    for (size_t i = 0; i < np; i++) {
+        ss_support_pt *a = &pts[i];
+        if (done[i] || a->on_part || a->internal || a->routed) continue;
+        /* the nearest eligible ones, by distance then index (insertion into a short list) */
+        size_t grp[4]; double gd[4]; int k = 1; grp[0] = i; gd[0] = 0;
+        for (size_t j = i + 1; j < np; j++) {
+            ss_support_pt *b = &pts[j];
+            if (done[j] || b->on_part || b->internal || b->routed) continue;
+            double d2 = (b->x - a->x) * (b->x - a->x) + (b->y - a->y) * (b->y - a->y);
+            if (d2 > m2) continue;
+            int at = k;
+            while (at > 1 && gd[at - 1] > d2) at--;
+            if (at >= nmax) continue;
+            for (int q = (k < nmax ? k : nmax - 1); q > at; q--) { grp[q] = grp[q - 1]; gd[q] = gd[q - 1]; }
+            grp[at] = j; gd[at] = d2;
+            if (k < nmax) k++;
+        }
+        done[i] = 1;
+        for (; k >= 2; k--) {
+            double cx = 0, cy = 0;
+            for (int q = 0; q < k; q++) { cx += pts[grp[q]].x / k; cy += pts[grp[q]].y / k; }
+            int u = (int)floor((cx - ox) / c), v = (int)floor((cy - oy) / c);
+            double tx = ox + (u + 0.5) * c, ty = oy + (v + 0.5) * c, top = -1e30, kz[4];
+            int ok = 1;
+            for (int q = 0; q < k && ok; q++) {
+                const ss_support_pt *s = &pts[grp[q]];
+                double zf = s->z_top - o->tip_len_mm;
+                double d = sqrt((s->x - tx) * (s->x - tx) + (s->y - ty) * (s->y - ty));
+                if (d < c) d = c;
+                kz[q] = zf - d;
+                if (kz[q] < z_floor + o->base_len_mm + 0.5 ||
+                    !rod_clear(g, gw, gh, nz, plane, c, ox, oy, s->x, s->y, tx, ty, zf, d, o)) ok = 0;
+                if (kz[q] > top) top = kz[q];
+            }
+            if (!ok || !column_clear(g, gw, gh, nz, plane, c, u, v, top, z_floor, o)) continue;
+            for (int q = 0; q < k; q++) {
+                ss_support_pt *s = &pts[grp[q]];
+                s->routed = 1; s->kx = tx; s->ky = ty; s->kz = kz[q]; s->z_base = z_floor; s->trunk = info->trunks + 1;
+                done[grp[q]] = 1;
+            }
+            info->trunks++; info->merged += k;
+            break;
+        }
+    }
+    free(done);
+    return 0;
+}
+
 static int route(const uint8_t *g, int gw, int gh, int nz, size_t plane, double c, double ox, double oy,
                  int px, int py, double z_from, double z_floor, const ss_support_opts *o, double *kx, double *ky, double *kz) {
     int dmax = (int)floor(o->route_max_mm / c);
-    double rs = o->shaft_d_mm / 2 * 1.2, rb = o->base_d_mm / 2;
-    int rc_s = (int)ceil((rs + o->clear_mm) / c), rc_b = (int)ceil((rb + o->clear_mm) / c);
     double x0 = ox + (px + 0.5) * c, y0 = oy + (py + 0.5) * c;
     for (int d = 1; d <= dmax; d++) {
         long best2 = -1; int bu = 0, bv = 0;
@@ -260,34 +362,8 @@ static int route(const uint8_t *g, int gw, int gh, int nz, size_t plane, double 
             double hz = sqrt((double)d2) * c;
             double zk = z_from - hz;
             if (zk < z_floor + o->base_len_mm + 0.5) continue;
-            int ok = 1;
-            /* the slanted rod: samples every quarter cell along it */
-            int ns = (int)ceil(hz * 1.41421356 / (c * 0.25)); if (ns < 1) ns = 1;
-            for (int i = 0; i <= ns && ok; i++) {
-                double t = (double)i / ns;
-                double X = x0 + t * du * c, Y = y0 + t * dv * c, Z = z_from - t * hz;
-                if (Z < 0) continue;
-                int zc = (int)floor(Z / c); if (zc >= nz) zc = nz - 1;
-                int cx = (int)floor((X - ox) / c), cy = (int)floor((Y - oy) / c);
-                for (int b = -rc_s; b <= rc_s && ok; b++) for (int a = -rc_s; a <= rc_s; a++) {
-                    if (a * a + b * b > rc_s * rc_s) continue;
-                    int U = cx + a, V = cy + b;
-                    if (U < 0 || V < 0 || U >= gw || V >= gh) continue;
-                    if (g[(size_t)zc * plane + (size_t)V * gw + U] || (zc + 1 < nz && g[(size_t)(zc + 1) * plane + (size_t)V * gw + U])) { ok = 0; break; }
-                }
-            }
-            /* the column under the knee, with the base cone at the bottom */
-            int ztop = (int)floor(zk / c); if (ztop >= nz) ztop = nz - 1;
-            for (int z = 0; z <= ztop && ok; z++) {
-                int r = z * c < z_floor + o->base_len_mm + c ? rc_b : rc_s;
-                for (int b = -r; b <= r && ok; b++) for (int a = -r; a <= r; a++) {
-                    if (a * a + b * b > r * r) continue;
-                    int U = u + a, V = v + b;
-                    if (U < 0 || V < 0 || U >= gw || V >= gh) continue;
-                    if (g[(size_t)z * plane + (size_t)V * gw + U]) { ok = 0; break; }
-                }
-            }
-            if (!ok) continue;
+            if (!rod_clear(g, gw, gh, nz, plane, c, ox, oy, x0, y0, x0 + du * c, y0 + dv * c, z_from, hz, o) ||
+                !column_clear(g, gw, gh, nz, plane, c, u, v, zk, z_floor, o)) continue;
             best2 = d2; bu = u; bv = v;
         }
         if (best2 >= 0) {
@@ -566,7 +642,9 @@ int ss_support_plan(const ss_mesh *m0, const ss_support_opts *o, ss_support_pt *
             if (bad) goto done;
         }
     }
-    if (np && (snap_contacts(m0, pts, np, c, o->tip_len_mm, info, err) || touch_check(m0, pts, np, c, o, info, err))) goto done;
+    if (np && (snap_contacts(m0, pts, np, c, o->tip_len_mm, info, err) ||
+               merge_trunks(g, gw, gh, nz, plane, c, ox, oy, pts, np, foot_raft, o, info, err) ||
+               touch_check(m0, pts, np, c, o, info, err))) goto done;
     info->npts = np;
     *pts_out = pts; pts = NULL;
     rc = 0;
@@ -662,6 +740,17 @@ int ss_support_build(const ss_mesh *m0, const ss_support_pt *pts, size_t n,
     int raft = lift > 0 && o->raft_mm > 0 && n > 0;
     double rt = o->tip_d_mm / 2, rs = o->shaft_d_mm / 2, rb = o->base_d_mm / 2;
     double *hp = NULL, *hull = NULL;
+    size_t *ttop = NULL;
+    /* a shared trunk's column comes with its highest member (the lowest index on a tie) */
+    int ntr = 0;
+    for (size_t i = 0; i < n; i++) if (pts[i].trunk > ntr) ntr = pts[i].trunk;
+    if (ntr) ttop = malloc(((size_t)ntr + 1) * sizeof *ttop);
+    if (ntr && !ttop) { snprintf(err, SS_ERRLEN, "out of memory (trunks)"); goto fail; }
+    for (int t = 0; ntr && t <= ntr; t++) ttop[t] = SIZE_MAX;
+    for (size_t i = 0; i < n; i++) {
+        int t = pts[i].trunk;
+        if (t > 0 && (ttop[t] == SIZE_MAX || pts[i].kz > pts[ttop[t]].kz)) ttop[t] = i;
+    }
     for (size_t i = 0; i < n; i++) {
         const ss_support_pt *s = &pts[i];
         double zt = s->z_top + lift + o->tip_depth_mm;     /* into the part */
@@ -677,16 +766,18 @@ int ss_support_build(const ss_mesh *m0, const ss_support_pt *pts, size_t n,
             /* tip cone at (x, y); a rod at 45 deg to the knee (horizontal rings, widened so its true section is
                no thinner than the shaft); the column from the knee down, with its base cone */
             double ze = s->z_top + lift - o->tip_len_mm, zk = s->kz + lift, rr = rs * 1.42;
+            if (rr < 1.2 * c) rr = 1.2 * c;                 /* the check's grid sees each layer of the rod overlap the one below */
             double bot[12][3], top[12][3];
             for (int j = 0; j < 12; j++) {
                 bot[j][0] = s->kx + rr * C12[j][0]; bot[j][1] = s->ky + rr * C12[j][1]; bot[j][2] = zk;
                 top[j][0] = s->x + rr * C12[j][0]; top[j][1] = s->y + rr * C12[j][1]; top[j][2] = ze + 0.05;
             }
             double z1 = zb + o->base_len_mm;
+            int column = s->trunk <= 0 || ttop[s->trunk] == i;
             bad = frustum(&b, s->x, s->y, ze, rs, zt, rt) ||
                   prism(&b, (const double (*)[3])bot, (const double (*)[3])top, 12) ||
-                  frustum(&b, s->kx, s->ky, zb, rb, z1, rs) ||
-                  frustum(&b, s->kx, s->ky, z1 - 0.01, rs, zk + rr, rs);
+                  (column && (frustum(&b, s->kx, s->ky, zb, rb, z1, rs) ||
+                              frustum(&b, s->kx, s->ky, z1 - 0.01, rs, zk + rr, rs)));
         } else if (h < o->base_len_mm + o->tip_len_mm) {
             bad = frustum(&b, s->x, s->y, zb, rfoot, zt, rt);
         } else {
@@ -737,10 +828,10 @@ int ss_support_build(const ss_mesh *m0, const ss_support_pt *pts, size_t n,
         ss_mesh_bounds(&sup);
         if (ss_mesh_append(out, &part, err) || ss_mesh_append(out, &sup, err)) goto fail;
     }
-    free(b.v); free(hp); free(hull); ss_mesh_free(&part);
+    free(b.v); free(hp); free(hull); free(ttop); ss_mesh_free(&part);
     return 0;
 fail:
-    free(b.v); free(hp); free(hull); ss_mesh_free(&part);
+    free(b.v); free(hp); free(hull); free(ttop); ss_mesh_free(&part);
     return -1;
 }
 

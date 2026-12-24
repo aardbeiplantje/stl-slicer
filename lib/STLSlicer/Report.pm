@@ -65,6 +65,9 @@ sub expect_items ($v, $plan) {
             : sprintf("It stands directly on the plate on %.0f mm&sup2;; loosen it with a scraper held flat.", $m->{base_area_mm2});
         push @e, sprintf("The tips are %.2f mm instead of %.2f mm: the part hangs on them while it peels off the film, and wider tips carry that with fewer supports.", $sp->{tip_d_mm}, $sp->{tip_d_from_mm})
             if $sp->{tip_d_from_mm};
+        push @e, sprintf("%d supports share %s: each goes in at 45&deg; below its tip, so fewer columns stand on the %s.", $sp->{merged},
+                         $sp->{trunks} == 1 ? 'one trunk' : "$sp->{trunks} trunks", $sp->{lift_mm} > 0 ? 'raft' : 'plate')
+            if $sp->{trunks};
         push @e, sprintf("%d support(s) have no straight way down past the part, so they go aside at 45&deg; below the tip and then down, instead of standing on it.", $sp->{routed}) if $sp->{routed};
         push @e, sprintf("<b>%d support(s) stand on the part itself</b> (no way down to the plate, straight or at 45&deg;); they leave marks on the surface below them too.", $sp->{on_part}) if $sp->{on_part};
         if (my $ct = $sp->{contacts}) {

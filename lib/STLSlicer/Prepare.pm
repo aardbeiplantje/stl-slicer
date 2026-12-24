@@ -36,7 +36,8 @@ our %SUP = (
     shaft_d_mm     => 1.0,
     base_d_mm      => 3.0,
     base_len_mm    => 1.0,
-    route_max_mm   => 10.0,   # a support with no straight way down goes aside at 45 deg up to this far (0 = stand on the part)
+    route_max_mm   => 10.0,
+    merge_mm       => 6.0,    # tree: supports to the raft or plate this close share a trunk (up to 4; 0 = never)   # a support with no straight way down goes aside at 45 deg up to this far (0 = stand on the part)
     cantilever_mm  => 3.0,    # the same limit as the orientation flags
     slope_deg      => 25,     # overhangs shallower than this over 2 mm get supports (the calibration plate's row D)
     # peel load (lifted parts hang on their tips): total tip area >= this x the
@@ -233,6 +234,7 @@ sub _part ($stl, $cand, $params, $out_stl, %o) {
                 lift_mm => _r2($i->{lift_mm}), points => $i->{points},
                 by_reason => { map { ($_ => $i->{$_}) } qw(island cantilever shallow base peel) },
                 on_part => $i->{on_part} - $i->{internal}, internal => $i->{internal}, routed => $i->{routed} // 0,
+                trunks => $i->{trunks} // 0, merged => $i->{merged} // 0,
                 raft_mm2 => _r1($i->{raft_mm2}), cell_mm => _r2($i->{cell_mm}),
                 support_ml => _r2($r->{volume_mm3} / 1000 - $part_ml),
                 tip_d_mm => $tip_d, (defined $tip_base ? (tip_d_from_mm => $tip_base) : ()),

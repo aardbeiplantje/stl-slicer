@@ -151,6 +151,24 @@ ok $s->{clean}, '... supports or drain holes make it clean' or diag explain $s->
 ok $s->{drains} && @{ $s->{drains}{holes} }, '... with a drain hole in the side' or diag explain $s;
 is $s->{tried}[0]{lift_mm}, 0, '... on the plate first';
 
+# tree: supports to the plate close together share a trunk (each goes in at 45 deg below its tip)
+write_stl("$T/shelf.stl", box_tris(0, 0, 0, 4, 30, 20), box_tris(0, 0, 20, 30, 30, 22));
+my $t0 = sup("$T/shelf.stl", out => "$T/shelf0.stl");
+my $t6 = sup("$T/shelf.stl", merge_mm => 6, out => "$T/shelf6.stl");
+is $t0->{info}{trunks}, 0, 'tree: none without merge_mm';
+ok $t6->{info}{trunks} > 0, "with merge_mm 6: $t6->{info}{merged} of $t6->{info}{points} supports in $t6->{info}{trunks} trunks";
+is $t6->{info}{points}, $t0->{info}{points}, '... the same tips';
+ok $t6->{info}{merged} <= 4 * $t6->{info}{trunks}, '... at most 4 to a trunk';
+is $t6->{check}{unsupported_mm2}, 0, '... nothing unsupported';
+is $t6->{check}{islands}, 0, '... no islands';
+is $t6->{info}{touch_part} + $t6->{info}{through_part}, 0, '... no rod or trunk near the part';
+my ($v0, $v6) = map { STLSlicer::mesh_info($_)->{volume_mm3} - 4200 } "$T/shelf0.stl", "$T/shelf6.stl";
+cmp_ok $v6, '<', $v0 * 0.8, sprintf('... %.0f mm3 of supports instead of %.0f', $v6, $v0);
+sup("$T/shelf.stl", merge_mm => 6, out => "$T/shelf6b.stl");
+is sha("$T/shelf6b.stl"), sha("$T/shelf6.stl"), '... byte-identical on a second run';
+my $tw = sup("$T/shelf.stl", merge_mm => 6, tip_d_mm => 0.8);
+is $tw->{info}{trunks}, 0, '... none when two tips carry more than one shaft (0.8 mm tips on a 1 mm shaft)';
+
 # the peel load of a lifted part: wider tips first (up to tip_d_max_mm), then more of them
 write_stl("$T/c20.stl", box_tris(0, 0, 0, 20, 20, 20));
 my %pk;

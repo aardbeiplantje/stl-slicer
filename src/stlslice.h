@@ -170,6 +170,9 @@ typedef struct {
     double base_d_mm, base_len_mm;
     double clear_mm;                            /* the gap a support keeps from the part away from its tip */
     double route_max_mm;    /* a support with no straight way down may go aside at 45 deg up to this far (0 = never) */
+    double merge_mm;        /* tree: supports down to the raft or plate within this of each other share one trunk; each
+                               goes in at 45 deg below its tip cone, up to 4 per trunk and no more tip area than one
+                               shaft carries (0 = never) */
     int    max_points;
     int    min_tips;        /* lifted: at least this many tips standing on the raft (peel load); */
                             /* more are spread over the part's underside (farthest first) */
@@ -184,6 +187,8 @@ typedef struct {
     double n_top[3];        /* outward unit normal of the face the tip touches (part frame); 0 when it touches none */
     int    routed;          /* 1: from below its tip cone it goes down at 45 deg to (kx, ky, kz), then straight down */
     double kx, ky, kz;      /* the knee of a routed support (part frame) */
+    int    trunk;           /* > 0: it goes into this shared trunk (its knee is on the trunk's axis); the trunk's column
+                               is built once, from the highest knee */
 } ss_support_pt;
 typedef struct {
     double cell_mm, origin_x, origin_y;   /* the planning grid (for a check on the same grid) */
@@ -191,6 +196,7 @@ typedef struct {
     int    by_reason[6];
     int    on_part, internal;
     int    routed;          /* supports that go around the part instead of standing on it */
+    int    trunks, merged;  /* tree: shared trunks, and the supports that go into one */
     double raft_mm2;
     /* exact contacts (a vertical ray through each tip on the mesh, after the grid plan) */
     int    snapped;         /* tips and feet moved onto the mesh surface */

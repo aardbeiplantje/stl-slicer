@@ -44,7 +44,8 @@ and `slice_export` tools, as a patch in `aicli/`. **M4 v0 (supports)**:
 overhangs reaching past 3 mm, long shallow overhangs, the peel load of a
 lifted part), standing on the plate or lifting the part on a raft (its edge
 sloped in at 45°, so a scraper gets under it; wider tips before more of them
-when a lifted part's peel load needs it), then checks
+when a lifted part's peel load needs it; nearby supports share a trunk, like
+tree supports), then checks
 the supported part again. **M5 v0 (hollowing, drain holes)**: hollowing is
 always offered (solid against hollow resin in the report) and taken on `auto`
 when it saves enough; every closed cavity gets a drain and a vent hole, cut

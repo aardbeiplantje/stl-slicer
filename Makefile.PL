@@ -21,6 +21,7 @@ WriteMakefile(
     TEST_REQUIRES => { 'Test::More' => 0 },
     clean         => { FILES => 'src/*.o src/libstlslice$(LIB_EXT) tools/goo-compare t/tmp' },
     test          => { TESTS => 't/*.t' },
+    depend        => { '$(OBJECT)' => 'src/stlslice.h' },   # the XS glue sees the engine's structs
 );
 
 sub MY::postamble {
