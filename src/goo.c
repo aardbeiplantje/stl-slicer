@@ -94,10 +94,31 @@ static void write_preview(wr_t *w, const ss_mesh *m, int size) {
     w_crlf(w);
 }
 
+/* the motion of layer i (area: its cured area, prev: the layer below's), adaptive lift applied */
+static ss_motion layer_motion(const ss_params *p, uint32_t i, double area, double prev) {
+    if ((int)i < p->bottom_layers) return p->bottom;
+    ss_motion m = p->normal;
+    if (!p->adapt.on) return m;
+    double z = p->layer_mm * (i + 1), load = area;
+    for (size_t k = 0; k < p->nloads; k++) {
+        const double *l = p->loads + 3 * k;
+        if (z > l[0] && z <= l[1] + 1e-9) load += l[2];
+    }
+    double t = p->adapt.large_mm2 > p->adapt.small_mm2 ? (load - p->adapt.small_mm2) / (p->adapt.large_mm2 - p->adapt.small_mm2) : (load > p->adapt.small_mm2);
+    if (p->adapt.jump_mm2 > 0 && i > 0 && area - prev > p->adapt.jump_mm2) t = 1;
+    if (t < 0) t = 0;
+    if (t > 1) t = 1;
+    double f = p->adapt.fast + (p->adapt.slow - p->adapt.fast) * t;
+    m.lift_speed *= f;
+    if (m.lift2_speed > 0 && m.lift_speed > m.lift2_speed) m.lift_speed = m.lift2_speed;
+    double e = p->adapt.extra_mm * t;
+    m.lift_mm += e; m.lift2_mm += e; m.retract_mm += e;
+    return m;
+}
+
 /* one layer record: settings, then the RLE with its checksum */
-static void write_layer(wr_t *w, const ss_params *p, uint32_t i, const uint8_t *rle, size_t len) {
+static void write_layer(wr_t *w, const ss_params *p, uint32_t i, const uint8_t *rle, size_t len, const ss_motion *mo) {
     double z = p->layer_mm * (i + 1);
-    const ss_motion *mo = (int)i < p->bottom_layers ? &p->bottom : &p->normal;
     w_u16(w, 0);                              /* pause flag */
     w_f32(w, 0);                              /* pause z */
     w_f32(w, z);
@@ -117,10 +138,15 @@ static void write_layer(wr_t *w, const ss_params *p, uint32_t i, const uint8_t *
 
 /* the layers are written in order and summed in order, whichever thread made
  * them, so the file is the same for any thread count */
-static void account(const ss_params *p, uint32_t i, double area, double *vol, ss_stats *st) {
+typedef struct { double prev, ptime; } acc_t;
+static ss_motion account(const ss_params *p, uint32_t i, double area, double *vol, ss_stats *st, acc_t *a) {
+    ss_motion m = layer_motion(p, i, area, a->prev);
+    a->prev = area;
+    a->ptime += layer_exposure(p, i) + p->light_off_s + motion_time(&m);
     *vol += area * p->layer_mm;
     if (i == 0) st->base_area_mm2 = area;
     if (area > st->max_area_mm2) { st->max_area_mm2 = area; st->max_area_layer = i; }
+    return m;
 }
 
 #define SS_BATCH 8          /* layers per thread per round */
@@ -151,7 +177,7 @@ static void *work(void *arg) {
     return NULL;
 }
 
-static int slice_layers(const ss_mesh *m, const ss_params *p, uint32_t nl, wr_t *w, double *vol, ss_stats *st, char *err) {
+static int slice_layers(const ss_mesh *m, const ss_params *p, uint32_t nl, wr_t *w, double *vol, ss_stats *st, acc_t *acc, char *err) {
     int T = p->threads < 1 ? 1 : p->threads > SS_MAX_THREADS ? SS_MAX_THREADS : p->threads;
     if ((uint32_t)T > (nl + SS_BATCH - 1) / SS_BATCH) T = (int)((nl + SS_BATCH - 1) / SS_BATCH);
     if (T <= 1) {
@@ -161,8 +187,8 @@ static int slice_layers(const ss_mesh *m, const ss_params *p, uint32_t nl, wr_t 
         for (uint32_t i = 0; i < nl && !w->bad; i++) {
             const uint8_t *rle; size_t len; double area;
             if (ss_raster_layer(r, p->layer_mm * (i + 1), &rle, &len, &area, err)) { ss_raster_free(r); return -1; }
-            account(p, i, area, vol, st);
-            write_layer(w, p, i, rle, len);
+            ss_motion mo = account(p, i, area, vol, st, acc);
+            write_layer(w, p, i, rle, len, &mo);
             if (p->progress && (i % 100 == 0 || i + 1 == nl)) fprintf(stderr, "progress: layer %u/%u\n", i + 1, nl);
         }
         ss_raster_free(r);
@@ -199,8 +225,8 @@ static int slice_layers(const ss_mesh *m, const ss_params *p, uint32_t nl, wr_t 
         for (int t = 0; t < T && !w->bad; t++)
             for (uint32_t j = 0; j < k[t].n; j++) {
                 uint32_t i = k[t].first + j;
-                account(p, i, k[t].area[j], vol, st);
-                write_layer(w, p, i, k[t].buf[j], k[t].len[j]);
+                ss_motion mo = account(p, i, k[t].area[j], vol, st, acc);
+                write_layer(w, p, i, k[t].buf[j], k[t].len[j], &mo);
                 if (p->progress && (i >= next_progress || i + 1 == nl)) {
                     fprintf(stderr, "progress: layer %u/%u\n", i + 1, nl);
                     next_progress = (i / 100 + 1) * 100;
@@ -273,6 +299,7 @@ int ss_slice_goo(const ss_mesh *m, const ss_params *p, const char *path, ss_stat
     w_f32(&w, p->bottom.retract2_mm); w_f32(&w, p->bottom.retract2_speed); w_f32(&w, p->normal.retract2_mm); w_f32(&w, p->normal.retract2_speed);
     w_u16(&w, (unsigned)p->bottom_pwm); w_u16(&w, (unsigned)p->pwm);
     w_u8(&w, 0);                                   /* advance mode */
+    long time_off = ftell(f);
     w_u32(&w, (uint32_t)(ptime + 0.5));
     long vol_off = ftell(f);
     w_f32(&w, 0); w_f32(&w, 0); w_f32(&w, 0);      /* volume, weight, price: patched below */
@@ -288,7 +315,14 @@ int ss_slice_goo(const ss_mesh *m, const ss_params *p, const char *path, ss_stat
 
     /* ---- layers ---- */
     double vol = 0;
-    if (slice_layers(m, p, nl, &w, &vol, st, err)) { fclose(f); remove(tmp); return -1; }
+    acc_t acc = { 0, 0 };
+    if (slice_layers(m, p, nl, &w, &vol, st, &acc, err)) { fclose(f); remove(tmp); return -1; }
+    /* the time as written per layer (adaptive lift changes it; without it the same as estimated above) */
+    if (p->adapt.on) {
+        ptime = acc.ptime;
+        if (!w.bad && fseek(f, time_off, SEEK_SET) == 0) w_u32(&w, (uint32_t)(ptime + 0.5)); else w.bad = 1;
+        if (fseek(f, 0, SEEK_END) != 0) w.bad = 1;
+    }
     w_bytes(&w, GOO_TRAILER, sizeof GOO_TRAILER);
 
     /* patch volume, weight, price */

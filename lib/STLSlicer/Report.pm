@@ -191,8 +191,11 @@ code{background:#eef1f4;padding:0 4px;border-radius:3px} footer{margin-top:28px;
 </style></head><body>
 CSS
     $h .= '<h1>' . esc("Print plan: $job->{name}") . "</h1>\n";
-    $h .= '<p class="meta">' . esc(sprintf('%s, resin %s, %.3f mm layers, about %.1f h.%s Plan %s.', $plan->{printer}, $plan->{resin}, $plan->{layer_mm}, $plan->{hours},
-        ($plan->{bottom_xy_comp_mm} ? sprintf(' The bottom layers shrink by %.2f mm in x and y (elephant-foot compensation).', $plan->{bottom_xy_comp_mm}) : ''), $plan->{plan_hash})) . "</p>\n";
+    $h .= '<p class="meta">' . esc(sprintf('%s, resin %s, %.3f mm layers, about %.1f h.%s%s Plan %s.', $plan->{printer}, $plan->{resin}, $plan->{layer_mm}, $plan->{hours},
+        ($plan->{bottom_xy_comp_mm} ? sprintf(' The bottom layers shrink by %.2f mm in x and y (elephant-foot compensation).', $plan->{bottom_xy_comp_mm}) : ''),
+        ($plan->{adaptive_lift} ? sprintf(' Adaptive lift: layers up to %.0f mm2 (cured area plus suction cups) lift %.1fx faster, layers from %.0f mm2 %.1fx slower and %.1f mm higher%s.',
+            @{ $plan->{adaptive_lift} }{qw(small_mm2 fast large_mm2)}, 1 / $plan->{adaptive_lift}{slow}, $plan->{adaptive_lift}{extra_mm},
+            $plan->{adaptive_lift}{jump_mm2} ? sprintf(', and so does a layer more than %.0f mm2 larger than the one below', $plan->{adaptive_lift}{jump_mm2}) : '') : ''), $plan->{plan_hash})) . "</p>\n";
     $h .= '<p class="meta">' . esc('Layer lines: ' . $plan->{layer_advice}{why} . '.') . "</p>\n" if $plan->{layer_advice};
 
     $h .= '<div class="check' . ($clean ? '' : ' bad') . '"><h2 style="margin-top:0">' . ($clean ? 'One check before printing' : 'Not ready to print') . "</h2>\n";

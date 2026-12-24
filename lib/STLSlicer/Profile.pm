@@ -56,6 +56,22 @@ sub _num ($v, $what, $min, $max) {
     return 0 + $v;
 }
 
+# adaptive lift, from the resin family: a layer whose load (cured area plus the suction cups over it) is at or
+# below small_mm2 lifts at fast x the first-stage speed (never faster than the second stage), at large_mm2 and
+# above at slow x and extra_mm higher, blended in between; a layer more than jump_mm2 larger than the one below
+# counts as large (0: off)
+sub adaptive_lift ($a) {
+    die { reason => "adaptive_lift must be an object {small_mm2, large_mm2, fast, slow, extra_mm, jump_mm2}" } unless ref $a eq 'HASH';
+    my %r = (small_mm2 => _num($a->{small_mm2} // 200, 'adaptive lift small_mm2', 0, 30000),
+             large_mm2 => _num($a->{large_mm2} // 2000, 'adaptive lift large_mm2', 0, 30000),
+             fast => _num($a->{fast} // 1.5, 'adaptive lift fast', 1, 4),
+             slow => _num($a->{slow} // 0.6, 'adaptive lift slow', 0.2, 1),
+             extra_mm => _num($a->{extra_mm} // 2, 'adaptive lift extra_mm', 0, 10),
+             jump_mm2 => _num($a->{jump_mm2} // 0, 'adaptive lift jump_mm2', 0, 30000));
+    die { reason => "adaptive lift large_mm2 ($r{large_mm2}) must be above small_mm2 ($r{small_mm2})" } unless $r{large_mm2} > $r{small_mm2};
+    return \%r;
+}
+
 sub _motion ($m, $waits, $what) {
     my %r;
     for (qw(before_lift after_lift after_retract)) { $r{"${_}_s"} = _num($waits->{$_}, "$what wait $_", 0, 600) }
@@ -124,6 +140,8 @@ sub params ($self, $printer_id, $resin_id, $layer_mm = undef) {
         # elephant foot: the bottom layers' solid shrinks by this much (resin family "bottom": "xy_comp_mm")
         (defined $bottom->{xy_comp_mm} ? (bottom_xy_comp_mm => _num($bottom->{xy_comp_mm}, 'bottom xy compensation', 0, 0.5)) : ()),
     );
+    # adaptive lift (resin family "adaptive_lift"): off unless the family has it
+    $p{adaptive_lift} = adaptive_lift($fam->{adaptive_lift}) if defined $fam->{adaptive_lift};
     # what the support, hollow and drain stages take from the resin (STLSlicer::Prepare)
     my %sup = %{ $rs->{supports} // {} };
     my $sm = $rs->{support_model} // {};

@@ -71,6 +71,13 @@ typedef struct {
     /* dimmed areas (an exposure matrix): 5 doubles each, x0 y0 x1 y1 (plate mm) and a brightness 0..1 that scales
      * the pixel values inside, in layers above dim_from_mm (the base stays at full light). Not owned. */
     const double *dims; size_t ndims; double dim_from_mm;
+    /* adaptive lift (normal layers): a layer's load is its cured area plus the extra loads over its z (suction cups
+     * the plan found: 3 doubles each, z0 z1 mm2; not owned). At small_mm2 and below the first lift stage runs at
+     * fast x its speed (at most the second stage's), at large_mm2 and above at slow x and extra_mm higher (the
+     * retract follows), in between both blend linearly; a layer more than jump_mm2 larger than the one below counts
+     * as large. Off unless on. */
+    struct { int on; double small_mm2, large_mm2, fast, slow, extra_mm, jump_mm2; } adapt;
+    const double *loads; size_t nloads;
 } ss_params;
 
 void ss_params_default_saturn4(ss_params *p);

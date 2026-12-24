@@ -811,8 +811,10 @@ general VLMs.
 7. **M6 – profiles from datasheets** (`slice_profile`), thicker bottom layers
    after the firmware test, adaptive lift. **v0 done 2026-12-22**: datasheet
    resins (`profiles --new`), validation, the not-printed risk, profile
-   folders, the calibrated cantilever wired in, aicli `slice_profile`. Open:
-   thicker bottom layers (firmware test), adaptive lift. Reading the TDS:
+   folders, the calibrated cantilever wired in, aicli `slice_profile`.
+   Adaptive lift since 2026-12-24 (resin family `adaptive_lift`, off by
+   default until a print confirms it). Open: thicker bottom layers (firmware
+   test). Reading the TDS:
    `stl2goo datasheet` since 2026-12-24 (one sheet per run, found by the model
    through aicli's SearXNG search, saved by `fetch` with `output` (aicli dcbccdc),
    read by `slice_profile` action `datasheet` (aicli 76dbd11)).

@@ -64,6 +64,9 @@ log: [docs/progress.md](docs/progress.md).
   `stl2goo datasheet --pdf F` reads the one TDS a run found (aicli search,
   then fetch). `STL2GOO_PROFILES` is a ':'-separated list of profile folders.
   A family's `bottom.xy_comp_mm` shrinks the bottom layers against elephant foot.
+  A family's `adaptive_lift` {small_mm2, large_mm2, fast, slow, extra_mm,
+  jump_mm2} lifts small layers faster and large ones (cured area plus suction
+  cups) slower and higher; off unless the family has it.
 - **Calibration (M7)**: `stl2goo calibrate` makes a plate per resin and layer
   height (arms, pins, holes, ramps, islands, walls); `--survived` writes the
   cantilever limit, tip diameter, smallest open hole, shallowest overhang,

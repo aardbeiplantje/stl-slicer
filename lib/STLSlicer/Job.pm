@@ -401,6 +401,7 @@ sub plan (%o) {
         job => $job->{name}, engine => $STLSlicer::VERSION, created => $job->{created},
         printer => $job->{printer}, resin => $job->{resin}, layer_mm => $job->{layer_mm},
         ($p->{bottom_xy_comp_mm} ? (bottom_xy_comp_mm => $p->{bottom_xy_comp_mm}) : ()),
+        ($p->{adaptive_lift} ? (adaptive_lift => $p->{adaptive_lift}) : ()),
         inputs => [map { { stl => $_->{stl}, sha256 => $_->{sha256} } } @{ $job->{parts} }],
         supports => $supports, hollow => $hollow, ($lattice ne 'auto' ? (lattice => $lattice) : ()), gap_mm => 0 + ($ch->{gap_mm} // STLSlicer::Plate::default_gap_mm()),
         placed => \@vparts,
@@ -441,10 +442,13 @@ sub export (%o) {
         _refuse("part $v->{part}: the prepared part file '$v->{stl}' is gone or changed since the plan; plan again")
             unless -f $v->{stl} && _sha256_file($v->{stl}) eq $v->{prepared}{stl_sha256};
     }
-    my $p = $o{params};
+    my $p = { %{ $o{params} } };
     $p->{created} = $plan->{created};
+    # the lift as planned (replay rebuilds it even if the profile changed since)
+    if ($plan->{adaptive_lift}) { $p->{adaptive_lift} = $plan->{adaptive_lift} } else { delete $p->{adaptive_lift} }
     my $out = $o{out} // "$jd/$job->{name}.goo";
-    my $st = STLSlicer::_slice_parts($out, $p, [map { { stl => $_->{stl}, ($_->{cuts} && @{ $_->{cuts} } ? (cuts => $_->{cuts}) : ()), place => {
+    my $st = STLSlicer::_slice_parts($out, $p, [map { { stl => $_->{stl}, ($_->{cuts} && @{ $_->{cuts} } ? (cuts => $_->{cuts}) : ()),
+        ($p->{adaptive_lift} ? (loads => cup_loads($_)) : ()), place => {
         at_x => $_->{at}[0], at_y => $_->{at}[1], z_mm => $_->{z_mm},
         (grep({ $_ != 0 } @{ $_->{rotate} }) ? (rotation => STLSlicer::Plate::rotation_matrix($_->{rotate})) : ()) } } } @{ $plan->{placed} }]);
     my $sha = _sha256_file($out);
@@ -457,6 +461,15 @@ sub export (%o) {
                 file_bytes => int($st->{file_bytes}), slice_seconds => 0 + sprintf('%.2f', $st->{seconds}) };
     _write_json("$jd/export.json", $res) unless $o{out};
     return $res;
+}
+
+# the suction cups of a placed part as extra peel loads [z0, z1, mm2] in plate z, for adaptive lift: the
+# part's largest cup over the layers that have one (metrics count z from the part's bottom, at z_mm)
+sub cup_loads ($v) {
+    my $m = $v->{prepared} ? $v->{prepared}{check}{metrics} : $v->{metrics};
+    return [] unless $m && ($m->{max_cup_mm2} // 0) > 0 && $m->{cup_z_mm};
+    my ($z0, $z1) = @{ $m->{cup_z_mm} };
+    return [[$v->{z_mm} + $z0, $v->{z_mm} + $z1, 0 + $m->{max_cup_mm2}]];
 }
 
 # rebuild the .goo from plan.json into a temp file and compare with the export
