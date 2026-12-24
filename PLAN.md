@@ -6,7 +6,7 @@ Built: M1 (slicing, GOO), M1b (multi-part plates, exact footprints), M2
 (profiles), and v0 of M3 (orientation), M4 (supports: routing, trunks, raft
 chamfer, tips sized by load), M5 (hollowing with even walls, lattice, drain
 holes, pockets while it hangs, cups), M6 (profiles from datasheets), M7
-(calibration plate v2) and M11 (proposals for own designs). The aicli tools
+(calibration plate v3) and M11 (proposals for own designs). The aicli tools
 are on aicli `main`. Only Lychee-sliced prints of the reference parts have
 been printed; none of stl2goo's own output has been yet.
 
@@ -611,7 +611,7 @@ result when the child ends, and the files they write are offered on the page.
 | `slice_plan` | `job`, per part: `orientation`, `cosmetic[]`, `keep_clear[]`, `hollow` (auto/yes/no), `wall_mm`, `drains[]`, `supports` (auto/none/presupported), `notes` (the model's rationale for the report); plate: `layout` (auto, or `at` per part) | hollow, drains, supports, verify, report | numbers, risks, `report.html`, `plan_hash` |
 | `slice_export` | `job`, `plan_hash` | encode GOO and previews | `name.goo`, size, time, resin |
 | `slice_profile` | `action` (list/printer/resin/new/datasheet; datasheet takes `path` and `url`, aicli 76dbd11), `id`, `from`, `data` (JSON), `replace` | profile listing, one profile, or a new resin: stl2goo validates every value and every printer/layer before it writes (built: not a job) | the refusal with its options, or the stored profile and warnings |
-| `slice_calibrate` | `printer`, `resin`, `layer`, or `job` + `cantilever_mm`, `pin_d_mm`, `hole_d_mm`, `slope_deg`, `island_mm2` (v2 plates), `plate`, `notes` (after the photo) | make the calibration plate, or write the measured constants (built: a job) | the plate's `.goo` and report, or the changes written to the resin |
+| `slice_calibrate` | `printer`, `resin`, `layer`, or `job` + `cantilever_mm`, `pin_d_mm`, `hole_d_mm`, `slope_deg`, `island_mm2` (v2 plates), `wall_mm` (v3), `plate`, `notes` (after the photo) | make the calibration plate, or write the measured constants (built: a job) | the plate's `.goo` and report, or the changes written to the resin |
 
 Tool code in aicli (confirmed against aicli `main` b5ca85e): each tool is a
 row in `$tools::TOOLS` with `job => 1`, plus a handler named after its tag
@@ -821,6 +821,8 @@ general VLMs.
    thresholds from the photo, the profile update and exposure steps, aicli
    `slice_calibrate`. v2 (2026-12-24): ramps 10–45° (the shallowest
    overhang) and islands of 4–144 mm² on one tip (tip area per area held).
+   v3 (2026-12-24): walls of 0.2–1.2 mm (`wall_mm` → `support_model.wall_min_mm`,
+   the limit of the thin-wall risk).
    Open: an exposure matrix (per-layer exposure bands or grey
    levels), hole compensation and the measured elephant foot (the compensation
    itself is built: `bottom.xy_comp_mm`), a per-release plate
@@ -874,9 +876,9 @@ general VLMs.
     of half the limit (pieces with air on both sides along x or y) and short
     solid runs along z; `Walls.pm` joins them across layers and drops a dome's
     last layer, sharp vertical corners and the turn of a curved side. The limit
-    is the resin's `support_model.wall_min_mm`, else 0.6 mm. Open: a wall row
-    on the calibration plate to measure it, and a `thicken` proposal for own
-    designs (it changes fits, so it waits for the measured limit).
+    is the resin's `support_model.wall_min_mm` (calibration plate v3 row F),
+    else 0.6 mm. Open: a `thicken` proposal for own designs (it changes fits,
+    so it waits for a measured limit).
 
 ## 11. Risks and mitigations
 | Risk | Mitigation |

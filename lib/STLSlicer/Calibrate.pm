@@ -12,6 +12,8 @@ package STLSlicer::Calibrate;
 #          from level (the shallowest overhang that prints without supports)
 #   row E  islands: squares of 4 .. 144 mm2, each held only by one 0.4 mm
 #          support tip (how much area a tip carries through the peel)
+#   row F  walls of 0.2 .. 1.2 mm, 9 mm long and 6.5 mm tall (v3: the smallest
+#          wall, support_model.wall_min_mm, which plans warn about)
 #   key    a tall 6 x 6 mm block at the right end of row A
 # The job dir gets calib.stl, calib.json (every feature, its value and place),
 # NAME.goo and report.html with a labelled drawing for the photo.
@@ -28,12 +30,13 @@ use STLSlicer;
 use STLSlicer::Plate;
 use STLSlicer::Profile ();
 
-our $VERSION_CALIB = 2;     # apply() still takes v1 plates (rows A-C)
+our $VERSION_CALIB = 3;     # apply() still takes v1 (rows A-C) and v2 (A-E) plates
 our @CANTILEVER_MM = (1, 2, 3, 4, 5, 6, 8, 10);
 our @PIN_D_MM      = (0.3, 0.4, 0.5, 0.6, 0.8, 1.0, 1.2, 1.5);
 our @HOLE_D_MM     = (0.5, 0.6, 0.8, 1.0, 1.2, 1.5, 2.0, 2.5);
 our @SLOPE_DEG     = (10, 15, 20, 25, 30, 35, 40, 45);
 our @ISLAND_MM2    = (4, 9, 16, 25, 36, 64, 100, 144);
+our @WALL_MM       = (0.2, 0.3, 0.4, 0.5, 0.6, 0.8, 1.0, 1.2);
 our $ISLAND_TIP_D  = 0.4;
 our $ISLAND_SAFETY = 2;     # tip_area_per_load = this x tip area / the largest island that held
 our @PLATE         = qw(ok under over adhesion);
@@ -143,6 +146,11 @@ sub plate () {
         push @t, _box($x - $h, 55 - $h, 6, $x + $h, 55 + $h, 7);
         push @feat, { id => "E" . ($k + 1), kind => 'island', value_mm2 => $ISLAND_MM2[$k], at => [$x, 55] };
     }
+    for my $k (0 .. $#WALL_MM) {                             # row F (right of rows B and C)
+        my $x = 55 + 3 * $k;
+        push @t, _box($x, 15, 1.5, $x + $WALL_MM[$k], 24, 8);
+        push @feat, { id => "F" . ($k + 1), kind => 'wall', value_mm => $WALL_MM[$k], at => [$x + $WALL_MM[$k] / 2, 19.5] };
+    }
     return (\@t, \@feat, \@cuts);
 }
 
@@ -222,6 +230,8 @@ sub svg ($c) {
         } elsif ($f->{kind} eq 'ramp') {
             push @s, sprintf('<rect x="%.0f" y="%.0f" width="%d" height="%d" fill="#666"/>', ($fx - 1.5) * $k, $y->(38), 3 * $k, 3 * $k);
             push @s, sprintf('<rect x="%.0f" y="%.0f" width="%d" height="%d" fill="#999"/>', ($fx - 1) * $k, $y->(44), 2 * $k, 6 * $k);
+        } elsif ($f->{kind} eq 'wall') {
+            push @s, sprintf('<rect x="%.0f" y="%.0f" width="%.1f" height="%d" fill="#333"/>', ($fx - $f->{value_mm} / 2) * $k, $y->(24), $f->{value_mm} * $k, 9 * $k);
         } elsif ($f->{kind} eq 'island') {
             my $h = sqrt($f->{value_mm2}) / 2;
             push @s, sprintf('<rect x="%.0f" y="%.0f" width="%.0f" height="%.0f" fill="#999" stroke="#555"/>', ($fx - $h) * $k, $y->($fy + $h), 2 * $h * $k, 2 * $h * $k);
@@ -229,7 +239,7 @@ sub svg ($c) {
         } else {
             push @s, sprintf('<circle cx="%.0f" cy="%.0f" r="%.1f" fill="#fff" stroke="#333"/>', $fx * $k, $y->($fy), $f->{value_mm} / 2 * $k);
         }
-        my $ly = { cantilever => $y->(2), pin => $y->(19.5), hole => $y->(25), ramp => $y->(34), island => $y->(47.5) }->{ $f->{kind} };
+        my $ly = { cantilever => $y->(2), pin => $y->(19.5), hole => $y->(25), ramp => $y->(34), island => $y->(47.5), wall => $y->($f->{id} =~ m/[1357]\z/ ? 13 : 11) }->{ $f->{kind} };
         my $val = $f->{value_mm} // ($f->{kind} eq 'ramp' ? "$f->{value_deg}&#176;" : "$f->{value_mm2}");
         push @s, sprintf('<text x="%.0f" y="%.0f" font-size="12" text-anchor="middle">%s %s</text>', $fx * $k, $ly + 4, $f->{id}, $val);
     }
@@ -238,6 +248,7 @@ sub svg ($c) {
              sprintf('<text x="-16" y="%.0f" font-size="16">C</text>', $y->(29) + 5);
     push @s, sprintf('<text x="-16" y="%.0f" font-size="16">D</text>', $y->(39) + 5),
              sprintf('<text x="-16" y="%.0f" font-size="16">E</text>', $y->(55) + 5) if grep { $_->{kind} eq 'island' } @{ $c->{features} };
+    push @s, sprintf('<text x="%d" y="%.0f" font-size="16">F</text>', 52 * $k, $y->(19.5) + 5) if grep { $_->{kind} eq 'wall' } @{ $c->{features} };
     push @s, '</svg>';
     return join("\n", @s);
 }
@@ -250,6 +261,8 @@ sub report ($path, $c, $applied = undef) {
 <li><b>Row D</b> (ramps 10&ndash;45&deg;): the shallowest ramp whose underside came out smooth and whole, with every steeper ramp whole too.</li>
 <li><b>Row E</b> (islands 4&ndash;144 mm&sup2; on one $ISLAND_TIP_D mm tip each): the largest island still on its tip, with every smaller one there too.</li>
 LI
+    $de .= "<li><b>Row F</b> (walls 0.2&ndash;1.2 mm): the thinnest wall that stands whole to full height, with every thicker wall whole too.</li>\n"
+        if grep { $_->{kind} eq 'wall' } @{ $c->{features} };
     my $done = '';
     if ($applied) {
         $done = '<h2>Applied</h2><ul>' . join('', map { '<li>' . _esc($_) . '</li>' } @{ $applied->{changes} }) . '</ul>'
@@ -296,12 +309,12 @@ sub apply (%o) {
     my $jd = $o{job};
     my $c = _read_json("$jd/calib.json");
     my $ver = $c->{version} // 0;
-    _refuse("calib.json version $ver is not supported") unless $ver == 1 || $ver == 2;
+    _refuse("calib.json version $ver is not supported") unless $ver >= 1 && $ver <= 3;
     my $s = $o{survived};
     _refuse('survived must be an object: {"cantilever_mm":4,"pin_d_mm":0.5,"hole_d_mm":0.8,'
-            . ($ver >= 2 ? '"slope_deg":30,"island_mm2":36,' : '') . '"plate":"ok","notes":"..."}')
+            . ($ver >= 2 ? '"slope_deg":30,"island_mm2":36,' : '') . ($ver >= 3 ? '"wall_mm":0.5,' : '') . '"plate":"ok","notes":"..."}')
         unless ref $s eq 'HASH';
-    my %known = map { $_ => 1 } qw(cantilever_mm pin_d_mm hole_d_mm plate notes), ($ver >= 2 ? qw(slope_deg island_mm2) : ());
+    my %known = map { $_ => 1 } qw(cantilever_mm pin_d_mm hole_d_mm plate notes), ($ver >= 2 ? qw(slope_deg island_mm2) : ()), ($ver >= 3 ? qw(wall_mm) : ());
     my @bad = grep { !$known{$_} } sort keys %$s;
     _refuse("survived: unknown key '$bad[0]'", [sort keys %known]) if @bad;
     my $plate = $s->{plate} // _refuse('survived: plate is missing', [@PLATE]);
@@ -331,6 +344,8 @@ sub apply (%o) {
             $isl = _pick('island_mm2', $s->{island_mm2}, \@ISLAND_MM2);
             @rec{qw(slope_deg island_mm2)} = ($slope, $isl);
         }
+        my $wall;
+        if ($ver >= 3) { $wall = _pick('wall_mm', $s->{wall_mm}, \@WALL_MM); $rec{wall_mm} = $wall }
         @rec{qw(cantilever_mm pin_d_mm hole_d_mm)} = ($cant, $pin, $hole);
         $L->{calibrated} = "printed ok (calibration plate $c->{name}, $date)";
         push @changes, "exposure $c->{exposure_s} s at $c->{layer_mm} mm: confirmed by the plate";
@@ -351,6 +366,14 @@ sub apply (%o) {
             $rs->{support_model}{hole_min_d_mm} = 3;
             push @warn, 'no hole stayed open: holes under 3 mm are expected to close (over-exposed?)';
             push @changes, 'smallest open hole: none on the plate (set 3 mm)';
+        }
+        if ($ver >= 3) {
+            # row F: plans name walls thinner than the thinnest that stood
+            my $wm = defined $wall ? $wall : 1.5;
+            push @warn, 'no wall stood: walls under 1.5 mm are named in plans; check the exposure' unless defined $wall;
+            my $was = $rs->{support_model}{wall_min_mm};
+            $rs->{support_model}{wall_min_mm} = 0 + $wm;
+            push @changes, "smallest wall: $wm mm (was " . (defined $was ? "$was mm" : 'the 0.6 mm default') . ')';
         }
         if ($ver >= 2) {
             # row D: overhangs shallower than the shallowest clean ramp get supports
@@ -374,7 +397,7 @@ sub apply (%o) {
         }
     } else {
         # a plate that printed wrong: change the exposure, keep the constants
-        for (qw(cantilever_mm pin_d_mm hole_d_mm slope_deg island_mm2)) { push @warn, "$_ ignored: the plate did not print right" if defined $s->{$_} }
+        for (qw(cantilever_mm pin_d_mm hole_d_mm slope_deg island_mm2 wall_mm)) { push @warn, "$_ ignored: the plate did not print right" if defined $s->{$_} }
         my $f = { under => 1.15, over => 0.87, adhesion => 1.25 }->{$plate};
         if ($plate eq 'adhesion') {
             my $b = $fam->{bottom}{exposure_s};

@@ -65,9 +65,9 @@ log: [docs/progress.md](docs/progress.md).
   then fetch). `STL2GOO_PROFILES` is a ':'-separated list of profile folders.
   A family's `bottom.xy_comp_mm` shrinks the bottom layers against elephant foot.
 - **Calibration (M7)**: `stl2goo calibrate` makes a plate per resin and layer
-  height (arms, pins, holes, ramps, islands); `--survived` writes the
-  cantilever limit, tip diameter, smallest open hole, shallowest overhang and
-  tip area per area held into the resin profile. Plans warn about designed
+  height (arms, pins, holes, ramps, islands, walls); `--survived` writes the
+  cantilever limit, tip diameter, smallest open hole, shallowest overhang,
+  tip area per area held and smallest wall into the resin profile. Plans warn about designed
   openings narrower than the resin keeps open, and walls thinner than its
   smallest wall (`support_model.wall_min_mm`, 0.6 mm when not set).
 - **Own designs (M11)**: with `"design":"own"` the plan may propose changes
@@ -99,7 +99,7 @@ bin/stl2goo info --stl model.stl
 bin/stl2goo decode --goo model.goo [--layers]
 bin/stl2goo profiles [--printer ID | --resin ID]
 bin/stl2goo calibrate --resin my-abs --layer 0.05 --dir slices            # slices/calib-my-abs-0.05/
-bin/stl2goo calibrate --job slices/calib-my-abs-0.05 --survived '{"cantilever_mm":4,"pin_d_mm":0.5,"hole_d_mm":0.8,"slope_deg":30,"island_mm2":36,"plate":"ok"}'
+bin/stl2goo calibrate --job slices/calib-my-abs-0.05 --survived '{"cantilever_mm":4,"pin_d_mm":0.5,"hole_d_mm":0.8,"slope_deg":30,"island_mm2":36,"wall_mm":0.5,"plate":"ok"}'
 bin/stl2goo datasheet --pdf slices/tds/abs-like.pdf --url URL           # values + the lines they came from
 bin/stl2goo profiles --new my-abs --from default --data '{"name":"My ABS","tds":"URL","density_g_ml":1.08,
     "families":{"elegoo-saturn-4":{"layers":{"0.05":{"exposure_s":2.4}}}}}'   # or --data-file F, --replace

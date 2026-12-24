@@ -38,7 +38,7 @@ usage:
   stl2goo decode --goo FILE [--layers]
   stl2goo profiles [--printer ID] [--resin ID]
   stl2goo calibrate [--printer ID] [--resin ID] [--layer MM] [--dir DIR] [--name NAME]
-  stl2goo calibrate --job DIR --survived '{"cantilever_mm":4,"pin_d_mm":0.5,"hole_d_mm":0.8,"slope_deg":30,"island_mm2":36,"plate":"ok","notes":"..."}'
+  stl2goo calibrate --job DIR --survived '{"cantilever_mm":4,"pin_d_mm":0.5,"hole_d_mm":0.8,"slope_deg":30,"island_mm2":36,"wall_mm":0.5,"plate":"ok","notes":"..."}'
   stl2goo profiles --new ID [--from RESIN] (--data JSON | --data-file FILE) [--replace]
   stl2goo datasheet (--pdf FILE | --text FILE) [--url URL]
 
@@ -344,7 +344,7 @@ sub cmd_calibrate (@args) {
     require STLSlicer::Calibrate;
     my $prof = profiles_or_refuse();
     if (defined $o{job}) {
-        refuse('--survived JSON is required with --job (what the photo shows)', ['{"cantilever_mm":4,"pin_d_mm":0.5,"hole_d_mm":0.8,"slope_deg":30,"island_mm2":36,"plate":"ok"}'])
+        refuse('--survived JSON is required with --job (what the photo shows)', ['{"cantilever_mm":4,"pin_d_mm":0.5,"hole_d_mm":0.8,"slope_deg":30,"island_mm2":36,"wall_mm":0.5,"plate":"ok"}'])
             unless defined $o{survived};
         my $s = eval { JSON::PP->new->decode($o{survived}) } // refuse('--survived is not valid JSON');
         refuse("--date must be YYYY-MM-DD") if defined $o{date} && $o{date} !~ m/\A\d{4}-\d\d-\d\d\z/;

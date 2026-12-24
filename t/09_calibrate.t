@@ -19,7 +19,7 @@ sub slurp ($f) { open my $h, '<:raw', $f or die "$f: $!"; local $/; <$h> }
 my ($rc, $r) = run_cli('calibrate', '--dir', "$tmp/slices", '--created', '2026-12-23T10:00:00Z');
 is($rc, 0, 'calibration plate made') or diag explain $r;
 my $jd = $r->{job};
-is($r->{features}, 40, '40 features (rows A to E)');
+is($r->{features}, 48, '48 features (rows A to F)');
 ok(-s "$jd/calib-default-0.03.goo", 'the .goo');
 like(slurp("$jd/report.html"), qr/Row A.*<svg.*A8 10/s, 'report with the drawing');
 my $c = $J->decode(slurp("$jd/calib.json"));
@@ -35,7 +35,12 @@ my $m = STLSlicer::_orient("$jd/calib.stl", [[1,0,0,0,1,0,0,0,1]], {})->[0];
 cmp_ok($m->{max_cantilever_mm}, '>', 9.4, "longest overhang measured ($m->{max_cantilever_mm} mm)");
 is(scalar(grep { abs($_->{y_mm} - 55) > 7 || abs($_->{z_mm} - 6) > 0.6 } @{ $m->{island_list} }), 0, 'islands only in row E, at its top');
 is_deeply($c->{size_mm}, [80, 64, 12], 'the v2 base');
-like(slurp("$jd/report.html"), qr/Row D.*Row E.*E8 144/s, 'rows D and E in the report and drawing');
+like(slurp("$jd/report.html"), qr/Row D.*Row E.*Row F.*E8 144.*F8 1\.2/s, 'rows D to F in the report and drawing');
+is($c->{version}, 3, 'a v3 plate');
+# row F: the thin-wall check names the walls under 0.6 mm (0.2 .. 0.5) and not the others
+require STLSlicer::Walls;
+my @fw = grep { $_->{box}[0] > 54 && $_->{box}[1] > 14 && $_->{box}[4] < 25 } @{ STLSlicer::Walls::find("$jd/calib.stl", undef, 0.6)->{regions} };
+is(scalar @fw, 4, 'row F: the 4 walls under 0.6 mm are thin');
 
 # pixels: holes open, pad solid, pins there, arms there
 my $p = STLSlicer::Profile->new->params('elegoo-saturn-4', 'default', 0.03);
@@ -93,17 +98,20 @@ $bad->({ plate => 'ok', cantilever_mm => 4, pin_d_mm => 0.5, hole_d_mm => 0.8 },
 $bad->({ cantilever_mm => 4, pin_d_mm => 0.3, hole_d_mm => 0.8, plate => 'ok', island_mm2 => 36 }, qr/slope_deg is missing/, 'v2 needs the ramps', $r->{job});
 $j = $bad->({ cantilever_mm => 4, pin_d_mm => 0.3, hole_d_mm => 0.8, plate => 'ok', slope_deg => 30, island_mm2 => 50 }, qr/island_mm2 50 is not on the plate/, 'not an island', $r->{job});
 is_deeply($j->{error}{options}, [4, 9, 16, 25, 36, 64, 100, 144, 'none'], 'options are the islands');
-($rc, $j) = run_cli('calibrate', '--job', $r->{job}, '--survived', '{"cantilever_mm":4,"pin_d_mm":0.3,"hole_d_mm":0.8,"slope_deg":30,"island_mm2":36,"plate":"ok"}', '--date', '2026-12-24');
+($rc, $j) = run_cli('calibrate', '--job', $r->{job}, '--survived', '{"cantilever_mm":4,"pin_d_mm":0.3,"hole_d_mm":0.8,"slope_deg":30,"island_mm2":36,"wall_mm":0.5,"plate":"ok"}', '--date', '2026-12-24');
 is($rc, 0, 'ok applied') or diag explain $j;
 like(join("\n", @{ $j->{changes} }), qr/cantilever limit: 4 mm \(was the 3 mm default\).*tips stay at 0\.4/s, 'changes listed');
 $rs = $J->decode(slurp("$tmp/prof/resins/default.json"));
 is($rs->{support_model}{cantilever_max_mm}, 4, 'cantilever stored');
 is($rs->{supports}{tip_d_mm}, 0.4, 'tip not below 0.4');
 is($rs->{support_model}{hole_min_d_mm}, 0.8, 'smallest hole');
+is($rs->{support_model}{wall_min_mm}, 0.5, 'smallest wall');
+like(join("\n", @{ $j->{changes} }), qr/smallest wall: 0\.5 mm \(was the 0\.6 mm default\)/, '... listed');
 like($rs->{families}{'elegoo-saturn-4'}{layers}{'0.03'}{calibrated}, qr/\Aprinted ok \(calibration plate third, 2026-12-24\)/, 'exposure confirmed');
 is(scalar @{ $rs->{calibration} }, 2, 'both prints recorded');
 $pp = STLSlicer::Profile->new->params('elegoo-saturn-4', 'default', 0.03);
 is($pp->{supports}{cantilever_mm}, 4, 'the support stage gets 4 mm');
+is($pp->{wall_min_mm}, 0.5, 'plans get the smallest wall');
 is($rs->{support_model}{overhang_min_deg}, 30, 'shallowest overhang stored');
 is($pp->{supports}{slope_deg}, 30, '... and the support stage gets it');
 is($rs->{supports}{tip_area_per_load}, 0.00698, 'tip area per area held: 2 x 0.126 / 36');
@@ -119,6 +127,17 @@ like(slurp("$r->{job}/report.html"), qr/Applied.*cantilever limit: 4 mm/s, 'repo
 is($rc, 0, 'adhesion applied');
 $rs = $J->decode(slurp("$tmp/prof/resins/default.json"));
 is($rs->{families}{'elegoo-saturn-4'}{bottom}{exposure_s}, 50, 'bottom 40 -> 50 s');
+
+# v3 needs the walls; a v2 plate (rows A-E) does not know them
+$bad->({ cantilever_mm => 4, pin_d_mm => 0.3, hole_d_mm => 0.8, plate => 'ok', slope_deg => 30, island_mm2 => 36 }, qr/wall_mm is missing/, 'v3 needs the walls', $r->{job});
+($rc, $r) = run_cli('calibrate', '--dir', "$tmp/slices", '--name', 'v2', '--created', '2026-12-23T12:30:00Z');
+my $c2 = $J->decode(slurp("$r->{job}/calib.json"));
+$c2->{version} = 2; $c2->{features} = [grep { $_->{kind} ne 'wall' } @{ $c2->{features} }];
+{ open my $h, '>:raw', "$r->{job}/calib.json" or die; print $h $J->encode($c2); close $h }
+($rc, $j) = run_cli('calibrate', '--job', $r->{job}, '--survived', '{"cantilever_mm":4,"pin_d_mm":0.3,"hole_d_mm":0.8,"slope_deg":30,"island_mm2":36,"wall_mm":0.5,"plate":"ok"}');
+like($j->{error}{reason}, qr/unknown key 'wall_mm'/, 'v2 plate: no walls to report');
+($rc, $j) = run_cli('calibrate', '--job', $r->{job}, '--survived', '{"cantilever_mm":4,"pin_d_mm":0.3,"hole_d_mm":0.8,"slope_deg":30,"island_mm2":36,"plate":"ok"}');
+is($rc, 0, 'v2 plate applied') or diag explain $j;
 
 # a v1 plate (rows A-C) still applies, without the new rows
 ($rc, $r) = run_cli('calibrate', '--dir', "$tmp/slices", '--name', 'old', '--created', '2026-12-23T13:00:00Z');
