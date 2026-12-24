@@ -37,7 +37,8 @@ usage:
   stl2goo info --stl FILE
   stl2goo decode --goo FILE [--layers]
   stl2goo profiles [--printer ID] [--resin ID]
-  stl2goo calibrate [--printer ID] [--resin ID] [--layer MM] [--dir DIR] [--name NAME]
+  stl2goo calibrate [--matrix] [--printer ID] [--resin ID] [--layer MM] [--dir DIR] [--name NAME]
+  stl2goo calibrate --job DIR --survived '{"tile":"T5","plate":"ok"}'     (an exposure matrix)
   stl2goo calibrate --job DIR --survived '{"cantilever_mm":4,"pin_d_mm":0.5,"hole_d_mm":0.8,"slope_deg":30,"island_mm2":36,"wall_mm":0.5,"plate":"ok","notes":"..."}'
   stl2goo profiles --new ID [--from RESIN] (--data JSON | --data-file FILE) [--replace]
   stl2goo datasheet (--pdf FILE | --text FILE) [--url URL]
@@ -340,7 +341,7 @@ sub cmd_datasheet (@args) {
 sub cmd_calibrate (@args) {
     my %o = (printer => 'elegoo-saturn-4', resin => 'default', dir => 'slices');
     GetOptionsFromArray(\@args, \%o, 'printer=s', 'resin=s', 'layer=f', 'dir=s', 'name=s', 'created=s',
-                        'job=s', 'survived=s', 'date=s') or usage();
+                        'job=s', 'survived=s', 'date=s', 'matrix') or usage();
     require STLSlicer::Calibrate;
     my $prof = profiles_or_refuse();
     if (defined $o{job}) {
@@ -353,8 +354,9 @@ sub cmd_calibrate (@args) {
         out({ ok => JSON::PP::true, %$r, files => [$r->{report}] }); return;
     }
     my $p = with_refusal(sub { $prof->params($o{printer}, $o{resin}, $o{layer}) });
-    my $r = with_refusal(sub { STLSlicer::Calibrate::make(dir => $o{dir}, name => $o{name}, printer => $o{printer}, resin => $o{resin},
-                                                          params => $p, created => do { require STLSlicer::Job; STLSlicer::Job::_created(\%o) }) });
+    my $make = $o{matrix} ? \&STLSlicer::Calibrate::make_matrix : \&STLSlicer::Calibrate::make;
+    my $r = with_refusal(sub { $make->(dir => $o{dir}, name => $o{name}, printer => $o{printer}, resin => $o{resin},
+                                       params => $p, created => do { require STLSlicer::Job; STLSlicer::Job::_created(\%o) }) });
     out({ ok => JSON::PP::true, %$r, files => [$r->{report}, $r->{goo}] });
 }
 

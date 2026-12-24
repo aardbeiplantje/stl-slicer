@@ -68,6 +68,9 @@ typedef struct {
      * (drain and vent holes): 7 doubles each, axis start xyz, axis end xyz,
      * radius; plate coordinates. Not owned. */
     const double *cuts; size_t ncuts;
+    /* dimmed areas (an exposure matrix): 5 doubles each, x0 y0 x1 y1 (plate mm) and a brightness 0..1 that scales
+     * the pixel values inside, in layers above dim_from_mm (the base stays at full light). Not owned. */
+    const double *dims; size_t ndims; double dim_from_mm;
 } ss_params;
 
 void ss_params_default_saturn4(ss_params *p);

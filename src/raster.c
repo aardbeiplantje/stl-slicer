@@ -316,6 +316,34 @@ void ss_raster_bottom_comp(ss_raster *r, double mm) {
     r->comp_ry = mm > 0 ? (int)floor(mm / r->pitch_y + 0.5) : 0;
 }
 
+/* the layer in r->out decoded into r->img (npx pixels), and encoded back */
+static void out_decode(ss_raster *r, size_t npx) {
+    size_t q = 0, px = 0;
+    while (q < r->nout && px < npx) {
+        uint8_t b0 = r->out[q++]; int t = b0 >> 6;
+        int val = t == 0 ? 0 : t == 3 ? 255 : r->out[q++];
+        int ls = (b0 >> 4) & 3; uint64_t hi = 0;
+        for (int k = 0; k < ls; k++) hi = hi << 8 | r->out[q++];
+        uint64_t n = hi << 4 | (b0 & 15);
+        if (n > npx - px) n = npx - px;
+        memset(r->img + px, val, (size_t)n); px += (size_t)n;
+    }
+}
+static int out_encode(ss_raster *r, size_t npx, double *area_units) {
+    r->nout = 0; r->cur = 0; r->run = 0;
+    double au = 0;
+    for (size_t i = 0; i < npx; ) {
+        size_t j = i + 1;
+        while (j < npx && r->img[j] == r->img[i]) j++;
+        au += (double)r->img[i] * (double)(j - i);
+        if (rle_put(r, r->img[i], (uint64_t)(j - i))) return -1;
+        i = j;
+    }
+    if (r->run && rle_emit(r, r->cur, r->run)) return -1;
+    *area_units = au;
+    return 0;
+}
+
 /* elephant-foot compensation: erode the layer's solid (pixels >= 128) by a
  * (2 rx + 1) x (2 ry + 1) box; pixels that stay keep their value, the rest
  * become 0. In place on the decoded image: each row is eroded along x, then a
@@ -327,17 +355,7 @@ static int bottom_comp(ss_raster *r, double *area_units) {
     size_t npx = (size_t)W * H;
     if (!r->img && !(r->img = malloc(npx))) return -1;
     if (!r->cnt && !(r->cnt = malloc((size_t)W * sizeof *r->cnt))) return -1;
-    /* decode */
-    size_t q = 0, px = 0;
-    while (q < r->nout && px < npx) {
-        uint8_t b0 = r->out[q++]; int t = b0 >> 6;
-        int val = t == 0 ? 0 : t == 3 ? 255 : r->out[q++];
-        int ls = (b0 >> 4) & 3; uint64_t hi = 0;
-        for (int k = 0; k < ls; k++) hi = hi << 8 | r->out[q++];
-        uint64_t n = hi << 4 | (b0 & 15);
-        if (n > npx - px) n = npx - px;
-        memset(r->img + px, val, (size_t)n); px += (size_t)n;
-    }
+    out_decode(r, npx);
     memset(r->cnt, 0, (size_t)W * sizeof *r->cnt);
     uint8_t *keep = malloc((size_t)W);
     if (!keep) return -1;
@@ -366,19 +384,71 @@ static int bottom_comp(ss_raster *r, double *area_units) {
         for (int i = 0; i < W; i++) if (r->cnt[i] < need) out[i] = 0;
     }
     free(keep);
-    /* encode again */
+    return out_encode(r, npx, area_units);
+}
+
+/* exposure matrix: pixel values inside each dimmed area scale by its brightness (rounded). On the encoded layer,
+ * run by run (no image: a copy of the compressed layer only), split at rows and at the areas' column edges */
+static int dim_areas(ss_raster *r, double *area_units) {
+    const ss_params *p = r->p;
+    int W = p->res_x, H = p->res_y;
+    size_t npx = (size_t)W * H, nd = p->ndims;
+    if (nd > 64) nd = 64;
+    int bx0[64], bx1[64], by0[64], by1[64], lv[64];
+    for (size_t k = 0; k < nd; k++) {
+        const double *d = p->dims + 5 * k;
+        double a = d[0] / r->pitch_x, b = d[2] / r->pitch_x, c = d[1] / r->pitch_y, e = d[3] / r->pitch_y;
+        if (p->flip_cols) { double t = W - b; b = W - a; a = t; }
+        if (p->flip_rows) { double t = H - e; e = H - c; c = t; }
+        bx0[k] = (int)floor(a); bx1[k] = (int)ceil(b); by0[k] = (int)floor(c); by1[k] = (int)ceil(e);
+        if (bx0[k] < 0) bx0[k] = 0;
+        if (by0[k] < 0) by0[k] = 0;
+        if (bx1[k] > W) bx1[k] = W;
+        if (by1[k] > H) by1[k] = H;
+        int l = (int)floor(d[4] * 255 + 0.5);
+        lv[k] = l < 0 ? 0 : l > 255 ? 255 : l;
+    }
+    uint8_t *src = malloc(r->nout ? r->nout : 1);
+    if (!src) return -1;
+    size_t ns = r->nout;
+    memcpy(src, r->out, ns);
     r->nout = 0; r->cur = 0; r->run = 0;
     double au = 0;
-    for (size_t i = 0; i < npx; ) {
-        size_t j = i + 1;
-        while (j < npx && r->img[j] == r->img[i]) j++;
-        au += (double)r->img[i] * (double)(j - i);
-        if (rle_put(r, r->img[i], (uint64_t)(j - i))) return -1;
-        i = j;
+    size_t q = 0, px = 0;
+    int rc = -1;
+    while (q < ns && px < npx) {
+        uint8_t b0 = src[q++]; int t = b0 >> 6;
+        int val = t == 0 ? 0 : t == 3 ? 255 : src[q++];
+        int ls = (b0 >> 4) & 3; uint64_t hi = 0;
+        for (int k = 0; k < ls; k++) hi = hi << 8 | src[q++];
+        uint64_t n = hi << 4 | (b0 & 15);
+        if (n > npx - px) n = npx - px;
+        if (val == 0) { if (rle_put(r, 0, n)) goto done; px += (size_t)n; continue; }
+        while (n > 0) {
+            /* the piece of this run in row y from x, up to the row's end or the next area edge */
+            int y = (int)(px / (size_t)W), x = (int)(px % (size_t)W);
+            int end = W;
+            if ((uint64_t)(end - x) > n) end = x + (int)n;
+            int v = val;
+            for (size_t k = 0; k < nd; k++) {
+                if (y < by0[k] || y >= by1[k]) continue;
+                if (x < bx0[k]) { if (bx0[k] < end) end = bx0[k]; continue; }
+                if (x >= bx1[k]) continue;
+                if (bx1[k] < end) end = bx1[k];
+                v = (v * lv[k] + 127) / 255;
+            }
+            uint64_t m = (uint64_t)(end - x);
+            au += (double)v * (double)m;
+            if (rle_put(r, v, m)) goto done;
+            px += (size_t)m; n -= m;
+        }
     }
-    if (r->run && rle_emit(r, r->cur, r->run)) return -1;
+    if (r->run && rle_emit(r, r->cur, r->run)) goto done;
     *area_units = au;
-    return 0;
+    rc = 0;
+done:
+    free(src);
+    return rc;
 }
 
 int ss_raster_layer(ss_raster *r, double z_top, const uint8_t **rle, size_t *len, double *area_mm2, char *err) {
@@ -485,6 +555,9 @@ int ss_raster_layer(ss_raster *r, double z_top, const uint8_t **rle, size_t *len
     if (r->run && rle_emit(r, r->cur, r->run)) goto oom;
     if ((r->comp_rx > 0 || r->comp_ry > 0) && z_top <= p->bottom_layers * p->layer_mm + 1e-9) {
         if (bottom_comp(r, &area_units)) goto oom;
+    }
+    if (p->ndims && z_top > p->dim_from_mm + 1e-9) {
+        if (dim_areas(r, &area_units)) goto oom;
     }
     *rle = r->out; *len = r->nout;
     if (area_mm2) *area_mm2 = area_units / 255.0 * r->pitch_x * r->pitch_y;

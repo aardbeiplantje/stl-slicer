@@ -197,7 +197,7 @@ sub make (%o) {
         resin_ml => 0 + sprintf('%.2f', $st->{volume_mm3} / 1000),
         features => $feat,
         answer => { cantilever_mm => [@CANTILEVER_MM], pin_d_mm => [@PIN_D_MM], hole_d_mm => [@HOLE_D_MM],
-                    slope_deg => [@SLOPE_DEG], island_mm2 => [@ISLAND_MM2], plate => [@PLATE] },
+                    slope_deg => [@SLOPE_DEG], island_mm2 => [@ISLAND_MM2], wall_mm => [@WALL_MM], plate => [@PLATE] },
         island_tip_d_mm => $ISLAND_TIP_D,
     };
     _write_json("$jd/calib.json", $c);
@@ -205,7 +205,199 @@ sub make (%o) {
     return { job => $jd, name => $name, goo => $goo, sha256 => $c->{goo_sha256}, layers => $c->{layers},
              print_time => sprintf('%dh%02dm', int($c->{print_time_s} / 3600), int($c->{print_time_s} % 3600 / 60)),
              resin_ml => $c->{resin_ml}, features => scalar @$feat, report => "$jd/report.html",
-             next => "print $name.goo, photograph the plate from above (rows A to E as in report.html), then give what survived to calibrate --job with --survived" };
+             next => "print $name.goo, photograph the plate from above (rows A to F as in report.html), then give what survived to calibrate --job with --survived" };
+}
+
+# --- the exposure matrix ----------------------------------------------------
+# GOO has one exposure per layer, so the matrix plate dims pixels instead: 8 equal tiles on one base, each printed
+# with its pixels at a brightness from 100 % down to 58 % of the layer exposure, which is set above the resin's so
+# the tiles span about 0.73 to 1.27 times it (the middle tiles are near the resin's). The base and its bottom layers
+# get full light. Pixel brightness is not exactly exposure (the LCD's response and the resin's cure are not
+# linear), so the exposure it gives is an estimate, marked not printed, for the calibration plate to confirm. If the
+# printer ignores pixel brightness, every tile looks the same: that answer says so and the exposure stays.
+# Each tile: walls 0.3/0.4/0.5 mm, pins 0.4/0.6/0.8 mm, holes 0.6/0.8/1.0 mm in a pad, and k dots (its number).
+our @MATRIX_BRIGHT = (1.00, 0.94, 0.88, 0.82, 0.76, 0.70, 0.64, 0.58);
+our $MATRIX_SET = 1 / 0.79;          # the layer exposure, times the resin's: the resin's lies between tiles 4 and 5
+our @MATRIX_RESULT = qw(ok all_same under over adhesion);
+my @MTILE = (18, 30);
+my $MBASE = 2;
+
+sub matrix_plate () {
+    my (@t, @tiles, @cuts);
+    push @t, _box(0, 0, 0, $SIZE[0], $SIZE[1], $MBASE);
+    for my $k (0 .. 7) {
+        my ($col, $row) = ($k % 4, int($k / 4));
+        my ($x0, $y0) = (1 + $col * ($MTILE[0] + 1.6), 1 + (1 - $row) * ($MTILE[1] + 1.5));
+        my $z = $MBASE - 0.5;
+        push @t, _box($x0 + 3 + 5 * $_, $y0 + 3, $z, $x0 + 3 + 5 * $_ + (0.3, 0.4, 0.5)[$_], $y0 + 10, 8) for 0 .. 2;     # walls
+        push @t, _pin($x0 + 4 + 5 * $_, $y0 + 22, (0.4, 0.6, 0.8)[$_] / 2, $z, 8) for 0 .. 2;                            # pins
+        push @t, _box($x0 + 1, $y0 + 13, $z, $x0 + $MTILE[0] - 1, $y0 + 18, 4);                                       # the hole pad
+        push @cuts, [$x0 + 4 + 5 * $_, $y0 + 15.5, -1, $x0 + 4 + 5 * $_, $y0 + 15.5, 5, (0.6, 0.8, 1.0)[$_] / 2] for 0 .. 2;
+        push @t, _pin($x0 + 2 + 1.8 * $_, $y0 + 27, 0.6, $z, $MBASE + 1, 12) for 0 .. $k;                             # its number
+        push @tiles, { id => 'T' . ($k + 1), brightness => $MATRIX_BRIGHT[$k], box => [$x0, $y0, $x0 + $MTILE[0], $y0 + $MTILE[1]] };
+    }
+    return (\@t, \@tiles, \@cuts);
+}
+
+# make_matrix(dir, name, printer, resin, params, created) -> result
+sub make_matrix (%o) {
+    my $p = { %{ $o{params} } };
+    my $name = $o{name} // join('-', 'matrix', $o{resin}, $p->{layer_mm});
+    _refuse("the name must be letters, digits, '.', '_' or '-': $name") unless $name =~ m/\A[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}\z/;
+    _refuse("--dir '$o{dir}' does not exist") unless -d $o{dir};
+    my $jd = "$o{dir}/$name";
+    mkdir $jd or _refuse("cannot make '$jd': $!") unless -d $jd;
+    my ($tris, $tiles, $cuts) = matrix_plate();
+    my $stl = "$jd/matrix.stl";
+    _write_stl($stl, $tris);
+    my $inst = STLSlicer::Plate::plan($p, [{ stl => $stl, copies => 1, rotate => [0, 0, 0] }],
+        info => sub ($s, $rot) { STLSlicer::mesh_info($s, $rot) });
+    my $in = $inst->[0];
+    my $resin_s = $p->{exposure_s};
+    $p->{exposure_s} = 0 + sprintf('%.2f', $resin_s * $MATRIX_SET);
+    $p->{created} = $o{created};
+    $p->{dim_from_mm} = $MBASE;
+    $_->{exposure_s} = 0 + sprintf('%.2f', $p->{exposure_s} * $_->{brightness}) for @$tiles;
+    my $goo = "$jd/$name.goo";
+    my $st = STLSlicer::_slice_parts($goo, $p, [{ stl => $stl, cuts => $cuts, place => { at_x => $in->{at}[0], at_y => $in->{at}[1], z_mm => $in->{z_mm} },
+                                                  dims => [map { [@{ $_->{box} }, $_->{brightness}] } @$tiles] }]);
+    my $c = {
+        kind => 'matrix', version => 1, name => $name, engine => $STLSlicer::VERSION, created => $o{created},
+        printer => $o{printer}, resin => $o{resin}, layer_mm => 0 + $p->{layer_mm},
+        resin_exposure_s => 0 + $resin_s, exposure_s => $p->{exposure_s}, bottom_exposure_s => 0 + $p->{bottom_exposure_s},
+        exposure_source => $o{params}{exposure_source},
+        at => [map { 0 + sprintf('%.4f', $_) } @{ $in->{at} }], size_mm => [@SIZE],
+        stl_sha256 => _sha256_file($stl), goo_sha256 => _sha256_file($goo),
+        layers => $st->{layers}, print_time_s => int($st->{print_time_s} + 0.5), resin_ml => 0 + sprintf('%.2f', $st->{volume_mm3} / 1000),
+        tiles => $tiles, answer => { tile => [map { $_->{id} } @$tiles], plate => [@MATRIX_RESULT] },
+    };
+    _write_json("$jd/calib.json", $c);
+    matrix_report("$jd/report.html", $c);
+    return { job => $jd, name => $name, goo => $goo, sha256 => $c->{goo_sha256}, layers => $c->{layers},
+             print_time => sprintf('%dh%02dm', int($c->{print_time_s} / 3600), int($c->{print_time_s} % 3600 / 60)),
+             resin_ml => $c->{resin_ml}, tiles => scalar @$tiles, exposure_s => $c->{exposure_s}, report => "$jd/report.html",
+             next => "print $name.goo, photograph the tiles from above (T1 top left, as in report.html), then give the best tile to calibrate --job with --survived" };
+}
+
+sub matrix_svg ($c) {
+    my $k = 10;
+    my ($W, $H) = map { $_ * $k } @{ $c->{size_mm} }[0, 1];
+    my $y = sub ($mm) { $H - $mm * $k };
+    my @s = (qq{<svg xmlns="http://www.w3.org/2000/svg" viewBox="-10 -10 } . ($W + 20) . ' ' . ($H + 20) . qq{" width="} . ($W + 20) . qq{">},
+             qq{<rect x="0" y="0" width="$W" height="$H" fill="#ddd" stroke="#555"/>});
+    for my $t (@{ $c->{tiles} }) {
+        my ($x0, $y0, $x1, $y1) = @{ $t->{box} };
+        my $g = int(80 + 150 * (1 - $t->{brightness}) / 0.42);
+        push @s, sprintf('<rect x="%.0f" y="%.0f" width="%.0f" height="%.0f" fill="rgb(%d,%d,%d)" stroke="#555"/>', $x0 * $k, $y->($y1), ($x1 - $x0) * $k, ($y1 - $y0) * $k, $g, $g, $g);
+        push @s, sprintf('<text x="%.0f" y="%.0f" font-size="22" fill="#fff">%s</text>', ($x0 + 2) * $k, $y->($y1 - 7), $t->{id});
+        push @s, sprintf('<text x="%.0f" y="%.0f" font-size="14" fill="#fff">%.0f%% = %.2f s</text>', ($x0 + 2) * $k, $y->($y1 - 10), 100 * $t->{brightness}, $t->{exposure_s});
+    }
+    push @s, '</svg>';
+    return join("\n", @s);
+}
+
+sub matrix_report ($path, $c, $applied = undef) {
+    my $rows = join '', map { sprintf '<tr><td>%s</td><td>%.0f %%</td><td>%.2f s</td></tr>', _esc($_->{id}), 100 * $_->{brightness}, $_->{exposure_s} } @{ $c->{tiles} };
+    my $done = !$applied ? '' : '<h2>Applied</h2><ul>' . join('', map { '<li>' . _esc($_) . '</li>' } @{ $applied->{changes} }) . '</ul>'
+              . ($applied->{notes} ne '' ? '<p><b>Model notes</b> (its reading of the photo): ' . _esc($applied->{notes}) . '</p>' : '');
+    my $html = <<"HTML";
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Exposure matrix @{[ _esc($c->{name}) ]}</title>
+<style>body{font-family:sans-serif;max-width:900px;margin:1em auto}table{border-collapse:collapse}td,th{border:1px solid #ccc;padding:2px 8px}</style></head><body>
+<h1>Exposure matrix: @{[ _esc($c->{resin}) ]} at @{[ _esc($c->{layer_mm}) ]} mm on @{[ _esc($c->{printer}) ]}</h1>
+<p>The resin's exposure is @{[ _esc($c->{resin_exposure_s}) ]} s. This plate prints at @{[ _esc($c->{exposure_s}) ]} s per layer and dims each tile's
+pixels, so the tiles get about @{[ _esc($c->{tiles}[-1]{exposure_s}) ]} to @{[ _esc($c->{tiles}[0]{exposure_s}) ]} s.
+Pixel brightness is not exactly exposure: the result is an estimate that the calibration plate then confirms.
+@{[ _esc($c->{layers}) ]} layers, about @{[ sprintf('%dh%02dm', int($c->{print_time_s} / 3600), int($c->{print_time_s} % 3600 / 60)) ]}, @{[ _esc($c->{resin_ml}) ]} ml.</p>
+<h2>What to check</h2>
+<p>Each tile has three walls (0.3, 0.4, 0.5 mm), three pins (0.4, 0.6, 0.8 mm), three holes in a pad (0.6, 0.8, 1.0 mm) and as many dots as its number.
+Take one photo from straight above, the dots at the top as in the drawing. The best tile: every wall and pin whole and straight, every hole open,
+edges crisp (not bloated). Too little light shows as broken or missing walls and pins; too much as closed holes and thick, merged walls.</p>
+<ul><li><b>ok</b> with <code>tile</code>: the best tile (between two, the one with less light).</li>
+<li><b>all_same</b>: the tiles look the same (the printer ignores pixel brightness); the exposure is not changed.</li>
+<li><b>under</b> / <b>over</b>: even T1 is under-exposed, or even T8 is over-exposed; <b>adhesion</b>: the base did not stick.</li></ul>
+@{[ matrix_svg($c) ]}
+<h2>Tiles</h2><table><tr><th>tile</th><th>brightness</th><th>about</th></tr>$rows</table>
+$done
+</body></html>
+HTML
+    open my $fh, '>:raw', $path or _refuse("cannot write '$path': $!");
+    print $fh $html; close $fh or _refuse("cannot write '$path': $!");
+}
+
+sub _apply_matrix (%o) {
+    my $jd = $o{job};
+    my $c = $o{calib};
+    my $s = $o{survived};
+    _refuse('survived must be an object: {"tile":"T5","plate":"ok","notes":"..."}') unless ref $s eq 'HASH';
+    my %known = map { $_ => 1 } qw(tile plate notes);
+    my @bad = grep { !$known{$_} } sort keys %$s;
+    _refuse("survived: unknown key '$bad[0]' (an exposure matrix takes tile, plate, notes)", [sort keys %known]) if @bad;
+    my $plate = $s->{plate} // _refuse('survived: plate is missing', [@MATRIX_RESULT]);
+    _refuse("survived: plate '$plate' is not one of " . join(', ', @MATRIX_RESULT), [@MATRIX_RESULT]) unless grep { $_ eq $plate } @MATRIX_RESULT;
+    my $notes = defined $s->{notes} ? "$s->{notes}" : '';
+    _refuse('survived: notes are too long (at most 2000 characters)') if length $notes > 2000;
+    my @ids = map { $_->{id} } @{ $c->{tiles} };
+    my $tile;
+    if ($plate eq 'ok') {
+        _refuse('survived: tile is missing (the best tile)', [@ids]) unless defined $s->{tile};
+        ($tile) = grep { $_->{id} eq $s->{tile} } @{ $c->{tiles} };
+        _refuse("survived: tile '$s->{tile}' is not on the plate", [@ids]) unless $tile;
+    } elsif (defined $s->{tile}) {
+        _refuse("survived: a tile is only given with plate ok", ['ok']);
+    }
+    my $prof = $o{profiles};
+    my $rs = $prof->resin($c->{resin});
+    my $fam = $rs->{families}{ $c->{printer} } // _refuse("resin '$c->{resin}' has no settings for '$c->{printer}' any more");
+    my ($key) = grep { abs($_ - $c->{layer_mm}) < 1e-6 } keys %{ $fam->{layers} // {} };
+    _refuse("resin '$c->{resin}' has no $c->{layer_mm} mm layer any more") unless defined $key;
+    my $L = $fam->{layers}{$key};
+    _refuse("the resin's exposure changed since this plate was made ($L->{exposure_s} s, the plate was made for $c->{resin_exposure_s} s): make a new matrix",
+            ["calibrate --matrix --printer $c->{printer} --resin $c->{resin} --layer $c->{layer_mm}"]) if abs($L->{exposure_s} - $c->{resin_exposure_s}) > 1e-9;
+    my $date = $o{date} // strftime('%Y-%m-%d', gmtime);
+    my (@changes, @warn);
+    my %rec = (date => $date, plate => $c->{name}, kind => 'matrix', goo_sha256 => $c->{goo_sha256}, layer_mm => 0 + $c->{layer_mm},
+               printer => $c->{printer}, exposure_s => 0 + $c->{resin_exposure_s}, result => $plate, ($tile ? (tile => $tile->{id}) : ()),
+               ($notes ne '' ? (notes => $notes) : ()));
+    my $e = $L->{exposure_s};
+    if ($plate eq 'ok') {
+        my $ne = 0 + sprintf('%.1f', $tile->{exposure_s});
+        $L->{exposure_s} = $ne;
+        $L->{calibrated} = sprintf('from exposure matrix %s tile %s (%.0f %% brightness, an estimate, %s), not printed yet', $c->{name}, $tile->{id}, 100 * $tile->{brightness}, $date);
+        push @changes, sprintf('exposure at %s mm %s -> %s s (tile %s, %.0f %% of %s s)', $c->{layer_mm}, $e, $ne, $tile->{id}, 100 * $tile->{brightness}, $c->{exposure_s});
+        push @warn, "the edge tile $tile->{id} was best: the right exposure may lie beyond the matrix; make a new matrix" if $tile->{id} eq $ids[0] || $tile->{id} eq $ids[-1];
+        push @warn, 'print the calibration plate (calibrate) with the new exposure to confirm it';
+    } elsif ($plate eq 'all_same') {
+        push @changes, 'exposure unchanged: the tiles look the same, so the printer ignores pixel brightness (use the calibration plate and its under/over steps)';
+        $rs->{support_model}{pixel_dimming} = JSON::PP::false;
+    } elsif ($plate eq 'adhesion') {
+        my $b = $fam->{bottom}{exposure_s};
+        my $nb = 0 + sprintf('%.1f', $b * 1.25);
+        $fam->{bottom}{exposure_s} = $nb;
+        push @changes, "bottom exposure $b -> $nb s (the base did not stick)";
+        push @warn, 'print a new matrix';
+    } else {
+        my $t = $plate eq 'under' ? $c->{tiles}[0] : $c->{tiles}[-1];
+        my $ne = 0 + sprintf('%.1f', $plate eq 'under' ? $t->{exposure_s} * 1.15 : $t->{exposure_s} * 0.87);
+        $L->{exposure_s} = $ne;
+        $L->{calibrated} = "adjusted after exposure matrix $c->{name} ($plate, $date), not printed yet";
+        push @changes, "exposure at $c->{layer_mm} mm $e -> $ne s (even $t->{id} was " . ($plate eq 'under' ? 'under' : 'over') . '-exposed)';
+        push @warn, 'print a new matrix with the changed exposure';
+    }
+    push @{ $rs->{calibration} }, \%rec;
+    my $np = eval { $prof->_params_with($c->{printer}, $rs, $c->{layer_mm}) } or do {
+        my $err = $@; _refuse('the calibrated profile does not work: ' . (ref $err ? $err->{reason} : $err));
+    };
+    push @warn, STLSlicer::Profile::datasheet_warnings($np);
+    my $path = $prof->save_resin($c->{resin}, $rs);
+    $c->{applied} = { %rec, changes => \@changes, warnings => \@warn, profile => $path };
+    _write_json("$jd/calib.json", $c);
+    matrix_report("$jd/report.html", $c, { changes => \@changes, notes => $notes });
+    return { job => $jd, resin => $c->{resin}, profile => $path, result => $plate, changes => \@changes, warnings => \@warn,
+             report => "$jd/report.html",
+             next => $plate eq 'ok' ? "print the calibration plate: calibrate --printer $c->{printer} --resin $c->{resin} --layer $c->{layer_mm}"
+                   : $plate eq 'all_same' ? "use the calibration plate: calibrate --printer $c->{printer} --resin $c->{resin} --layer $c->{layer_mm}"
+                   : "make and print a new matrix: calibrate --matrix --printer $c->{printer} --resin $c->{resin} --layer $c->{layer_mm}" };
 }
 
 # --- the report: a drawing with every feature labelled -----------------------
@@ -308,6 +500,7 @@ sub _pick ($what, $v, $list) {
 sub apply (%o) {
     my $jd = $o{job};
     my $c = _read_json("$jd/calib.json");
+    return _apply_matrix(%o, calib => $c) if ($c->{kind} // '') eq 'matrix';
     my $ver = $c->{version} // 0;
     _refuse("calib.json version $ver is not supported") unless $ver >= 1 && $ver <= 3;
     my $s = $o{survived};

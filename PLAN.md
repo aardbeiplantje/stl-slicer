@@ -822,9 +822,16 @@ general VLMs.
    `slice_calibrate`. v2 (2026-12-24): ramps 10–45° (the shallowest
    overhang) and islands of 4–144 mm² on one tip (tip area per area held).
    v3 (2026-12-24): walls of 0.2–1.2 mm (`wall_mm` → `support_model.wall_min_mm`,
-   the limit of the thin-wall risk).
-   Open: an exposure matrix (per-layer exposure bands or grey
-   levels), hole compensation and the measured elephant foot (the compensation
+   the limit of the thin-wall risk). **Exposure matrix (2026-12-24)**:
+   `calibrate --matrix`, 8 tiles (walls, pins, holes, a dot count) whose
+   pixels are dimmed from 100 % to 58 % of a layer exposure set to 1/0.79 of
+   the resin's (`ss_params.dims`, applied run by run on the encoded layer,
+   above the base); `--survived '{"tile":"T4","plate":"ok"}'` sets the
+   exposure to that tile's, marked an estimate (pixel brightness is not
+   exactly exposure) for the calibration plate to confirm; `all_same` records
+   that the printer ignores pixel brightness (unknown for the Saturn 4 until
+   printed), `under`/`over` move past the end tiles.
+   Open: hole compensation and the measured elephant foot (the compensation
    itself is built: `bottom.xy_comp_mm`), a per-release plate
    (Ultra tilt), arms at several angles (the ramps cover the angle for now). Built since: `hole_min_d_mm` warns about designed openings
    that may close.

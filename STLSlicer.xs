@@ -134,6 +134,29 @@ static int get_cuts(pTHX_ SV *sv, const double *t, double **buf, size_t *n, char
     return 0;
 }
 
+/* a list of dimmed areas ([x0, y0, x1, y1, brightness] each) moved by t in x and y, appended to *buf */
+static int get_dims(pTHX_ SV *sv, const double *t, double **buf, size_t *n, char *err) {
+    if (!sv || !SvOK(sv)) return 0;
+    if (!SvROK(sv) || SvTYPE(SvRV(sv)) != SVt_PVAV) { snprintf(err, SS_ERRLEN, "dims must be a list"); return -1; }
+    AV *a = (AV *)SvRV(sv);
+    SSize_t k = av_len(a) + 1;
+    if (k <= 0) return 0;
+    double *nb = realloc(*buf, (*n + (size_t)k) * 5 * sizeof *nb);
+    if (!nb) { snprintf(err, SS_ERRLEN, "out of memory"); return -1; }
+    *buf = nb;
+    for (SSize_t i = 0; i < k; i++) {
+        SV **e = av_fetch(a, i, 0);
+        if (!e || !SvROK(*e) || SvTYPE(SvRV(*e)) != SVt_PVAV || av_len((AV *)SvRV(*e)) != 4) { snprintf(err, SS_ERRLEN, "a dimmed area must have 5 numbers"); return -1; }
+        AV *c = (AV *)SvRV(*e);
+        double *d = nb + (*n + (size_t)i) * 5;
+        for (int j = 0; j < 5; j++) { SV **x = av_fetch(c, j, 0); d[j] = x ? SvNV(*x) : 0; }
+        if (d[4] < 0 || d[4] > 1) { snprintf(err, SS_ERRLEN, "a dimmed area's brightness must be 0..1"); return -1; }
+        if (t) { d[0] += t[0]; d[2] += t[0]; d[1] += t[1]; d[3] += t[1]; }
+    }
+    *n += (size_t)k;
+    return 0;
+}
+
 static HV *stats_hv(pTHX_ const ss_stats *st, const ss_mesh *m) {
     HV *r = newHV();
     hv_stores(r, "layers", newSVuv(st->layers));
@@ -263,7 +286,7 @@ _slice_parts(out, params, parts)
      * as one set (non-zero winding = union). Returns the stats plus per-part
      * placed bounds in "parts". */
     char err[SS_ERRLEN]; ss_params p; ss_stats st; ss_mesh all;
-    double *cuts = NULL; size_t ncuts = 0;
+    double *cuts = NULL; size_t ncuts = 0; double *dims = NULL; size_t ndims = 0;
     memset(&all, 0, sizeof all);
     to_params(aTHX_ params, &p);
     SSize_t n = av_len(parts) + 1;
@@ -277,11 +300,12 @@ _slice_parts(out, params, parts)
         if (!stl || !SvOK(*stl)) { ss_mesh_free(&all); SvREFCNT_dec((SV *)pb); croak("part %ld has no stl\n", (long)i); }
         ss_mesh m; double moved[3];
         memset(&m, 0, sizeof m);
-        SV **cs = hv_fetchs(ph, "cuts", 0);
+        SV **cs = hv_fetchs(ph, "cuts", 0), **ds = hv_fetchs(ph, "dims", 0);
         if (load_placed(aTHX_ SvPV_nolen(*stl), h_hash(aTHX_ ph, "place"), &p, &m, moved, err)
-            || ss_mesh_append(&all, &m, err) || get_cuts(aTHX_ cs ? *cs : NULL, moved, &cuts, &ncuts, err)) {
+            || ss_mesh_append(&all, &m, err) || get_cuts(aTHX_ cs ? *cs : NULL, moved, &cuts, &ncuts, err)
+            || get_dims(aTHX_ ds ? *ds : NULL, moved, &dims, &ndims, err)) {
             if (m.v) ss_mesh_free(&m);
-            ss_mesh_free(&all); free(cuts); SvREFCNT_dec((SV *)pb); croak("%s\n", err);
+            ss_mesh_free(&all); free(cuts); free(dims); SvREFCNT_dec((SV *)pb); croak("%s\n", err);
         }
         HV *b = newHV();
         hv_stores(b, "min", vec3(aTHX_ m.min));
@@ -290,9 +314,10 @@ _slice_parts(out, params, parts)
         ss_mesh_free(&m);
     }
     p.cuts = cuts; p.ncuts = ncuts;
+    p.dims = dims; p.ndims = ndims; p.dim_from_mm = h_num(aTHX_ params, "dim_from_mm", 0);
     int rc = ss_slice_goo(&all, &p, out, &st, err);
     HV *r = rc == 0 ? stats_hv(aTHX_ &st, &all) : NULL;
-    ss_mesh_free(&all); free(cuts);
+    ss_mesh_free(&all); free(cuts); free(dims);
     if (rc) { SvREFCNT_dec((SV *)pb); croak("%s\n", err); }
     hv_stores(r, "parts", newRV_noinc((SV *)pb));
     RETVAL = newRV_noinc((SV *)r);
