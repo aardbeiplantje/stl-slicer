@@ -122,6 +122,7 @@ sub cmd_slice (@args) {
     my %analysis;
     my $inst = with_refusal(sub { STLSlicer::Plate::plan($p, $parts, gap_mm => $gap,
         info => sub ($stl, $rot) { STLSlicer::mesh_info($stl, $rot) },
+        footprint => sub ($stl, $rot, $cell) { STLSlicer::mesh_footprint($stl, $rot, $cell) },
         orient => sub ($stl, $want, $cosmetic) { STLSlicer::Orient::pick($analysis{$stl} //= STLSlicer::Orient::analyse($stl, $p), $want, cosmetic => $cosmetic) }) });
     # risks of each part as placed (from the analysis when it was oriented)
     my %judged;

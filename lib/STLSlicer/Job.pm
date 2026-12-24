@@ -270,7 +270,8 @@ sub plan (%o) {
     } 0 .. $#parts;
     my @cos_sides = map { delete $_->{cosmetic_sides} } @parts;
     my $inst = STLSlicer::Plate::plan($p, \@parts, gap_mm => $ch->{gap_mm},
-        info => sub ($stl, $rot) { STLSlicer::mesh_info($stl, $rot) });
+        info => sub ($stl, $rot) { STLSlicer::mesh_info($stl, $rot) },
+        footprint => sub ($stl, $rot, $cell) { STLSlicer::mesh_footprint($stl, $rot, $cell) });
 
     # verify: every placed part as oriented (and supported)
     my (@vparts, @problems, @risks);

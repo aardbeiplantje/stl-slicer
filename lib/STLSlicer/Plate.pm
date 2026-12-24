@@ -3,9 +3,12 @@ package STLSlicer::Plate;
 # lay them out on the plate and check that they do not collide. All decisions
 # here are deterministic: the same parts in the same order give the same plate.
 #
-# M1b checks collisions with the placed bounding boxes plus the gap, which is
-# conservative (shapes that nest are kept apart). An exact footprint check
-# could come later; supported parts are laid out by their raft's bounding box.
+# With a footprint callback, collisions are checked on each part's real xy
+# footprint (its projection rasterized on a 0.5 mm grid, conservatively, and
+# the placed ones grown by the gap), so shapes that nest (an L beside an L, a
+# small part inside a ring's bounding box) pack closer. Without one, the
+# bounding boxes plus the gap are compared. Supported parts carry their raft
+# in their footprint.
 use v5.36;
 use JSON::PP ();
 use File::Basename qw(dirname);
@@ -18,6 +21,77 @@ my %PART_KEYS = map { $_ => 1 } qw(stl copies rotate orient cosmetic at z name);
 my %SCENE_KEYS = map { $_ => 1 } qw(parts gap_mm);
 
 sub _refuse ($reason, $options = undef) { die { reason => $reason, (defined $options ? (options => $options) : ()) } }
+
+our $CELL_MM = 0.5;
+
+# footprint helpers: a mask is { w, h, rows => [ [x0, bytes], ... ] } (one
+# entry per row, undef for an empty row; bytes "\1" = covered, from x0)
+sub _mask ($fp) {
+    my ($w, $h) = @$fp{qw(w h)};
+    my @rows;
+    for my $y (0 .. $h - 1) {
+        my $r = substr($fp->{mask}, $y * $w, $w);
+        my $a = index($r, "\1");
+        if ($a < 0) { push @rows, undef; next }
+        my $b = rindex($r, "\1");
+        push @rows, [$a, substr($r, $a, $b - $a + 1)];
+    }
+    return { w => $w, h => $h, rows => \@rows };
+}
+
+# grow a mask by a disc of radius $R cells; the result is offset by -ceil(R)
+sub _grow ($m, $R) {
+    my $r = int($R); $r++ if $r < $R;
+    my ($w, $h) = ($m->{w} + 2 * $r, $m->{h} + 2 * $r);
+    my @out = map { "\0" x $w } 1 .. $h;
+    my %hw = map { my $dy = $_; my $q = $R * $R - $dy * $dy; ($dy => ($q < 0 ? -1 : int(sqrt($q) + 1e-9))) } -$r .. $r;
+    for my $y (0 .. $m->{h} - 1) {
+        my $row = $m->{rows}[$y] or next;
+        my ($x0, $bytes) = @$row;
+        my %wide;   # this row widened by k on each side
+        for my $dy (-$r .. $r) {
+            my $k = $hw{$dy}; next if $k < 0;
+            my $wb = $wide{$k} //= do {
+                my $o = "\0" x (length($bytes) + 2 * $k);
+                substr($o, $_, length $bytes) |.= $bytes for 0 .. 2 * $k;
+                $o;
+            };
+            substr($out[$y + $r + $dy], $x0 + $r - $k, length $wb) |.= $wb;
+        }
+    }
+    my @rows = map { my $a = index($_, "\1"); $a < 0 ? undef : [$a, substr($_, $a, rindex($_, "\1") - $a + 1)] } @out;
+    return { w => $w, h => $h, rows => \@rows, off => $r };
+}
+
+# does mask $m at cell (ox, oy) touch anything in the plate grid?
+sub _hits ($g, $m, $ox, $oy) {
+    my ($GW, $GH) = @$g{qw(w h)};
+    for my $y (0 .. $m->{h} - 1) {
+        my $row = $m->{rows}[$y] or next;
+        my $gy = $oy + $y; next if $gy < 0 || $gy >= $GH;
+        my ($x0, $bytes) = @$row;
+        my ($a, $len) = ($ox + $x0, length $bytes);
+        if ($a < 0) { $bytes = substr($bytes, -$a); $len += $a; $a = 0 }
+        $len = $GW - $a if $a + $len > $GW;
+        next if $len <= 0;
+        return 1 if (substr($g->{rows}[$gy], $a, $len) &. substr($bytes, 0, $len)) =~ tr/\1//;
+    }
+    return 0;
+}
+
+sub _stamp ($g, $m, $ox, $oy) {
+    my ($GW, $GH) = @$g{qw(w h)};
+    for my $y (0 .. $m->{h} - 1) {
+        my $row = $m->{rows}[$y] or next;
+        my $gy = $oy + $y; next if $gy < 0 || $gy >= $GH;
+        my ($x0, $bytes) = @$row;
+        my ($a, $len) = ($ox + $x0, length $bytes);
+        if ($a < 0) { $bytes = substr($bytes, -$a); $len += $a; $a = 0 }
+        $len = $GW - $a if $a + $len > $GW;
+        next if $len <= 0;
+        substr($g->{rows}[$gy], $a, $len) |.= substr($bytes, 0, $len);
+    }
+}
 
 sub _num ($v) { defined $v && !ref $v && $v =~ m/\A-?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?\z/ }
 
@@ -62,6 +136,8 @@ sub read_scene ($path) {
 #   params: engine params (size_x, size_y, size_z)
 #   parts:  [ { stl, copies, rotate, at, z, name } ]
 #   info:   sub ($stl, $rotation) -> { min, max, volume_mm3, triangles }
+#   footprint: sub ($stl, $rotation) -> { w, h, cell_mm, min, mask } (optional;
+#           STLSlicer::mesh_footprint): compare real footprints, not boxes
 #   orient: sub ($stl, 'auto'|'cN', $cosmetic) -> chosen candidate { id, rotate, ... } (dies to refuse)
 # Returns [ { part => index, copy => k, stl, name, rotate, rotation, size,
 #             place => { at_x, at_y, z_mm, rotation }, volume_mm3, fixed } ]
@@ -104,6 +180,7 @@ sub plan ($params, $parts, %o) {
         my $matrix = $is_rot ? rotation_matrix($rot) : undef;
         my $key = join ',', $stl, @$rot;
         my $mi = $cache{$key} //= $info->($stl, $matrix);
+        my $fp = $o{footprint} ? ($cache{"fp:$key"} //= _mask($o{footprint}->($stl, $matrix, $CELL_MM))) : undef;
         my @size = map { $mi->{max}[$_] - $mi->{min}[$_] } 0 .. 2;
         if ($size[0] > $PX || $size[1] > $PY || $size[2] + $z > $PZ) {
             _refuse(sprintf("part $i ('%s') is %.1f x %.1f x %.1f mm%s; the platform is %.2f x %.2f x %.0f mm (parts are not rotated or scaled automatically)",
@@ -111,7 +188,7 @@ sub plan ($params, $parts, %o) {
         }
         for my $k (1 .. $copies) {
             push @inst, { part => $i, copy => $k, stl => $stl, name => $p->{name}, rotate => [map { $_ + 0 } @$rot],
-                          rotation => $matrix, size => \@size, z_mm => $z + 0, volume_mm3 => $mi->{volume_mm3},
+                          rotation => $matrix, size => \@size, (defined $fp ? (fp => $fp, fp_key => $key) : ()), z_mm => $z + 0, volume_mm3 => $mi->{volume_mm3},
                           triangles => $mi->{triangles}, (defined $orient ? (orient => $orient) : ()),
                           (defined $at ? (at => [map { $_ + 0 } @$at], fixed => 1) : ()) };
         }
@@ -121,6 +198,26 @@ sub plan ($params, $parts, %o) {
     my $inside = sub ($b) { $b->[0] >= -1e-9 && $b->[1] >= -1e-9 && $b->[2] <= $PX + 1e-9 && $b->[3] <= $PY + 1e-9 };
     my $clear = sub ($a, $b) { $a->[2] + $gap <= $b->[0] + 1e-9 || $b->[2] + $gap <= $a->[0] + 1e-9
                             || $a->[3] + $gap <= $b->[1] + 1e-9 || $b->[3] + $gap <= $a->[1] + 1e-9 };
+    # footprints: the plate grid holds the placed parts grown by the gap (plus
+    # the cells a conservative raster can be off by: sqrt 2, and one more for a
+    # part off the grid, whose position is rounded to it)
+    my $use_fp = $o{footprint} ? 1 : 0;
+    my ($grid, %grown);
+    if ($use_fp) {
+        my ($GW, $GH) = (int($PX / $CELL_MM) + 1, int($PY / $CELL_MM) + 1);
+        $grid = { w => $GW, h => $GH, rows => [map { "\0" x $GW } 1 .. $GH] };
+    }
+    my $cell_of = sub ($in, $x, $y) { (floor(($x - $in->{size}[0] / 2) / $CELL_MM + 0.5), floor(($y - $in->{size}[1] / 2) / $CELL_MM + 0.5)) };
+    my $put = sub ($in, $x, $y, $off_grid) {
+        return unless $use_fp;
+        my $gm = $grown{"$in->{fp_key}:$off_grid"} //= _grow($in->{fp}, $gap / $CELL_MM + sqrt(2) + ($off_grid ? 1 : 0));
+        my ($ox, $oy) = $cell_of->($in, $x, $y);
+        _stamp($grid, $gm, $ox - $gm->{off}, $oy - $gm->{off});
+    };
+    my $free = sub ($in, $x, $y) {
+        my ($ox, $oy) = $cell_of->($in, $x, $y);
+        return !_hits($grid, $in->{fp}, $ox, $oy);
+    };
     my $label = sub ($in) { sprintf("part %d%s", $in->{part}, ($in->{copy} > 1 || grep({ $_->{part} == $in->{part} && $_->{copy} > 1 } @inst)) ? " copy $in->{copy}" : '') };
 
     # fixed parts first: inside the plate and clear of each other
@@ -131,38 +228,77 @@ sub plan ($params, $parts, %o) {
             $label->($in), @{ $in->{at} }, $b->[0], $b->[2], $b->[1], $b->[3], $PX, $PY)) unless $inside->($b);
         for my $o (@placed) {
             next if $clear->($b, $o->{box});
-            _refuse(sprintf("%s at (%.2f, %.2f) is closer than the %.1f mm gap to %s (bounding boxes are compared); move one, or leave 'at' out to place it automatically",
-                $label->($in), @{ $in->{at} }, $gap, $label->($o)));
+            next if $use_fp && do { my $g1 = { w => $grid->{w}, h => $grid->{h}, rows => [map { "\0" x $grid->{w} } 1 .. $grid->{h}] };
+                                    my $gm = $grown{"$o->{fp_key}:1"} //= _grow($o->{fp}, $gap / $CELL_MM + sqrt(2) + 1);
+                                    my ($ox, $oy) = $cell_of->($o, @{ $o->{at} });
+                                    _stamp($g1, $gm, $ox - $gm->{off}, $oy - $gm->{off});
+                                    my ($nx, $ny) = $cell_of->($in, @{ $in->{at} });
+                                    !_hits($g1, $in->{fp}, $nx, $ny) };
+            _refuse(sprintf("%s at (%.2f, %.2f) is closer than the %.1f mm gap to %s (%s are compared); move one, or leave 'at' out to place it automatically",
+                $label->($in), @{ $in->{at} }, $gap, $label->($o), $use_fp ? 'footprints' : 'bounding boxes'));
         }
         $in->{box} = $b; push @placed, $in;
+        $put->($in, @{ $in->{at} }, 1);
     }
 
-    # automatic parts: the free spot nearest the plate centre, 1 mm steps,
-    # biggest footprint first (stable by list order)
+    # automatic parts, biggest footprint first (stable by list order): the
+    # free spot nearest the plate centre, 1 mm steps. If that leaves a part
+    # without room, lay them out again in rows from the plate's corner, which
+    # packs closer (nested footprints in particular); the group is centred
+    # afterwards either way.
     my @auto = sort { $b->{size}[0] * $b->{size}[1] <=> $a->{size}[0] * $a->{size}[1] || $a->{part} <=> $b->{part} || $a->{copy} <=> $b->{copy} }
                grep { !$_->{fixed} } @inst;
     if (@auto) {
         my ($cx, $cy) = ($PX / 2, $PY / 2);
         my ($nx, $ny) = (floor($cx), floor($cy));
         # nearest first; on a tie prefer staying in the row (the plate is wide)
-        my @cand = sort { $a->[2] <=> $b->[2] || abs($a->[1]) <=> abs($b->[1]) || $a->[0] <=> $b->[0] || $a->[1] <=> $b->[1] }
+        my @near = map { [$cx + $_->[0], $cy + $_->[1]] }
+                   sort { $a->[2] <=> $b->[2] || abs($a->[1]) <=> abs($b->[1]) || $a->[0] <=> $b->[0] || $a->[1] <=> $b->[1] }
                    map { my $dx = $_; map { [$dx, $_, $dx * $dx + $_ * $_] } -$ny .. $ny } -$nx .. $nx;
-        my $n_ok = 0;
-        for my $in (@auto) {
-            my $found;
-            for my $c (@cand) {
-                my $b = $box->($in, $cx + $c->[0], $cy + $c->[1]);
-                next unless $inside->($b);
-                next if grep { !$clear->($b, $_->{box}) } @placed;
-                $found = $b; last;
+        my $rows = sub ($in) {
+            my ($sx, $sy) = @{ $in->{size} }[0, 1];
+            map { my $y = $_ + $sy / 2; map { [$_ + $sx / 2, $y] } 0 .. floor($PX - $sx + 1e-9) } 0 .. floor($PY - $sy + 1e-9);
+        };
+        my @fixed = @placed;
+        my $grid0 = $use_fp ? [@{ $grid->{rows} }] : undef;
+        my $place = sub ($cands) {
+            @placed = @fixed;
+            $grid->{rows} = [@$grid0] if $use_fp;
+            for my $in (@auto) {
+                my ($found, $snapped);
+                for my $c (ref $cands eq 'CODE' ? $cands->($in) : @$cands) {
+                    my ($x, $y) = @$c;
+                    my $b = $box->($in, $x, $y);
+                    next unless $inside->($b);
+                    if (grep { !$clear->($b, $_->{box}) } @placed) {
+                        next unless $use_fp;
+                        # boxes too close: compare footprints, with the part
+                        # moved onto the grid so its mask lands where it is tested
+                        my ($ox, $oy) = $cell_of->($in, $x, $y);
+                        ($x, $y) = ($ox * $CELL_MM + $in->{size}[0] / 2, $oy * $CELL_MM + $in->{size}[1] / 2);
+                        $b = $box->($in, $x, $y);
+                        next unless $inside->($b) && $free->($in, $x, $y);
+                        $snapped = 1;
+                    }
+                    $found = $b; last;
+                }
+                return $in unless $found;
+                $in->{box} = $found; $in->{at} = [($found->[0] + $found->[2]) / 2, ($found->[1] + $found->[3]) / 2];
+                push @placed, $in;
+                $put->($in, @{ $in->{at} }, $snapped ? 0 : 1);
             }
-            unless ($found) {
+            return undef;
+        };
+        my $fail = $place->(\@near);
+        if ($fail) {
+            my $n1 = @placed;
+            my $fail2 = $place->($rows);
+            if ($fail2) {
+                my ($in, $n) = $n1 >= @placed ? ($fail, $n1) : ($fail2, scalar @placed);
                 _refuse(sprintf("the parts do not fit on the platform with a %.1f mm gap: %d of %d placed, %s (%.1f x %.1f mm) has no room",
-                    $gap, scalar(@placed), scalar(@inst), $label->($in), @{ $in->{size} }[0, 1]),
+                    $gap, $n, scalar(@inst), $label->($in), @{ $in->{size} }[0, 1]),
                     ["fewer copies", "a smaller gap (--gap)", "rotate parts about z"]);
             }
-            $in->{box} = $found; $in->{at} = [($found->[0] + $found->[2]) / 2, ($found->[1] + $found->[3]) / 2];
-            push @placed, $in; $n_ok++;
         }
         # with no fixed parts, centre the whole group on the plate
         unless (grep { $_->{fixed} } @inst) {
@@ -179,6 +315,7 @@ sub plan ($params, $parts, %o) {
         }
     }
     for my $in (@inst) {
+        delete @$in{qw(fp fp_key box)};
         $in->{place} = { at_x => $in->{at}[0], at_y => $in->{at}[1], z_mm => $in->{z_mm},
                          (defined $in->{rotation} ? (rotation => $in->{rotation}) : ()) };
     }

@@ -63,6 +63,47 @@ like refusal(sub { lay({ stl => "$T/20x20x10.stl", at => [50, 50], copies => 2 }
 like refusal(sub { lay({ stl => "$T/50x50x10.stl", copies => 20 }) }), qr/do not fit .* \d+ of 20 placed/, 'too many copies are refused';
 like refusal(sub { lay({ stl => "$T/20x20x10.stl", colour => 'red' }) }), qr/unknown key 'colour'/, 'unknown part key is refused';
 like refusal(sub { lay({ stl => "$T/nope.stl" }) }), qr/does not exist/, 'missing stl is refused';
+# --- exact footprints (real meshes) ---
+use TestSTL qw(frame_tris);
+my %FP = (info => sub ($s, $r) { STLSlicer::mesh_info($s, $r) }, footprint => sub ($s, $r, $c) { STLSlicer::mesh_footprint($s, $r, $c) });
+write_stl("$T/L.stl", box_tris(0, 0, 0, 60, 20, 10), box_tris(0, 20, 0, 20, 60, 10));
+my $f = STLSlicer::mesh_footprint("$T/L.stl", undef, 0.5);
+is_deeply [@$f{qw(w h)}], [121, 121], 'footprint grid covers the part';
+my $cov = $f->{mask} =~ tr/\1//;
+ok $cov >= 8000 && $cov <= 8400, "L footprint covers its area, conservatively ($cov cells of 0.25 mm2 for 2000 mm2)";
+is substr($f->{mask}, 100 * 121 + 60, 1), "\0", 'the notch of the L is free';
+my $rot = STLSlicer::mesh_footprint("$T/L.stl", STLSlicer::Plate::rotation_matrix([0, 0, 90]), 0.5);
+is $rot->{mask} =~ tr/\1//, $cov, 'rotated about z: same area';
+
+like refusal(sub { STLSlicer::Plate::plan(\%P, [{ stl => "$T/L.stl", copies => 4 }], info => $FP{info}) }), qr/3 of 4 placed/,
+    'four 60 mm Ls do not fit by bounding boxes';
+$i = STLSlicer::Plate::plan(\%P, [{ stl => "$T/L.stl", copies => 4 }], %FP);
+is scalar @$i, 4, '... but do by footprints (one nests in the notch of another)';
+my $nested = 0;
+for my $a (@$i) { for my $b (@$i) {
+    my ($dx, $dy) = map { $b->{at}[$_] - $a->{at}[$_] } 0, 1;
+    next unless abs($dx) < 63 && abs($dy) < 63;       # boxes closer than the gap
+    next if $a == $b;
+    $nested++;
+    ok $dx >= 23 - 1e-9 && $dy >= 23 - 1e-9 || $dx <= -23 + 1e-9 && $dy <= -23 + 1e-9, sprintf('nested Ls keep the gap (offset %.1f, %.1f)', $dx, $dy);
+} }
+ok $nested, 'at least one pair is nested';
+is_deeply STLSlicer::Plate::plan(\%P, [{ stl => "$T/L.stl", copies => 4 }], %FP), $i, 'footprint layout is deterministic';
+
+write_stl("$T/ring.stl", frame_tris(0, 0, 50, 50, 10, 10, 40, 40, 0, 5));
+write_stl("$T/small.stl", box_tris(0, 0, 0, 15, 15, 5));
+$i = STLSlicer::Plate::plan(\%P, [{ stl => "$T/ring.stl" }, { stl => "$T/small.stl" }], %FP);
+my ($ring, $small) = @$i;
+ok abs($small->{at}[0] - $ring->{at}[0]) + 7.5 <= 15 - 3 + 1e-9 && abs($small->{at}[1] - $ring->{at}[1]) + 7.5 <= 15 - 3 + 1e-9,
+    sprintf('a small part goes in the hole of a ring, clear by the gap (%.1f, %.1f from its centre)', map { $small->{at}[$_] - $ring->{at}[$_] } 0, 1);
+$i = STLSlicer::Plate::plan(\%P, [{ stl => "$T/ring.stl" }, { stl => "$T/small.stl" }], %FP, gap_mm => 8);
+ok abs($i->[1]{at}[0] - $i->[0]{at}[0]) >= 25 + 7.5 + 8 - 1e-9 || abs($i->[1]{at}[1] - $i->[0]{at}[1]) >= 25 + 7.5 + 8 - 1e-9,
+    'with an 8 mm gap it no longer fits in the 30 mm hole';
+like refusal(sub { STLSlicer::Plate::plan(\%P, [{ stl => "$T/ring.stl", at => [100, 60] }, { stl => "$T/small.stl", at => [100, 66] }], %FP) }),
+    qr/closer than the 3.0 mm gap .*footprints are compared/, 'fixed parts too close are refused, by footprint';
+$i = STLSlicer::Plate::plan(\%P, [{ stl => "$T/ring.stl", at => [100, 60] }, { stl => "$T/small.stl", at => [100, 60] }], %FP);
+is_deeply $i->[1]{at}, [100, 60], 'a fixed part in the hole of a fixed ring is accepted';
+
 
 is_deeply STLSlicer::Plate::rotation_matrix([0, 0, 90]), [0, -1, 0, 1, 0, 0, 0, 0, 1], '90 deg about z is exact';
 is_deeply STLSlicer::Plate::rotation_matrix([90, 0, 0]), [1, 0, 0, 0, 0, -1, 0, 1, 0], '90 deg about x is exact';

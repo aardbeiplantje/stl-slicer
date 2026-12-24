@@ -148,3 +148,72 @@ int ss_mesh_save_stl(const ss_mesh *m, const char *path, char *err) {
     if (bad) { snprintf(err, SS_ERRLEN, "write failed: %s", path); remove(path); return -1; }
     return 0;
 }
+
+/* Footprint: the cells of an xy grid (origin m->min, cell_mm square) that the
+ * mesh's projection onto z = 0 touches. A solid's projection is the union of
+ * its projected triangles, so each triangle marks every cell its 2D shape
+ * meets (separating-axis test on the cell box; conservative, never misses a
+ * cell). mask is w * h bytes, row-major (y rows), 1 = covered; free() it. */
+static int edge_out(double ax, double ay, double bx, double by, double s,
+                    double x0, double y0, double x1, double y1) {
+    /* all four corners strictly on the outer side of edge a->b (s = +1 inside on the left) */
+    double nx = -(by - ay) * s, ny = (bx - ax) * s;
+    double cx[4] = { x0, x1, x0, x1 }, cy[4] = { y0, y0, y1, y1 };
+    for (int k = 0; k < 4; k++)
+        if (nx * (cx[k] - ax) + ny * (cy[k] - ay) >= 0) return 0;
+    return 1;
+}
+
+int ss_mesh_footprint(const ss_mesh *m, double cell_mm, int *w, int *h, uint8_t **mask, char *err) {
+    *mask = NULL; *w = *h = 0;
+    if (!(cell_mm >= 0.05)) { snprintf(err, SS_ERRLEN, "footprint cell must be at least 0.05 mm"); return -1; }
+    double sx = m->max[0] - m->min[0], sy = m->max[1] - m->min[1];
+    if (!(sx >= 0 && sy >= 0) || m->ntri == 0) { snprintf(err, SS_ERRLEN, "footprint of an empty mesh"); return -1; }
+    long W = (long)(sx / cell_mm) + 1, H = (long)(sy / cell_mm) + 1;
+    if (W > 20000 || H > 20000) { snprintf(err, SS_ERRLEN, "footprint grid too large (%ld x %ld cells)", W, H); return -1; }
+    uint8_t *g = calloc((size_t)W * (size_t)H, 1);
+    if (!g) { snprintf(err, SS_ERRLEN, "out of memory for a %ld x %ld footprint", W, H); return -1; }
+    for (size_t t = 0; t < m->ntri; t++) {
+        const double *v = m->v + t * 9;
+        double ax = v[0] - m->min[0], ay = v[1] - m->min[1];
+        double bx = v[3] - m->min[0], by = v[4] - m->min[1];
+        double qx = v[6] - m->min[0], qy = v[7] - m->min[1];
+        double lx = ax < bx ? ax : bx, hx = ax > bx ? ax : bx, ly = ay < by ? ay : by, hy = ay > by ? ay : by;
+        if (qx < lx) lx = qx;
+        if (qx > hx) hx = qx;
+        if (qy < ly) ly = qy;
+        if (qy > hy) hy = qy;
+        long i0 = (long)(lx / cell_mm), i1 = (long)(hx / cell_mm), j0 = (long)(ly / cell_mm), j1 = (long)(hy / cell_mm);
+        if (i0 < 0) i0 = 0;
+        if (j0 < 0) j0 = 0;
+        if (i1 >= W) i1 = W - 1;
+        if (j1 >= H) j1 = H - 1;
+        double area = (bx - ax) * (qy - ay) - (by - ay) * (qx - ax);
+        double s = area > 0 ? 1 : -1;
+        for (long j = j0; j <= j1; j++) {
+            double y0 = j * cell_mm, y1 = y0 + cell_mm;
+            for (long i = i0; i <= i1; i++) {
+                if (g[j * W + i]) continue;
+                double x0 = i * cell_mm, x1 = x0 + cell_mm;
+                if (area != 0) {
+                    if (edge_out(ax, ay, bx, by, s, x0, y0, x1, y1) || edge_out(bx, by, qx, qy, s, x0, y0, x1, y1)
+                        || edge_out(qx, qy, ax, ay, s, x0, y0, x1, y1)) continue;
+                } else {
+                    /* edge-on triangle: a segment; the cell must straddle its line (both sides tested) */
+                    double ex = bx - ax, ey = by - ay, fx = qx - ax, fy = qy - ay;
+                    double px = ax, py = ay, dx = ex, dy = ey;
+                    if (fx * fx + fy * fy > dx * dx + dy * dy) { dx = fx; dy = fy; }
+                    if (qx - bx != 0 || qy - by != 0) {
+                        double gx = qx - bx, gy = qy - by;
+                        if (gx * gx + gy * gy > dx * dx + dy * dy) { px = bx; py = by; dx = gx; dy = gy; }
+                    }
+                    if (dx != 0 || dy != 0)
+                        if (edge_out(px, py, px + dx, py + dy, 1, x0, y0, x1, y1) || edge_out(px, py, px + dx, py + dy, -1, x0, y0, x1, y1)) continue;
+                }
+                g[j * W + i] = 1;
+            }
+        }
+    }
+    *mask = g; *w = (int)W; *h = (int)H;
+    return 0;
+}

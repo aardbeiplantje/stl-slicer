@@ -28,6 +28,8 @@ int  ss_mesh_append(ss_mesh *dst, const ss_mesh *src, char *err);
 double ss_mesh_volume(const ss_mesh *m);
 /* write a binary STL (float32, little-endian, zero normals) */
 int  ss_mesh_save_stl(const ss_mesh *m, const char *path, char *err);
+/* xy footprint on a cell_mm grid from m->min (bounds current): w*h bytes, 1 = covered; free() */
+int  ss_mesh_footprint(const ss_mesh *m, double cell_mm, int *w, int *h, uint8_t **mask, char *err);
 
 /* ---- print parameters ---- */
 typedef struct {

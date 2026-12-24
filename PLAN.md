@@ -46,6 +46,7 @@ Status: M1, M1b and M2 done; v0 of M3–M7 and M11 built; none of stl2goo's own 
 | 2026-12-24 | **Tree supports** (M4 open item, branching): after the tips are snapped, supports that stand on the raft or plate (not on the part, not inside a cavity, not already routed) are grouped in a fixed order, up to 4 within `merge_mm` (6 mm) and no more tip area than one shaft carries. The trunk stands under the group's centre; each member goes from below its tip cone at 45° to the trunk's axis, and the trunk's column is built once, from the highest knee. Rods and trunk must pass air with the 0.3 mm clearance, else the farthest member drops out. Rods are at least 1.2 cells thick, so the check's grid sees each layer overlap the one below (a thinner rod read as a row of 1-cell islands on the maze cover). Same tips, fewer columns: a shelf 726 → 376 mm³ of supports (raster), the mushroom 179 → 136; the maze cover c14: 0.71 → 0.50 ml and the raft 628 → 463 mm², c16: 0.72 → 0.65 ml; clean, replay identical. The plan counts `trunks`/`merged`, the report says so. `Makefile.PL` now rebuilds the XS glue when `stlslice.h` changes (a stale struct size crashed it). aicli 8292d67 takes the calibration plate's `slope_deg`/`island_mm2`. t/06. |
 | 2026-12-24 | **Resin as cured**: the plan's `resin_ml` and `support_ml` came from the mesh's signed volume, which counts overlapping shells (tip cones in the part, trunks, the raft under the bases) more than once. `_prepare` now also slices the supported mesh into binary layers (about 20 M cells, at least 0.1 mm; `ss_mesh_cured_mm3`) and the plan uses that: the shelf with trunks 4.56 ml (the printer's own slice: 4.58; the mesh sum said 4.62). Supports are the cured total less the part's exact volume, never below 0. |
 | 2026-12-24 | **Datasheets per run** (M6 open item, reading the TDS): no bulk scraping of maker sites. When a job needs a resin with no profile, the model finds its TDS with aicli's SearXNG `search` (deployed), saves that one PDF with `fetch` + `output` (aicli dcbccdc: PDF or text only, 20 MB, journaled; squid has no domain allow-list, ports 80/443 only), and `stl2goo datasheet --pdf F [--url U]` (or `--text F`, e.g. aicli `read_document`'s output) reads it: pdftotext with a fixed argv, no network. Every value comes with the line it was read from (exposure and bottom exposure ranges, the light intensity they assume, lifts and speeds, wavelength, density, viscosity, shrinkage, Shore D, tensile, elongation, flexural, impact, HDT, post-cure, the date, from the file name when the text has none); test-method codes (ASTM D2240, ISO 527) and temperature notes are not taken as values; nothing is made up. `data` goes straight into `profiles --new` (the maker's ranges under `datasheet`, which plans check exposures against), and `missing` says what to find elsewhere (Inslogic's TDS has no print settings; they are on its product page). Read correctly: Elegoo ABS-Like 3.0 (every field), Inslogic Nylon-Like Tough and ABS-Like Pro (properties). CLI output is UTF-8 now. Existing databases looked at: Maker Trainer (crowdsourced exposure wiki), Photonsters (settings, mostly Anycubic): exposures, not datasheets. t/15 (made-up sheets in both layouts; no maker text in the repo). 564 tests. |
+| 2026-12-24 | **Exact footprints in the layout** (M4/§5.9 open item): parts are kept apart by their real xy footprint, not their bounding box. `ss_mesh_footprint` marks every cell of a 0.5 mm grid that a triangle's projection meets (a separating-axis test per cell, so it never misses one); a supported part's footprint includes its raft. The placed parts are grown by the gap (a disc of gap + √2 cells, one more cell for a part off the grid) into a plate grid, and a new part is tested against it with string ANDs. A spot whose bounding box clears every placed part is taken as before, so layouts that do not nest are unchanged (the maze plate is identical); only where boxes would be too close is the footprint compared, with the part moved onto the grid. If the spot nearest the centre leaves a part without room, the parts are laid out again in rows from the plate's corner. Four 60 mm L shapes: 3 fit by boxes, 4 by footprints (one in the notch of another, 24 mm off diagonally); a 15 mm part goes into the 30 mm hole of a ring, and with an 8 mm gap it does not. Fixed `at` positions are checked the same way. t/03. 578 tests. |
 
 Next, needing the user: the model eval (§8.5) on the user's machine; test
 prints of the re-sliced whistle, the maze cover with our plan, a hollow part,
@@ -528,9 +529,14 @@ about 40° on supports). One `.goo` holds one print, so all parts go into one jo
   raster code is needed.
 - **Report**: one section per part (orientation, supports, risks, resin and
   cost) plus a combined plate view, total resin and print time.
-- **Collision check (M1b)**: bounding boxes plus the gap. That is
-  conservative: shapes that could nest are kept apart. Exact footprints come
-  with M4 rafts.
+- **Collision check**: since 2026-12-24 each part's exact xy footprint (its
+  projection on a 0.5 mm grid, with its raft), the placed ones grown by the
+  gap; a spot whose bounding box is clear is taken without it, so only
+  shapes that nest pack differently. If nearest-the-centre leaves a part
+  without room, the parts are laid out again in rows from the corner. M1b
+  compared bounding boxes. The 3D check for parts that lean over their
+  footprint is still open (the footprint is the full projection, so it is
+  conservative).
 - **Lesson from the maze job**: "as placed" is not safe for parts with a
   closed end. The cover as given (open end down) closes its cap over a
   plate-sealed cavity, trapping about 109 ml. Until M3 picks orientations, the
@@ -816,7 +822,7 @@ general VLMs.
    **v0 done 2026-12-22** (§5.5 as built). Open: branching beyond one level (trunks that merge
    again; shared trunks since 2026-12-24, routing around the part instead of standing on
    it since 2026-12-23) (tips on cosmetic sides are counted and avoided
-   by orientation since 2026-12-23), tip size per tip from the load it holds (wider tips for the peel load of a lifted part and the raft chamfer done 2026-12-23), exact footprints in the layout
+   by orientation since 2026-12-23), tip size per tip from the load it holds (wider tips for the peel load of a lifted part and the raft chamfer done 2026-12-23), exact footprints in the layout (done 2026-12-24)
    (each tip's contact is checked on the exact mesh since 2026-12-23), and calibrating
    `tip_area_per_load`, the cantilever limit and the shallowest overhang from prints (§8.4; the plate measures all three since 2026-12-24).
 6. **M5 – hollowing (always offered), drain holes, cup detection.**

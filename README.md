@@ -33,7 +33,7 @@ already supported) into a GOO for the Saturn 4. Checked against a
 Lychee-sliced file that printed: header and every per-layer setting are
 identical, and layer pixels match at IoU ≈ 0.995–0.999. **M1b works**:
 several STLs (and copies) go on one plate, laid out automatically or at fixed
-positions. **M3 (engine)**: `stl2goo orient` ranks candidate orientations
+positions, kept apart by their exact footprints (shapes that nest pack closer). **M3 (engine)**: `stl2goo orient` ranks candidate orientations
 by engine numbers (islands, overhang reach, suction cups, trapped resin, peel
 load) and writes renders for a vision model; `slice --orient auto` uses the
 best one that needs no supports. **M2 (engine)**: job directories for the

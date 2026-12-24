@@ -209,6 +209,31 @@ mesh_info(path, rotation = NULL)
     RETVAL
 
 SV *
+mesh_footprint(path, rotation, cell_mm)
+    const char *path
+    SV *rotation
+    double cell_mm
+  CODE:
+    /* { w, h, cell_mm, min => [x, y], mask => bytes (w*h, row-major by y, "\1" = covered) } */
+    char err[SS_ERRLEN]; ss_mesh m; double r[9]; int w, h; uint8_t *g;
+    int rc = get_rot(aTHX_ rotation, r);
+    if (rc < 0) croak("rotation must have 9 numbers\n");
+    if (ss_mesh_load(&m, path, err)) croak("%s\n", err);
+    if (rc > 0) ss_mesh_rotate(&m, r);
+    if (ss_mesh_footprint(&m, cell_mm, &w, &h, &g, err)) { ss_mesh_free(&m); croak("%s\n", err); }
+    HV *hv = newHV();
+    hv_stores(hv, "w", newSViv(w));
+    hv_stores(hv, "h", newSViv(h));
+    hv_stores(hv, "cell_mm", newSVnv(cell_mm));
+    AV *mn = newAV(); av_push(mn, newSVnv(m.min[0])); av_push(mn, newSVnv(m.min[1]));
+    hv_stores(hv, "min", newRV_noinc((SV *)mn));
+    hv_stores(hv, "mask", newSVpvn((const char *)g, (STRLEN)w * (STRLEN)h));
+    free(g); ss_mesh_free(&m);
+    RETVAL = newRV_noinc((SV *)hv);
+  OUTPUT:
+    RETVAL
+
+SV *
 _slice_goo(stl, out, params, place)
     const char *stl
     const char *out
