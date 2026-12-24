@@ -30,6 +30,8 @@ double ss_mesh_volume(const ss_mesh *m);
 int  ss_mesh_save_stl(const ss_mesh *m, const char *path, char *err);
 /* xy footprint on a cell_mm grid from m->min (bounds current): w*h bytes, 1 = covered; free() */
 int  ss_mesh_footprint(const ss_mesh *m, double cell_mm, int *w, int *h, uint8_t **mask, char *err);
+/* keep what is above z = z0 and close it with a flat cap facing down (a flat cut; z0 may move up by a few 1e-6 mm) */
+int  ss_mesh_clip_below(ss_mesh *m, double z0, char *err);
 
 /* ---- print parameters ---- */
 typedef struct {

@@ -138,7 +138,8 @@ sub expect_items ($v, $plan) {
         for my $pr (@{ $v->{proposals} // [] }) {
             push @e, sprintf('Proposed change <b>%s</b> (your own design): %s. %s', esc($pr->{id}), esc($pr->{why}),
                 $acc{ $pr->{id} } ? '<b>Accepted: it is in this plan.</b>'
-                                  : sprintf('Not applied; to apply it, plan again with <code>"accept": ["%s"]</code> for this part.', esc($pr->{id})));
+                                  : sprintf('Not applied; to apply it, plan again with <code>"accept": ["%s"]</code> for this part%s.', esc($pr->{id}),
+                                            defined $pr->{orient} && $pr->{orient} ne $v->{orient} ? sprintf(' (with <code>"orient"</code> auto or %s)', esc($pr->{orient})) : ''));
         }
     }
     if (my $t = $v->{cosmetic_tilt}) {

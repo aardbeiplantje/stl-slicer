@@ -217,3 +217,130 @@ int ss_mesh_footprint(const ss_mesh *m, double cell_mm, int *w, int *h, uint8_t 
     *mask = g; *w = (int)W; *h = (int)H;
     return 0;
 }
+
+/* ---- clip: keep what is above a plane z = z0, capped ----
+ * Each triangle is clipped to z >= z0 (Sutherland-Hodgman); the edges the kept pieces have on the plane form the
+ * outline of the cross-section, which is filled by trapezoids between its edges (nonzero winding), facing down.
+ * A point on an edge is computed from the edge's ends in a fixed order, so neighbours share it. z0 is moved up by
+ * 1e-6 mm steps until no vertex lies on it (no zero-area pieces and no edges in the plane). */
+typedef struct { double x0, y0, x1, y1; } clip_seg;
+
+static int vless(const double *a, const double *b) {
+    for (int k = 0; k < 3; k++) if (a[k] != b[k]) return a[k] < b[k];
+    return 0;
+}
+static void edge_at(const double *a, const double *b, double z0, double *o) {
+    if (vless(b, a)) { const double *t = a; a = b; b = t; }
+    double t = (z0 - a[2]) / (b[2] - a[2]);
+    o[0] = a[0] + t * (b[0] - a[0]); o[1] = a[1] + t * (b[1] - a[1]); o[2] = z0;
+}
+static int cmp_dbl(const void *a, const void *b) { double x = *(const double *)a, y = *(const double *)b; return (x > y) - (x < y); }
+
+typedef struct { double xm, xa, xb; int w; } clip_cross;
+static int cmp_cross(const void *a, const void *b) {
+    const clip_cross *p = a, *q = b;
+    if (p->xm != q->xm) return p->xm < q->xm ? -1 : 1;
+    return (p->w > q->w) - (p->w < q->w);
+}
+
+static int push_tri(double **v, size_t *n, size_t *cap, const double *a, const double *b, const double *c, char *err) {
+    if (*n == *cap) {
+        size_t nc = *cap ? *cap * 2 : 1024;
+        double *nv = realloc(*v, nc * 9 * sizeof *nv);
+        if (!nv) { snprintf(err, SS_ERRLEN, "clip: out of memory"); return -1; }
+        *v = nv; *cap = nc;
+    }
+    double *t = *v + *n * 9;
+    memcpy(t, a, 3 * sizeof *t); memcpy(t + 3, b, 3 * sizeof *t); memcpy(t + 6, c, 3 * sizeof *t);
+    (*n)++;
+    return 0;
+}
+
+int ss_mesh_clip_below(ss_mesh *m, double z0, char *err) {
+    for (int guard = 0; ; guard++) {
+        int on = 0;
+        for (size_t i = 0; i < m->ntri * 3 && !on; i++) if (m->v[i * 3 + 2] == z0) on = 1;
+        if (!on) break;
+        if (guard > 1000) { snprintf(err, SS_ERRLEN, "clip: no plane free of vertices near z %.6f", z0); return -1; }
+        z0 += 1e-6;
+    }
+    double *nv = NULL; size_t nn = 0, cap = 0;
+    clip_seg *seg = NULL; size_t ns = 0, scap = 0;
+    int rc = -1;
+    for (size_t i = 0; i < m->ntri; i++) {
+        const double *p[3] = { m->v + i * 9, m->v + i * 9 + 3, m->v + i * 9 + 6 };
+        int up[3], nup = 0;
+        for (int k = 0; k < 3; k++) { up[k] = p[k][2] > z0; nup += up[k]; }
+        if (nup == 3) { if (push_tri(&nv, &nn, &cap, p[0], p[1], p[2], err)) goto done; continue; }
+        if (nup == 0) continue;
+        /* rotate so that the lone vertex (above for 1, below for 2) is p[0] in cyclic order */
+        int lone = 0;
+        for (int k = 0; k < 3; k++) if (up[k] == (nup == 1)) lone = k;
+        const double *a = p[lone], *b = p[(lone + 1) % 3], *c = p[(lone + 2) % 3];
+        double pab[3], pca[3], s0[3], s1[3];
+        edge_at(a, b, z0, pab); edge_at(c, a, z0, pca);
+        if (nup == 1) {
+            if (push_tri(&nv, &nn, &cap, a, pab, pca, err)) goto done;
+            memcpy(s0, pab, sizeof s0); memcpy(s1, pca, sizeof s1);
+        } else {
+            /* a below: b c above; quad pab b c pca */
+            if (push_tri(&nv, &nn, &cap, pab, b, c, err) || push_tri(&nv, &nn, &cap, pab, c, pca, err)) goto done;
+            memcpy(s0, pca, sizeof s0); memcpy(s1, pab, sizeof s1);
+        }
+        if (ns == scap) {
+            size_t nc = scap ? scap * 2 : 256;
+            clip_seg *t = realloc(seg, nc * sizeof *t);
+            if (!t) { snprintf(err, SS_ERRLEN, "clip: out of memory"); goto done; }
+            seg = t; scap = nc;
+        }
+        seg[ns++] = (clip_seg){ s0[0], s0[1], s1[0], s1[1] };
+    }
+    if (ns) {
+        /* the cap: slabs between the distinct y of the outline's ends; in each, the edges crossing it sorted by x,
+         * and the spans of nonzero winding filled */
+        double *ys = malloc(2 * ns * sizeof *ys);
+        clip_cross *cr = malloc(ns * sizeof *cr);
+        if (!ys || !cr) { free(ys); free(cr); snprintf(err, SS_ERRLEN, "clip: out of memory"); goto done; }
+        for (size_t k = 0; k < ns; k++) { ys[2 * k] = seg[k].y0; ys[2 * k + 1] = seg[k].y1; }
+        qsort(ys, 2 * ns, sizeof *ys, cmp_dbl);
+        size_t ny = 0;
+        for (size_t k = 0; k < 2 * ns; k++) if (!ny || ys[k] != ys[ny - 1]) ys[ny++] = ys[k];
+        for (size_t s = 0; s + 1 < ny; s++) {
+            double ya = ys[s], yb = ys[s + 1], ym = (ya + yb) / 2;
+            size_t nc = 0;
+            for (size_t k = 0; k < ns; k++) {
+                const clip_seg *g = seg + k;
+                double lo = g->y0 < g->y1 ? g->y0 : g->y1, hi = g->y0 < g->y1 ? g->y1 : g->y0;
+                if (lo > ya || hi < yb || lo == hi) continue;
+                double f = 1 / (g->y1 - g->y0);
+                cr[nc].xa = g->x0 + (ya - g->y0) * f * (g->x1 - g->x0);
+                cr[nc].xb = g->x0 + (yb - g->y0) * f * (g->x1 - g->x0);
+                cr[nc].xm = g->x0 + (ym - g->y0) * f * (g->x1 - g->x0);
+                cr[nc].w = g->y1 > g->y0 ? 1 : -1;
+                nc++;
+            }
+            qsort(cr, nc, sizeof *cr, cmp_cross);
+            int w = 0; size_t left = 0;
+            for (size_t k = 0; k < nc; k++) {
+                int w1 = w + cr[k].w;
+                if (w == 0 && w1 != 0) left = k;
+                else if (w != 0 && w1 == 0) {
+                    const clip_cross *l = cr + left, *r = cr + k;
+                    double q0[3] = { l->xa, ya, z0 }, q1[3] = { r->xa, ya, z0 }, q2[3] = { r->xb, yb, z0 }, q3[3] = { l->xb, yb, z0 };
+                    /* facing down (-z): clockwise seen from above */
+                    if ((q1[0] > q0[0] && push_tri(&nv, &nn, &cap, q0, q2, q1, err))
+                        || (q2[0] > q3[0] && push_tri(&nv, &nn, &cap, q0, q3, q2, err))) { free(ys); free(cr); goto done; }
+                }
+                w = w1;
+            }
+        }
+        free(ys); free(cr);
+    }
+    if (!nn) { snprintf(err, SS_ERRLEN, "clip: nothing is left above z %.3f", z0); goto done; }
+    free(m->v); m->v = nv; m->ntri = nn; nv = NULL;
+    ss_mesh_bounds(m);
+    rc = 0;
+done:
+    free(nv); free(seg);
+    return rc;
+}

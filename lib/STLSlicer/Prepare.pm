@@ -148,6 +148,40 @@ sub cup_vents ($stl, $cand, $params, $cosmetic = undef) {
     return { holes => \@holes, cups => $r->{drains}{cups}, max_cup_mm2 => _r1($r->{check}{max_cup_mm2}) };
 }
 
+# M11 proposal for a part of the user's own design: a flat cut at the bottom of this orientation, so that it stands
+# on the plate without supports (a round or pointed bottom: a small base, or the shallow start of a curve that needs
+# tips). The smallest of @FLAT_MM that makes the orientation printable as it is, at most $FLAT_MAX_FRAC of the height
+# and $FLAT_MAX_VOL of the volume; never one that cuts into closed air of the design (that would open a cavity
+# onto the plate). A dry run on the part as oriented; when accepted, Prepare::part cuts it on the part as printed
+our @FLAT_MM = (0.2, 0.5, 1, 1.5, 2, 3);
+our ($FLAT_MAX_FRAC, $FLAT_MAX_VOL) = (0.1, 0.05);
+sub _flat_run ($stl, $rot, $params, $mm) {
+    my $do = _opts(\%DRAIN, $params->{drains});
+    return STLSlicer::_prepare($stl, $rot, { drains => $do, ($mm > 0 ? (flat_mm => $mm) : ()) },
+                               STLSlicer::Orient::_engine({ supports => support_options($params) }), undef);
+}
+sub flat_offer ($stl, $cand, $params) {
+    my $f = $cand->{flags};
+    return undef unless $f->{needs_supports} || $f->{weak_base};
+    my $rot = STLSlicer::Plate::rotation_matrix($cand->{rotate});
+    my $r0 = _flat_run($stl, $rot, $params, 0);
+    my ($h, $v) = ($r0->{size}[2], $r0->{volume_mm3});
+    for my $mm (@FLAT_MM) {
+        last if $mm > $FLAT_MAX_FRAC * $h;
+        my $r = _flat_run($stl, $rot, $params, $mm);
+        last if $r->{flat}{removed_mm3} > $FLAT_MAX_VOL * $v;
+        last if $r->{drains}{enclosed} < $r0->{drains}{enclosed};          # it reached closed air: deeper does too
+        my $j = STLSlicer::Orient::judge($r->{check}, $params);
+        next if $j->{flags}{needs_supports} || $j->{flags}{weak_base};
+        return { flat_mm => $mm, removed_ml => _r2($r->{flat}{removed_mm3} / 1000),
+                 removed_pct => _r1(100 * $r->{flat}{removed_mm3} / $v),
+                 base_mm2 => { before => _r1($r0->{check}{base_area_mm2}), after => _r1($r->{check}{base_area_mm2}) },
+                 height_mm => { before => _r2($h), after => _r2($r->{size}[2]) },
+                 score => $j->{score}, flags => $j->{flags}, metrics => STLSlicer::Orient::metrics_out($r->{check}) };
+    }
+    return undef;
+}
+
 # lattice (M5) for a hollow part: yes, no, or auto (tried when the plan without it needs at least $LATTICE_MIN
 # internal supports, kept when it is clean too); the spacing is the resin's hollow.lattice_mm, else $LATTICE_MM.
 # When the lattice plan still needs internal supports (a wide flat roof between struts), denser spacings
@@ -180,6 +214,11 @@ sub _lattice ($stl, $cand, $params, $out_stl, $mm, %o) {
 }
 
 sub part ($stl, $cand, $params, $out_stl, %o) {
+    # an accepted flat (M11): the part as cut is judged again, so supports are planned for what the cut leaves
+    if ($o{flat_mm}) {
+        my $r = _flat_run($stl, STLSlicer::Plate::rotation_matrix($cand->{rotate}), $params, $o{flat_mm});
+        $cand = { %$cand, flags => STLSlicer::Orient::judge($r->{check}, $params)->{flags}, metrics => STLSlicer::Orient::metrics_out($r->{check}) };
+    }
     my $want = $o{lattice} // 'auto';
     my $hl = _opts(\%HOLLOW, $params->{hollow});
     my $mm = $hl->{lattice_mm} > 0 ? $hl->{lattice_mm} : $LATTICE_MM;
@@ -204,7 +243,7 @@ sub _part ($stl, $cand, $params, $out_stl, %o) {
     my $f = $cand->{flags};
     my $need_sup = $supports eq 'auto' && ($f->{needs_supports} || $f->{weak_base} || $f->{needs_drains} || $hollow);
     my $drains = $hollow || $f->{needs_drains} || $o{vent_cups};
-    return undef unless $need_sup || $hollow || $drains;
+    return undef unless $need_sup || $hollow || $drains || $o{flat_mm};
     my $so = support_options($params);
     my $ho = { %{ _opts(\%HOLLOW, $params->{hollow}) }, lattice_mm => $o{lattice_mm} // 0 };
     # the lattice follows the roof: struts that end on a wall (solid within half a strut of their top end in
@@ -221,6 +260,7 @@ sub _part ($stl, $cand, $params, $out_stl, %o) {
     my ($best, @tried);
     for my $lift (@lifts) {
         my %opt;
+        $opt{flat_mm} = $o{flat_mm} if $o{flat_mm};
         $opt{hollow} = $ho if $hollow;
         $opt{drains} = { %$do, (@$avoid ? (avoid => [map { $_->{plate} } @$avoid]) : ()),
                          ($o{vent_cups} ? (cups => 1, min_cup_mm2 => $CUP_MIN_MM2) : ()) } if $drains;
@@ -279,12 +319,13 @@ sub _part ($stl, $cand, $params, $out_stl, %o) {
         }
         if ($hollow) {
             $res->{hollow} = { wall_mm => $ho->{wall_mm}, cavities => $r->{hollow}{cavities}, cavity_ml => _r2($r->{hollow}{cavity_mm3} / 1000),
-                               solid_ml => _r2($vol0 / 1000), part_ml => _r2($r->{hollow}{part_mm3} / 1000),
+                               solid_ml => _r2(($o{flat_mm} ? $r->{hollow}{solid_mm3} : $vol0) / 1000), part_ml => _r2($r->{hollow}{part_mm3} / 1000),
                                ($ho->{lattice_mm} > 0 ? (lattice_mm => $ho->{lattice_mm}, lattice_d_mm => $ho->{lattice_d_mm},
                                                          lattice_ml => _r2(($r->{hollow}{lattice_mm3} // 0) / 1000),
                                                          ($ho->{lattice_roof_mm} > 0 ? (lattice_roof_mm => $ho->{lattice_roof_mm},
                                                              lattice_struts => $r->{hollow}{lattice_kept}, lattice_struts_of => $r->{hollow}{lattice_runs}) : ())) : ()) };
         }
+        $res->{flat} = { mm => $o{flat_mm}, removed_ml => _r2($r->{flat}{removed_mm3} / 1000) } if $o{flat_mm};
         if ($drains) {
             $res->{drains} = { enclosed => $r->{drains}{enclosed}, enclosed_ml => _r2($r->{drains}{enclosed_mm3} / 1000), holes => _holes($r, $avoid),
                                pockets => $r->{drains}{pockets} // 0, hang_ml => _r2(($r->{drains}{hang_mm3} // 0) / 1000),

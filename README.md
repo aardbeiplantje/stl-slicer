@@ -70,8 +70,10 @@ log: [docs/progress.md](docs/progress.md).
   tip area per area held into the resin profile. Plans warn about designed
   openings narrower than the resin keeps open.
 - **Own designs (M11)**: with `"design":"own"` the plan may propose changes
-  (so far a vent that breaks a suction cup), applied only when accepted by
-  id. A downloaded model is never changed.
+  (a vent that breaks a suction cup; a flat cut at the bottom so a round part
+  stands on the plate without supports, also for other orientations that a
+  flat makes printable), applied only when accepted by id. A downloaded model
+  is never changed.
 
 Next: test prints and the model eval (both on the user's machine), then the
 rest of the open items in PLAN.md §10.

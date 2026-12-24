@@ -20,8 +20,8 @@ sub sphere_tris ($cx, $cy, $cz, $r, $nu = 96, $nv = 48) {
     my @t;
     for my $i (0 .. $nv - 1) { for my $j (0 .. $nu - 1) {
         my ($a, $b, $c, $d) = ($pt->($i, $j), $pt->($i + 1, $j), $pt->($i + 1, $j + 1), $pt->($i, $j + 1));
-        push @t, [$a, $b, $c] if $i > 0;
-        push @t, [$a, $c, $d] if $i < $nv - 1;
+        push @t, [$a, $b, $c] if $i < $nv - 1;   # at the poles one of the two is degenerate (a = d at the top, b = c at the bottom)
+        push @t, [$a, $c, $d] if $i > 0;
     } }
     return @t;
 }

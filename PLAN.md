@@ -849,10 +849,17 @@ general VLMs.
     choice says which kind of part it is (`design: downloaded|own`, default
     `downloaded`).
     **v0 done 2026-12-23**: `design`/`accept` choices, the `vent` proposal
-    for suction cups. Open: chamfers, a flat to stand on, thicker walls,
-    and proposals that make a better orientation possible (re-ranking with
-    the change). aicli 7d18404 names `design`/`accept` in the `slice_plan`
-    `choices` description (live after its next deploy).
+    for suction cups. aicli 7d18404 names `design`/`accept` in the
+    `slice_plan` `choices` description (live after its next deploy).
+    **Flat done 2026-12-24**: `flat-<orient>` cuts the bottom flat
+    (`ss_mesh_clip_below`: clipped triangles, the cross-section capped by
+    trapezoids under the nonzero rule) by the smallest of 0.2–3 mm that makes
+    the orientation print with no supports, at most 10 % of the height and
+    5 % of the volume, never into closed air of the design. When the chosen
+    orientation needs supports that a flat does not fix, the other candidates
+    are re-ranked with a flat (those held back only by their base first, six
+    tried, the two best by their new score proposed); accepting one with
+    `orient` auto takes that orientation. Open: chamfers, thicker walls.
 
 ## 11. Risks and mitigations
 | Risk | Mitigation |

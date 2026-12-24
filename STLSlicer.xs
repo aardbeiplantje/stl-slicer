@@ -389,6 +389,13 @@ _prepare(stl, rotation, opts, oopts, out_stl)
     if (ss_mesh_load(&m, stl, err)) croak("%s\n", err);
     if (rc > 0) ss_mesh_rotate(&m, r);
     ss_mesh_bounds(&m);
+    /* a flat cut at the bottom (M11, a proposal for the user's own design): opts.flat_mm above the lowest point */
+    double flat_mm = h_num(aTHX_ opts, "flat_mm", 0), flat_removed = 0;
+    if (flat_mm > 0) {
+        double v_before = ss_mesh_volume(&m);
+        if (ss_mesh_clip_below(&m, m.min[2] + flat_mm, err)) { ss_mesh_free(&m); croak("%s\n", err); }
+        flat_removed = v_before - ss_mesh_volume(&m);
+    }
     double vol0 = ss_mesh_volume(&m);
     ss_hollow_info hi; memset(&hi, 0, sizeof hi);
     if (hh) {
@@ -468,6 +475,7 @@ _prepare(stl, rotation, opts, oopts, out_stl)
     hv_stores(res, "check", newRV_noinc((SV *)metrics_hv(aTHX_ &x)));
     hv_stores(res, "volume_mm3", newSVnv(ss_mesh_volume(&all)));
     hv_stores(res, "cured_mm3", newSVnv(cured));
+    if (flat_mm > 0) { HV *fh = newHV(); hv_stores(fh, "mm", newSVnv(flat_mm)); hv_stores(fh, "removed_mm3", newSVnv(flat_removed)); hv_stores(res, "flat", newRV_noinc((SV *)fh)); }
     hv_stores(res, "size", vec3(aTHX_ (double[3]){all.max[0] - all.min[0], all.max[1] - all.min[1], all.max[2] - all.min[2]}));
     free(pts); ss_mesh_free(&all);
     RETVAL = newRV_noinc((SV *)res);
