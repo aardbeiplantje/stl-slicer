@@ -68,7 +68,8 @@ log: [docs/progress.md](docs/progress.md).
   height (arms, pins, holes, ramps, islands); `--survived` writes the
   cantilever limit, tip diameter, smallest open hole, shallowest overhang and
   tip area per area held into the resin profile. Plans warn about designed
-  openings narrower than the resin keeps open.
+  openings narrower than the resin keeps open, and walls thinner than its
+  smallest wall (`support_model.wall_min_mm`, 0.6 mm when not set).
 - **Own designs (M11)**: with `"design":"own"` the plan may propose changes
   (a vent that breaks a suction cup; a flat cut at the bottom so a round part
   stands on the plate without supports; 45° chamfers under flat overhangs

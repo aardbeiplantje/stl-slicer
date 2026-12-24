@@ -318,6 +318,13 @@ sub plan (%o) {
     my @open = map { my $j = $chosen[$_];
         STLSlicer::Openings::find($job->{parts}[$_]{stl}, (grep({ $_ != 0 } @{ $j->{rotate} }) ? STLSlicer::Plate::rotation_matrix($j->{rotate}) : undef), $hole_lim)
     } 0 .. $#parts;
+    # walls thinner than the resin's smallest wall (same frame); a part used twice is measured once
+    require STLSlicer::Walls;
+    my ($wall_lim) = STLSlicer::Walls::limit($p);
+    my %wseen;
+    my @walls = map { my $j = $chosen[$_]; my $stl = $job->{parts}[$_]{stl};
+        $wseen{"$stl @{ $j->{rotate} }"} //= STLSlicer::Walls::find($stl, (grep({ $_ != 0 } @{ $j->{rotate} }) ? STLSlicer::Plate::rotation_matrix($j->{rotate}) : undef), $wall_lim)
+    } 0 .. $#parts;
     my @cos_sides = map { delete $_->{cosmetic_sides} } @parts;
     my $inst = STLSlicer::Plate::plan($p, \@parts, gap_mm => $ch->{gap_mm},
         info => sub ($stl, $rot) { STLSlicer::mesh_info($stl, $rot) },
@@ -349,6 +356,7 @@ sub plan (%o) {
         unless ($in->{copy} > 1) {
             push @risks, map { "part $i: $_" } @{ $use->{risks} };
             push @risks, STLSlicer::Openings::risk("part $i", $open[$i], STLSlicer::Openings::limit($p));
+            push @risks, STLSlicer::Walls::risk("part $i", $walls[$i], STLSlicer::Walls::limit($p));
             push @risks, sprintf("part %d: %d support(s) stand on the part itself and leave marks there", $i, $s->{supports}{on_part})
                 if $s && $s->{clean} && $s->{supports} && $s->{supports}{on_part};
             if ($s && $s->{clean} && $s->{supports} && (my $ct = $s->{supports}{contacts})) {
@@ -373,6 +381,7 @@ sub plan (%o) {
                         ($cos_sides[$i] && @{ $cos_sides[$i] } ? (cosmetic_tilt => STLSlicer::Orient::cosmetic_tilts($j, $cos_sides[$i])) : ()),
                         hollow_offer => $offers[$i],
                         small_openings => $open[$i],
+                        thin_walls => $walls[$i]{regions},
                         ($skips[$i] && @{ $skips[$i] } ? (orient_skipped => $skips[$i]) : ()),
                         ($s && $s->{clean} ? (prepared => { stl_sha256 => $s->{stl_sha256}, tried => $s->{tried}, check => $s->{check}, resin_ml => $s->{resin_ml},
                                                             ($s->{flat} ? (flat => $s->{flat}) : ()), ($s->{chamfer} ? (chamfer => $s->{chamfer}) : ()) },

@@ -868,7 +868,15 @@ general VLMs.
     limit and at most 10 mm, does not bridge onto solid below (slots, holes
     and cavities stay open) and does not reach the plate; offered when the
     orientation then prints with no supports, also in the re-ranking.
-    Open: thicker walls (needs a measured minimum wall per resin).
+    **Thin walls found 2026-12-24** (for every part, a plan risk; nothing is
+    changed): `ss_thin_walls` streams the part in layers of a sixth of the
+    limit (coarser for big parts, within 60 M cells), a 2-D opening by a disc
+    of half the limit (pieces with air on both sides along x or y) and short
+    solid runs along z; `Walls.pm` joins them across layers and drops a dome's
+    last layer, sharp vertical corners and the turn of a curved side. The limit
+    is the resin's `support_model.wall_min_mm`, else 0.6 mm. Open: a wall row
+    on the calibration plate to measure it, and a `thicken` proposal for own
+    designs (it changes fits, so it waits for the measured limit).
 
 ## 11. Risks and mitigations
 | Risk | Mitigation |

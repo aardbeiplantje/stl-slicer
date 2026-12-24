@@ -262,6 +262,14 @@ typedef struct { double cell_mm, added_mm3, max_depth_mm; int pieces, kept, brid
 void ss_chamfer_opts_default(ss_chamfer_opts *o);
 int  ss_chamfer_fill(const ss_mesh *m, const ss_chamfer_opts *o, ss_mesh *added, ss_chamfer_info *info, char *err);
 
+/* thin walls: solid thinner than min_mm across the layers (kind 1: a 2-D opening by a disc of min_mm/2, pieces with
+ * air on both sides along x or y) or along z (kind 2: a run with air below and above); one spot per piece per layer
+ * (cell_mm layers, 0 = min_mm/4; coarser so the grid stays within max_cells). *out: malloc'ed, free() */
+typedef struct { int kind, layer; double x0, y0, x1, y1, z, t_mm; size_t cells; } ss_thin_spot;
+typedef struct { double cell_mm, xy_mm3, z_mm2; size_t xy_spots, z_spots; } ss_thin_info;
+int  ss_thin_walls(const ss_mesh *m, double min_mm, double cell_mm, size_t max_cells, ss_thin_spot **out, size_t *nout,
+                   ss_thin_info *info, char *err);
+
 typedef struct {
     double cell_mm;
     size_t max_cells;

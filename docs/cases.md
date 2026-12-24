@@ -33,7 +33,11 @@ What this toolchain would have proposed:
 2. Alternative: a slight tilt (10–20°) still on supports. It only helps if
    the part is off the plate. Tilting alone, standing on the plate, keeps the
    cup.
-3. Report risks to flag: the windway slit (the sound depends on its width:
+3. Thin walls (found 2026-12-24 by the thin-wall check): the lettering cut
+   into the base (x ≈ 34.5–36.5 mm, the first 2 mm) leaves solid strips
+   and letter centres of about 0.1–0.35 mm between its strokes, below the
+   0.6 mm common limit; they may come out soft or missing.
+4. Report risks to flag: the windway slit (the sound depends on its width:
    check against `hole_comp_mm` once calibrated), elephant foot if it stays
    on the plate, and the uncalibrated support constants.
 

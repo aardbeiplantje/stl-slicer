@@ -136,6 +136,7 @@ sub params ($self, $printer_id, $resin_id, $layer_mm = undef) {
     $p{exposure_source} = $L->{calibrated} // 'unknown';
     $p{datasheet} = $rs->{datasheet} if ref $rs->{datasheet} eq 'HASH';
     $p{hole_min_d_mm} = _num($sm->{hole_min_d_mm}, 'smallest open hole', 0.1, 10) if defined $sm->{hole_min_d_mm};
+    $p{wall_min_mm} = _num($sm->{wall_min_mm}, 'smallest wall', 0.1, 5) if defined $sm->{wall_min_mm};
     return \%p;
 }
 

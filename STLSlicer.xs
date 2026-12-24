@@ -611,3 +611,38 @@ _openings(stl, rotation, step_mm, max_d_mm)
     RETVAL = newRV_noinc((SV *)res);
   OUTPUT:
     RETVAL
+
+SV *
+_thin_walls(stl, rotation, min_mm, cell_mm)
+    const char *stl
+    SV *rotation
+    double min_mm
+    double cell_mm
+  CODE:
+    /* { cell_mm, xy_mm3, z_mm2, spots => [ { kind => xy|z, layer, box => [x0,y0,x1,y1], z, t_mm, cells } ] } */
+    char err[SS_ERRLEN]; ss_mesh m; double r[9];
+    int rc = get_rot(aTHX_ rotation, r);
+    if (rc < 0) croak("rotation must have 9 numbers\n");
+    if (ss_mesh_load(&m, stl, err)) croak("%s\n", err);
+    if (rc > 0) ss_mesh_rotate(&m, r);
+    ss_mesh_bounds(&m);
+    ss_thin_spot *sp = NULL; size_t n = 0; ss_thin_info ti;
+    rc = ss_thin_walls(&m, min_mm, cell_mm, 60000000, &sp, &n, &ti, err);
+    ss_mesh_free(&m);
+    if (rc) croak("%s\n", err);
+    HV *res = newHV(); AV *a = newAV();
+    for (size_t i = 0; i < n; i++) {
+        HV *h = newHV(); AV *b = newAV();
+        hv_stores(h, "kind", newSVpv(sp[i].kind == 1 ? "xy" : "z", 0));
+        hv_stores(h, "layer", newSViv(sp[i].layer));
+        av_push(b, newSVnv(sp[i].x0)); av_push(b, newSVnv(sp[i].y0)); av_push(b, newSVnv(sp[i].x1)); av_push(b, newSVnv(sp[i].y1));
+        hv_stores(h, "box", newRV_noinc((SV *)b));
+        hv_stores(h, "z", newSVnv(sp[i].z)); hv_stores(h, "t_mm", newSVnv(sp[i].t_mm)); hv_stores(h, "cells", newSVuv(sp[i].cells));
+        av_push(a, newRV_noinc((SV *)h));
+    }
+    free(sp);
+    hv_stores(res, "cell_mm", newSVnv(ti.cell_mm)); hv_stores(res, "xy_mm3", newSVnv(ti.xy_mm3)); hv_stores(res, "z_mm2", newSVnv(ti.z_mm2));
+    hv_stores(res, "spots", newRV_noinc((SV *)a));
+    RETVAL = newRV_noinc((SV *)res);
+  OUTPUT:
+    RETVAL
