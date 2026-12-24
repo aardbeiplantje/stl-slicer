@@ -28,65 +28,48 @@ profile. Printers and resins are JSON profiles.
 
 ## Status
 
-**M1 works**: `stl2goo slice` turns an STL that needs no supports (or is
-already supported) into a GOO for the Saturn 4. Checked against a
-Lychee-sliced file that printed: header and every per-layer setting are
-identical, and layer pixels match at IoU ≈ 0.995–0.999. **M1b works**:
-several STLs (and copies) go on one plate, laid out automatically or at fixed
-positions, kept apart by their exact footprints (shapes that nest pack closer). **M3 (engine)**: `stl2goo orient` ranks candidate orientations
-by engine numbers (islands, overhang reach, suction cups, trapped resin, peel
-load) and writes renders for a vision model; `slice --orient auto` uses the
-best one that needs no supports. **M2 (engine)**: job directories for the
-aicli flow (`inspect` → `plan` with a verified `plan_hash` and `report.html`
-→ `export` → `replay`). **M2 (aicli)**: the `slice_inspect`, `slice_plan`
-and `slice_export` tools, as a patch in `aicli/`. **M4 v0 (supports)**:
-`plan` adds supports only where the chosen orientation would fail (islands,
-overhangs reaching past 3 mm, long shallow overhangs, the peel load of a
-lifted part), standing on the plate or lifting the part on a raft (its edge
-sloped in at 45°, so a scraper gets under it; wider tips before more of them
-when a lifted part's peel load needs it; nearby supports share a trunk, like
-tree supports), then checks
-the supported part again. **M5 v0 (hollowing, drain holes)**: hollowing is
-always offered (solid against hollow resin in the report) and taken on `auto`
-when it saves enough; every closed cavity gets a drain and a vent hole, cut
-by the rasterizer; supports inside a hollow hold its inner roof. **M6 v0
-(resin profiles from datasheets)**: `stl2goo profiles --new ID --data JSON`
-makes a resin profile from a datasheet's values on top of a base resin, checks
-it against every printer and layer height, and marks its exposures "datasheet
-(not printed yet)"; plans with such a resin carry that risk. `stl2goo datasheet
---pdf F` reads one resin TDS the model found for the run (aicli's SearXNG
-search, then a fetch of that one PDF): each value with the line it came from,
-and `data` ready for `profiles --new`. `STL2GOO_PROFILES`
-is a ':'-separated list of profile folders (new ones go to the first; the
-built-in ones always come last). A calibrated cantilever limit in a resin
-replaces the 3 mm default. **M7 v0 (calibration plate)**: `stl2goo
-calibrate` makes a plate per resin and layer height (arms 1–10 mm, pins
-0.3–1.5 mm, holes 0.5–2.5 mm, ramps 10–45°, islands of 4–144 mm² on one
-tip, a key block) with a labelled drawing; after the print, `calibrate --job
-... --survived JSON` (read from the photo by the model, confirmed by the
-user) writes the cantilever limit, the tip diameter, the smallest open hole,
-the shallowest overhang and the tip area per area held into the resin
-profile and marks the exposure
-printed, or changes the exposure for a new plate when it printed wrong.
-Plans also warn about designed openings narrower than the resin keeps open
-(from the calibration plate), and support tips are placed on the exact mesh
-surface. Slicing runs in `STL2GOO_THREADS` threads (default 4) with the same bytes
-for any count: the whistle in 2.6 s, the maze plate in 6.6 s.
+Built and tested; only the Lychee-sliced reference prints have been printed
+so far, none of stl2goo's own output yet. Details: [PLAN.md](PLAN.md), dated
+log: [docs/progress.md](docs/progress.md).
 
-**Cosmetic sides** (sides with relief, engraving or text, named by the
-model): no orientation turns one down; the rest are ranked by how layer lines
-fall on them; auto moves on when supports would touch one; drain holes stay
-off them; the report says per side whether it faces up, is a wall or leans,
-and suggests a thinner calibrated layer when one leans. **Supports** that
-have no straight way down go aside at 45° around the part instead of standing
-on it, when there is a way. **Own designs** (`"design":"own"`, M11): the
-plan may propose changes, so far a vent hole that breaks a suction cup,
-applied only when accepted by id; a downloaded model is never changed.
-**Hollow parts** with a big inner roof get a lattice of 55° struts inside
-instead of dozens of supports there, when that plan is clean (`--lattice`);
-only the struts that reach the roof are kept. The cavity's surface is
-smooth, so the wall is even (a 2 mm wall measures 1.9–2.3 mm, not one cell's
-step either way).
+- **Slicing (M1)**: GOO for the Saturn 4, checked against a Lychee file that
+  printed: identical header and per-layer settings, layer IoU 0.995–0.999.
+  Byte-identical for any `STL2GOO_THREADS` (default 4): the whistle in 2.6 s,
+  the maze plate in 6.6 s.
+- **Plates (M1b)**: several STLs and copies, laid out automatically or at
+  fixed positions, kept apart by their exact footprints (shapes that nest
+  pack closer).
+- **Jobs (M2)**: `inspect` → `plan` (verified `plan_hash`, `report.html`) →
+  `export` → `replay`; the aicli tools `slice_inspect`, `slice_plan`,
+  `slice_export`, `slice_profile` and `slice_calibrate` are on aicli `main`.
+- **Orientation (M3)**: candidates ranked by engine numbers (islands,
+  overhang reach, suction cups, trapped resin, peel load), with renders for a
+  vision model. **Cosmetic sides** (relief, engraving, text) are never turned
+  down, are ranked by how layer lines fall on them, and stay free of support
+  tips and drain holes.
+- **Supports (M4)**: only where the orientation would fail (islands,
+  overhangs past the calibrated limit, long shallow overhangs, the peel load
+  of a lifted part), each with its reason. Around the part at 45° when there
+  is no straight way down; nearby ones share a trunk; tips widen before more
+  are added; the raft's edge slopes in at 45°.
+- **Hollowing (M5)**: always offered, taken on `auto` when it saves enough.
+  The wall is even (a 2 mm wall measures 1.9–2.3 mm). Every closed cavity
+  gets a drain and a vent, plus a hole for each pocket that would keep resin
+  while the part hangs from the plate. A big inner roof can get a lattice of
+  55° struts (`--lattice`) instead of internal supports; only the struts that
+  reach the roof are kept.
+- **Resins (M6)**: `profiles --new` from datasheet values, checked against
+  every printer and layer height and marked "not printed yet";
+  `stl2goo datasheet --pdf F` reads the one TDS a run found (aicli search,
+  then fetch). `STL2GOO_PROFILES` is a ':'-separated list of profile folders.
+- **Calibration (M7)**: `stl2goo calibrate` makes a plate per resin and layer
+  height (arms, pins, holes, ramps, islands); `--survived` writes the
+  cantilever limit, tip diameter, smallest open hole, shallowest overhang and
+  tip area per area held into the resin profile. Plans warn about designed
+  openings narrower than the resin keeps open.
+- **Own designs (M11)**: with `"design":"own"` the plan may propose changes
+  (so far a vent that breaks a suction cup), applied only when accepted by
+  id. A downloaded model is never changed.
 
 Next: test prints and the model eval (both on the user's machine), then the
 rest of the open items in PLAN.md §10.

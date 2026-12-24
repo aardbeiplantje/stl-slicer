@@ -257,6 +257,7 @@ sub _part ($stl, $cand, $params, $out_stl, %o) {
         }
         if ($drains) {
             $res->{drains} = { enclosed => $r->{drains}{enclosed}, enclosed_ml => _r2($r->{drains}{enclosed_mm3} / 1000), holes => _holes($r, $avoid),
+                               pockets => $r->{drains}{pockets} // 0, hang_ml => _r2(($r->{drains}{hang_mm3} // 0) / 1000),
                                ($o{vent_cups} ? (cups => $r->{drains}{cups}) : ()) };
         }
         push @tried, { lift_mm => $need_sup ? _r2($i->{lift_mm}) : 0, clean => $res->{clean},

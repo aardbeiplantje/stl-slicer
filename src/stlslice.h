@@ -261,7 +261,10 @@ typedef struct {
     int    cups;
     double min_cup_mm2;
 } ss_drain_opts;
-typedef struct { double cell_mm, enclosed_mm3; int enclosed, holes, down, cups; uint32_t cup_mask; /* bit i: cut i vents a cup */ } ss_drain_info;
+typedef struct { double cell_mm, enclosed_mm3; int enclosed, holes, down, cups; uint32_t cup_mask; /* bit i: cut i vents a cup */
+                 int pockets;        /* holes added for pockets that keep resin while the part hangs from the plate */
+                 double hang_mm3;    /* resin still kept in pockets while it hangs (no hole found or the hole limit) */
+} ss_drain_info;
 void ss_drain_opts_default(ss_drain_opts *o);
 /* holes for every piece of enclosed air of m (plate frame, standing on z = 0):
  * up to max_cuts cylinders (7 doubles each, see ss_params.cuts) */

@@ -43,14 +43,25 @@ is sha("$T/cube_h2.stl"), $h1, '... byte-identical on a second run';
 write_stl("$T/ball.stl", sphere_tris(0, 0, 30, 30));
 my $nball = () = sphere_tris(0, 0, 30, 30);
 my $rb = STLSlicer::_prepare("$T/ball.stl", undef, { hollow => { wall_mm => 2 } }, {}, "$T/ball_h.stl");
-my @cavt = (read_stl_tris("$T/ball_h.stl"))[$nball .. 1e9];
-@cavt = grep { defined } @cavt;
+my @cavt = read_stl_tris("$T/ball_h.stl");
+splice @cavt, 0, $nball;                 # the cavity's triangles follow the part's
 my @wall = sort { $a <=> $b } map { my $t = $_; map { 30 - sqrt($_->[0] ** 2 + $_->[1] ** 2 + ($_->[2] - 30) ** 2) } @$t } @cavt;
 my $mean = 0; $mean += $_ for @wall; $mean /= @wall;
 ok @wall > 1000 && $wall[0] > 1.8 && $wall[-1] < 2.35, sprintf('sphere: the 2 mm wall is %.2f to %.2f mm (mean %.2f) on %.2f mm cells', $wall[0], $wall[-1], $mean, $rb->{hollow}{cell_mm});
 cmp_ok abs($rb->{volume_mm3} / 1000 - (STLSlicer::mesh_info("$T/ball.stl")->{volume_mm3} - $rb->{hollow}{cavity_mm3}) / 1000), '<', 0.001,
     '... cavity_mm3 is what the shell takes out';
 cmp_ok abs($rb->{cured_mm3} - $rb->{volume_mm3}) / $rb->{volume_mm3}, '<', 0.02, sprintf('... the shell is closed: sliced %.0f mm3, mesh %.0f mm3', $rb->{cured_mm3}, $rb->{volume_mm3});
+
+# pockets while it hangs from the plate (gravity along +z after printing): two
+# hollow towers on a hollow base: the vent serves one tower top, the other
+# tower's top gets its own hole
+write_stl("$T/u.stl", box_tris(0, 0, 0, 60, 20, 10), box_tris(0, 0, 10, 20, 20, 40), box_tris(40, 0, 10, 60, 20, 35));
+my $ru = STLSlicer::_prepare("$T/u.stl", undef, { hollow => { wall_mm => 2 }, drains => {} }, {}, undef);
+is $ru->{drains}{holes}, 3, 'two towers: a drain, a vent and one more hole';
+is $ru->{drains}{pockets}, 1, '... the third for the pocket in the lower tower';
+cmp_ok abs($ru->{cuts}[2][2] - 31.6), '<', 0.5, sprintf('... at the top of that tower (z %.1f)', $ru->{cuts}[2][2]);
+cmp_ok $ru->{drains}{hang_mm3}, '<', 1, '... nothing stays while it hangs';
+is $r->{drains}{pockets}, 0, 'a box cavity drains through its vent: no pocket hole';
 
 # the slicer cuts the holes: pixels in a layer at the drain's height
 my $st = STLSlicer::_slice_parts("$T/cube.goo", $p, [{ stl => "$T/cube_h.stl", place => { at_x => 100, at_y => 60 }, cuts => $r->{cuts} }]);

@@ -62,7 +62,8 @@ those steps.
 - Layout: `src/` (C), `STLSlicer.xs` (XS glue), `lib/` (Perl), `bin/`, `hip/`,
   `aicli/` (the aicli tool patch and its tests), `profiles/printers`,
   `profiles/resins`, `t/` (`prove -lr t`), `t/data/` (tiny fixtures only),
-  `docs/` (verified formats: `docs/goo-format.md` is the GOO reference),
+  `docs/` (verified formats: `docs/goo-format.md` is the GOO reference;
+  `docs/progress.md` is the dated log, `docs/cases.md` the reference prints),
   `tools/` (dev tools, e.g. `goo-dump.pl`), `proto/` (throw-away prototypes,
   not part of the engine).
 - Units: millimetres, seconds, mm/min for speeds (as GOO stores them), µm
@@ -81,6 +82,9 @@ those steps.
 
 ## Testing
 
+- Run tests under a memory cap (`( ulimit -v 4000000; prove -lr t )`): the host
+  is shared with inference, and a runaway test once got rocm-inference
+  OOM-killed. Every test file stays under about 250 MB.
 - Unit tests for every encoder/decoder (RLE round-trip, header field offsets).
 - Golden tests on generated meshes (see `t/02_slice.t`); same hashes on aarch64
   later (deferred).

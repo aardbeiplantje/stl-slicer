@@ -385,6 +385,66 @@ done:
 
 /* ---- drain and vent holes ---- */
 
+/* After printing, the part hangs from the plate: gravity points along +z.
+ * Which cells of piece id still hold resin when it has drained through the
+ * cuts cu[0 .. n)? Resin at a cell runs out when some path to a hole never
+ * climbs above it (to a lower z): a bottleneck flood from the holes, by
+ * buckets of the highest level reachable, from the bottom (high z) up.
+ * hang: 1 = drains, 2 = stays. next is scratch (one int32 per cell), heads
+ * one per layer. Returns the cells that stay. */
+static size_t hang_flood(const int32_t *lab, int32_t id, int zlo, int zhi, int gw, int gh, int gd, size_t plane,
+                         double c, double ox, double oy, const double *cu, size_t n, uint8_t *hang,
+                         int32_t *next, int32_t *heads) {
+    static const int dx6[6] = {1, -1, 0, 0, 0, 0}, dy6[6] = {0, 0, 1, -1, 0, 0}, dz6[6] = {0, 0, 0, 0, 1, -1};
+    for (int z = zlo; z <= zhi; z++) for (size_t q = (size_t)z * plane; q < (size_t)(z + 1) * plane; q++) if (lab[q] == id) hang[q] = 0;
+    for (int b = 0; b < gd; b++) heads[b] = -1;
+    /* seeds: piece cells the holes pass through */
+    for (size_t h = 0; h < n; h++) {
+        const double *k = cu + 7 * h;
+        double rr = k[6] + 0.5 * c, ex = k[3] - k[0], ey = k[4] - k[1], ez = k[5] - k[2], ee = ex * ex + ey * ey + ez * ez;
+        double lo[3], hi[3];
+        for (int a = 0; a < 3; a++) { lo[a] = (k[a] < k[a + 3] ? k[a] : k[a + 3]) - rr; hi[a] = (k[a] > k[a + 3] ? k[a] : k[a + 3]) + rr; }
+        int x0 = (int)floor((lo[0] - ox) / c), x1 = (int)floor((hi[0] - ox) / c), y0 = (int)floor((lo[1] - oy) / c), y1 = (int)floor((hi[1] - oy) / c);
+        int z0 = (int)floor(lo[2] / c), z1 = (int)floor(hi[2] / c);
+        if (x0 < 0) x0 = 0;
+        if (y0 < 0) y0 = 0;
+        if (z0 < zlo) z0 = zlo;
+        if (x1 >= gw) x1 = gw - 1;
+        if (y1 >= gh) y1 = gh - 1;
+        if (z1 > zhi) z1 = zhi;
+        for (int z = z0; z <= z1; z++) for (int y = y0; y <= y1; y++) for (int x = x0; x <= x1; x++) {
+            size_t q = (size_t)z * plane + (size_t)y * gw + x;
+            if (lab[q] != id || hang[q]) continue;
+            double px = ox + (x + 0.5) * c - k[0], py = oy + (y + 0.5) * c - k[1], pz = (z + 0.5) * c - k[2];
+            double t = ee > 0 ? (px * ex + py * ey + pz * ez) / ee : 0;
+            if (t < 0) t = 0;
+            if (t > 1) t = 1;
+            double dx = px - t * ex, dy = py - t * ey, dz = pz - t * ez;
+            if (dx * dx + dy * dy + dz * dz > rr * rr) continue;
+            hang[q] = 1; next[q] = heads[z]; heads[z] = (int32_t)q;
+        }
+    }
+    for (int b = gd - 1; b >= 0; b--) {
+        while (heads[b] >= 0) {
+            size_t i = (size_t)heads[b]; heads[b] = next[i];
+            int z = (int)(i / plane), rr = (int)(i % plane), y = rr / gw, x = rr % gw;
+            for (int k = 0; k < 6; k++) {
+                int X = x + dx6[k], Y = y + dy6[k], Z = z + dz6[k];
+                if (X < 0 || Y < 0 || Z < 0 || X >= gw || Y >= gh || Z >= gd) continue;
+                size_t q = (size_t)Z * plane + (size_t)Y * gw + X;
+                if (lab[q] != id || hang[q]) continue;
+                int sq = b < Z ? b : Z;
+                hang[q] = sq < Z ? 2 : 1;
+                next[q] = heads[sq]; heads[sq] = (int32_t)q;
+            }
+        }
+    }
+    size_t left = 0;
+    for (int z = zlo; z <= zhi; z++) for (size_t q = (size_t)z * plane; q < (size_t)(z + 1) * plane; q++)
+        if (lab[q] == id) { if (!hang[q]) hang[q] = 2; if (hang[q] == 2) left++; }
+    return left;
+}
+
 int ss_drain_plan(const ss_mesh *m, const ss_drain_opts *o, double *cuts, size_t max_cuts, size_t *ncuts,
                   ss_drain_info *info, char *err) {
     memset(info, 0, sizeof *info);
@@ -403,9 +463,12 @@ int ss_drain_plan(const ss_mesh *m, const ss_drain_opts *o, double *cuts, size_t
     int32_t *stack = malloc(N * sizeof *stack), *lab = calloc(N, sizeof *lab);
     uint8_t *low = NULL, *cupc = NULL;                    /* cups mode: air vented within the layers printed so far; cup cells */
     int32_t *zcnt = NULL;                                 /* cups mode: cells per layer of the piece */
+    uint8_t *hang = NULL; int32_t *heads = NULL;          /* pockets while the part hangs (closed pieces) */
     int rc = -1;
     if (!g || !out || !stack || !lab) { snprintf(err, SS_ERRLEN, "out of memory (drain grid)"); goto done; }
     if (voxelize(m, c, ox, oy, 0, gw, gh, nz, g, err)) goto done;
+    hang = calloc(N, 1); heads = malloc((size_t)gd * sizeof *heads);
+    if (!hang || !heads) { snprintf(err, SS_ERRLEN, "out of memory (drain grid)"); goto done; }
     static const int dx6[6] = {1, -1, 0, 0, 0, 0}, dy6[6] = {0, 0, 1, -1, 0, 0}, dz6[6] = {0, 0, 0, 0, 1, -1};
     /* outside air: flood from the sides and the open top */
     size_t sp = 0;
@@ -480,12 +543,56 @@ int ss_drain_plan(const ss_mesh *m, const ss_drain_opts *o, double *cuts, size_t
         } else if (cnt * c3 < o->min_ml * 1000) continue;
         if (is_cup) info->cups++;
         else { info->enclosed++; info->enclosed_mm3 += cnt * c3; }
-        /* drain at the lowest layer, vent at the highest */
-        for (int pass = 0; pass < 2; pass++) {
-            int zl = pass == 0 ? zlo : zhi;
-            if (pass == 1 && (is_cup || zhi - zlo < 2 * rcell)) break;   /* a flat piece: one hole does both; a cup is open on top */
-            /* directions: drain +x -x +y -y -z; vent +x -x +y -y +z */
-            int dirs[5] = {0, 1, 2, 3, pass == 0 ? 5 : 4};
+        /* drain at the lowest layer, vent at the highest; then, while the part
+         * hangs from the plate after printing (gravity along +z), a hole at the
+         * low point (highest z) of every pocket that still keeps min_ml */
+        size_t first = *ncuts;
+        size_t failed[32]; int nfailed = 0;                   /* pockets with no way out: a cell of each */
+        for (int pass = 0; pass < 2 + 32; pass++) {
+            int vent = pass > 0, zl = pass == 0 ? zlo : zhi;
+            if (pass == 1 && (is_cup || zhi - zlo < 2 * rcell)) continue;   /* a flat piece: one hole does both; a cup is open on top */
+            if (pass >= 2) {
+                if (is_cup || *ncuts == first) break;
+                size_t left = hang_flood(lab, id, zlo, zhi, gw, gh, gd, plane, c, ox, oy, cuts + 7 * first, *ncuts - first, hang, stack, heads);
+                /* pockets: 6-connected pieces of what stays (3 = seen); the largest of at least min_ml */
+                size_t bseed = 0, bcnt = 0; int bz = -1;
+                for (int z = zlo; z <= zhi; z++) for (size_t q0 = (size_t)z * plane; q0 < (size_t)(z + 1) * plane; q0++) {
+                    if (lab[q0] != id || hang[q0] != 2) continue;
+                    size_t sp2 = 0, cnt2 = 0; int zmax = z, bad = 0;
+                    hang[q0] = 3; stack[sp2++] = (int32_t)q0;
+                    while (sp2) {
+                        size_t j = (size_t)stack[--sp2]; cnt2++;
+                        for (int f = 0; f < nfailed; f++) if (failed[f] == j) bad = 1;
+                        int jz = (int)(j / plane), jr = (int)(j % plane), jy = jr / gw, jx = jr % gw;
+                        if (jz > zmax) zmax = jz;
+                        for (int k = 0; k < 6; k++) {
+                            int X = jx + dx6[k], Y = jy + dy6[k], Z = jz + dz6[k];
+                            if (X < 0 || Y < 0 || Z < 0 || X >= gw || Y >= gh || Z >= gd) continue;
+                            size_t q = (size_t)Z * plane + (size_t)Y * gw + X;
+                            if (lab[q] == id && hang[q] == 2) { hang[q] = 3; stack[sp2++] = (int32_t)q; }
+                        }
+                    }
+                    if (!bad && cnt2 * c3 >= o->min_ml * 1000 && cnt2 > bcnt) { bcnt = cnt2; bseed = q0; bz = zmax; }
+                }
+                if (!bcnt) { info->hang_mm3 += left * c3; break; }
+                if (*ncuts >= max_cuts || (int)*ncuts >= o->max_holes) { info->hang_mm3 += left * c3; break; }
+                /* mark the chosen pocket 4: its cells at its low point are where the hole starts */
+                size_t sp2 = 0; hang[bseed] = 4; stack[sp2++] = (int32_t)bseed;
+                while (sp2) {
+                    size_t j = (size_t)stack[--sp2];
+                    int jz = (int)(j / plane), jr = (int)(j % plane), jy = jr / gw, jx = jr % gw;
+                    for (int k = 0; k < 6; k++) {
+                        int X = jx + dx6[k], Y = jy + dy6[k], Z = jz + dz6[k];
+                        if (X < 0 || Y < 0 || Z < 0 || X >= gw || Y >= gh || Z >= gd) continue;
+                        size_t q = (size_t)Z * plane + (size_t)Y * gw + X;
+                        if (lab[q] == id && hang[q] == 3) { hang[q] = 4; stack[sp2++] = (int32_t)q; }
+                    }
+                }
+                zl = bz;
+                if (nfailed < 32) failed[nfailed] = bseed;   /* recorded as failed unless a hole is found below */
+            }
+            /* directions: drain +x -x +y -y -z; vent (and pocket) +x -x +y -y +z */
+            int dirs[5] = {0, 1, 2, 3, vent ? 4 : 5};
             long long best = -1; size_t bi = 0; int bk = 0, bsteps = 0;
             int avoided[6] = {0};                             /* hole directions that leave through a cosmetic side */
             for (int k = 0; k < 6; k++) for (size_t a = 0; a < o->navoid; a++) {
@@ -494,7 +601,7 @@ int ss_drain_plan(const ss_mesh *m, const ss_drain_opts *o, double *cuts, size_t
             }
             for (int y = 0; y < gh; y++) for (int x = 0; x < gw; x++) {
                 size_t i = (size_t)zl * plane + (size_t)y * gw + x;
-                if (lab[i] != id) continue;
+                if (lab[i] != id || (pass >= 2 && hang[i] != 4)) continue;
                 for (int di = 0; di < 5; di++) {
                     int k = dirs[di];
                     int X = x, Y = y, Z = zl, len = 0, ok = 0, steps = 0;
@@ -524,7 +631,7 @@ int ss_drain_plan(const ss_mesh *m, const ss_drain_opts *o, double *cuts, size_t
                     if (!clear) continue;
                     /* how much of the hole's width opens into the piece (not at its corner) */
                     int cover = 0;
-                    int zc = k < 4 ? (pass == 0 ? zl + rcell : zl - rcell) : zl;   /* a side hole sits on the floor / under the roof */
+                    int zc = k < 4 ? (vent ? zl - rcell : zl + rcell) : zl;   /* a side hole sits on the floor / under the roof */
                     for (int a = -rcell; a <= rcell; a++) for (int b = -rcell; b <= rcell; b++) {
                         if (a * a + b * b > rcell * rcell) continue;
                         int PX = x, PY = y, PZ = zc;
@@ -540,13 +647,13 @@ int ss_drain_plan(const ss_mesh *m, const ss_drain_opts *o, double *cuts, size_t
                     if (best < 0 || score < best) { best = score; bi = i; bk = k; bsteps = steps; }
                 }
             }
-            if (best < 0) continue;                               /* no way out found: the check will say so */
+            if (best < 0) { if (pass >= 2 && nfailed < 32) nfailed++; continue; }   /* no way out found: the check will say so */
             if (*ncuts >= max_cuts || (int)*ncuts >= o->max_holes) break;
             int x = (int)(bi % plane % gw), y = (int)(bi % plane / gw);
             double cx = ox + (x + 0.5) * c, cy = oy + (y + 0.5) * c, cz = (zl + 0.5) * c;
             if (bk < 4) {                                          /* a side hole: its bottom at the floor (drain) or its top at the roof (vent) */
-                double zf = pass == 0 ? zl * c + r : (zl + 1) * c - r;
-                if ((pass == 0 && zf > cz) || (pass == 1 && zf < cz)) cz = zf;
+                double zf = vent ? (zl + 1) * c - r : zl * c + r;
+                if ((!vent && zf > cz) || (vent && zf < cz)) cz = zf;
             }
             double *cu = cuts + 7 * *ncuts;
             cu[0] = cx - dx6[bk] * c; cu[1] = cy - dy6[bk] * c; cu[2] = cz - dz6[bk] * c;
@@ -556,11 +663,12 @@ int ss_drain_plan(const ss_mesh *m, const ss_drain_opts *o, double *cuts, size_t
             if (is_cup && *ncuts < 32) info->cup_mask |= (uint32_t)1 << *ncuts;
             (*ncuts)++; info->holes++;
             if (bk == 5) info->down++;
+            if (pass >= 2) info->pockets++;
         }
     }
     rc = 0;
 done:
 #undef PIECE
-    free(g); free(out); free(stack); free(lab); free(low); free(cupc); free(zcnt);
+    free(g); free(out); free(stack); free(lab); free(low); free(cupc); free(zcnt); free(hang); free(heads);
     return rc;
 }

@@ -449,7 +449,7 @@ _prepare(stl, rotation, opts, oopts, out_stl)
     hv_stores(hv, "lattice_runs", newSViv(hi.lattice_runs)); hv_stores(hv, "lattice_kept", newSViv(hi.lattice_kept));
     hv_stores(hv, "cavities", newSViv(hi.cavities)); hv_stores(hv, "solid_mm3", newSVnv(vol0)); hv_stores(hv, "part_mm3", newSVnv(part_vol));
     hv_stores(dv, "cell_mm", newSVnv(di.cell_mm)); hv_stores(dv, "enclosed_mm3", newSVnv(di.enclosed_mm3));
-    hv_stores(dv, "enclosed", newSViv(di.enclosed)); hv_stores(dv, "holes", newSViv(di.holes)); hv_stores(dv, "down", newSViv(di.down)); hv_stores(dv, "cups", newSViv(di.cups));
+    hv_stores(dv, "enclosed", newSViv(di.enclosed)); hv_stores(dv, "holes", newSViv(di.holes)); hv_stores(dv, "down", newSViv(di.down)); hv_stores(dv, "cups", newSViv(di.cups)); hv_stores(dv, "pockets", newSViv(di.pockets)); hv_stores(dv, "hang_mm3", newSVnv(di.hang_mm3));
     { AV *ck = newAV(); for (size_t i = 0; i < ncuts; i++) av_push(ck, newSViv((di.cup_mask >> i) & 1)); hv_stores(dv, "cup_cut", newRV_noinc((SV *)ck)); }
     for (size_t k = 0; k < ncuts; k++) {
         AV *c = newAV();

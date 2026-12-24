@@ -103,6 +103,10 @@ sub expect_items ($v, $plan) {
         my %dir = ('+x' => 'the +x side', '-x' => 'the -x side', '+y' => 'the +y side', '-y' => 'the -y side', '+z' => 'the top', '-z' => 'the bottom');
         push @e, sprintf("<b>%d drain hole%s</b> of %.1f mm (%s) let the resin inside run out and air in; the lower one drains, the upper one vents. Rinse the inside through them and cure it with them open; plug them afterwards if you like.",
             scalar @h, (@h == 1 ? '' : 's'), $h[0]{d_mm}, join(', ', map { sprintf('in %s at z %.1f mm of the part as printed', $dir{ $_->{dir} } // $_->{dir}, $_->{at}[2]) } @h)) if @h;
+        push @e, sprintf("%d of them drain%s a pocket that would keep resin while the part hangs from the plate after printing (it hangs top down, so resin runs toward the last layers).",
+            $d->{pockets}, ($d->{pockets} == 1 ? 's' : '')) if $d->{pockets};
+        push @e, sprintf("<b>%.2f ml of resin stays in pockets</b> while it hangs from the plate (no hole found for them): turn the part to empty them while rinsing.", $d->{hang_ml})
+            if ($d->{hang_ml} // 0) >= 0.05;
         my @c = grep { defined $_->{cosmetic} } @h;
         push @e, sprintf("<b>%d drain hole%s go%s through the cosmetic side %s</b>: the cavity has no other way out in this orientation.",
             scalar @c, (@c == 1 ? '' : 's'), (@c == 1 ? 'es' : ''), esc(join(', ', do { my %u; grep { !$u{$_}++ } map { $_->{cosmetic} } @c }))) if @c;
