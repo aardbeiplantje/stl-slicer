@@ -42,6 +42,7 @@ Status: M1, M1b and M2 done; v0 of M3–M7 and M11 built; none of stl2goo's own 
 | 2026-12-23 | **Raft chamfer** (M4 open item): the raft's edge slopes in at 45° by `raft_chamfer_mm` (1 mm, at most the raft's thickness and margin): full size on the plate, 1 mm smaller at its top, so a scraper gets under it. The top is the same hull around the same feet at the smaller radius (the hull keeps its vertices, so top and bottom pair up). The plan records it and the report says so. The maze cover (c14, lifted 5.7 mm, 8 supports, raft 628 mm²): clean, replay identical. t/06. 478 tests. |
 | 2026-12-23 | **Tip size from the load** (M4 open item, §5.5 step 3): a lifted part hangs on its raft tips while it peels. When its plan has to add tips for that load, it is planned again with the tips it needs anyway made wide enough to carry it (in 0.05 mm steps, up to `tip_d_max_mm` 0.6), and only the rest is added as more tips. A 20 mm cube on a raft (27 base tips): a peak load of 2000 mm² gives 0.45 mm tips and no extra tips instead of 5; 6000 mm² gives 0.6 mm tips and 43 supports instead of 96. The plan records `tip_d_mm` and `tip_d_from_mm`, and the report says why. t/06. 486 tests. |
 | 2026-12-24 | **The lattice follows the roof** (M5 open item): each line of the lattice is walked up through the cavity and split into runs (from the floor or a wall up to where it meets solid). A run is kept only when no solid lies within `hollow.lattice_roof_mm` (default half the strut, 0.75 mm) of its top end in its last layer; a run that ends on a wall holds nothing and is left out (< 0 keeps every strut). Since every run starts on solid, a kept strut never starts in the air. 40 mm cube: 36 of 148 struts, 1.2 ml of lattice instead of 5.4, still 0 supports inside, 17.0 ml in all (the plain hollow plan: 17.3 ml with 57 supports inside); 80×60×25 box: 7.4 ml instead of 10.4, the same 29 supports inside. Found on the way: the shallow-overhang measure (orient.c and the planner) counted a thin strut as new solid hanging free, because over the 2 mm window it moves further than its own width; it now measures from any solid in the lower layer, so a 55° strut is steep. And a hollow part whose solid form had no shallow overhangs is planned again with shallow tips when its check finds some. Whistle (c0, 0 supports) and cover (c14, 8) unchanged. Report: how many struts are kept. t/07. 491 tests. |
+| 2026-12-24 | **Calibration plate v2** (M7 open items): the base is 80×64 mm and has two more rows. Row D: ramps whose unsupported underside rises at 10–45° from level; the shallowest clean one becomes `support_model.overhang_min_deg`, which the profile passes on as `supports.slope_deg` (the orientation check measures shallow overhangs at that angle, the planner supports them, the risk names it; 25° until calibrated). Row E: square islands of 4–144 mm², each held only by one 0.4 mm tip on a 1 mm shaft; the largest that stayed gives `supports.tip_area_per_load` = 2 × tip area / that island (0.002 until calibrated). `--survived` takes `slope_deg` and `island_mm2` for a v2 plate (required with `plate: ok`, refused with the options when not on the plate); v1 plates still apply without them. Same print time (1 h 19 min), 13.4 ml instead of 6.4. The engine sees row E as islands (its cell is wider than the tips), as expected for a plate meant to fail. t/09. |
 
 Next, needing the user: the model eval (§8.5) on the user's machine; test
 prints of the re-sliced whistle, the maze cover with our plan, a hollow part,
@@ -625,7 +626,7 @@ result when the child ends, and the files they write are offered on the page.
 | `slice_plan` | `job`, per part: `orientation`, `cosmetic[]`, `keep_clear[]`, `hollow` (auto/yes/no), `wall_mm`, `drains[]`, `supports` (auto/none/presupported), `notes` (the model's rationale for the report); plate: `layout` (auto, or `at` per part) | hollow, drains, supports, verify, report | numbers, risks, `report.html`, `plan_hash` |
 | `slice_export` | `job`, `plan_hash` | encode GOO and previews | `name.goo`, size, time, resin |
 | `slice_profile` | `action` (list/printer/resin/new), `id`, `from`, `data` (JSON), `replace` | profile listing, one profile, or a new resin: stl2goo validates every value and every printer/layer before it writes (built: not a job) | the refusal with its options, or the stored profile and warnings |
-| `slice_calibrate` | `printer`, `resin`, `layer`, or `job` + `cantilever_mm`, `pin_d_mm`, `hole_d_mm`, `plate`, `notes` (after the photo) | make the calibration plate, or write the measured constants (built: a job) | the plate's `.goo` and report, or the changes written to the resin |
+| `slice_calibrate` | `printer`, `resin`, `layer`, or `job` + `cantilever_mm`, `pin_d_mm`, `hole_d_mm`, `slope_deg`, `island_mm2` (v2 plates), `plate`, `notes` (after the photo) | make the calibration plate, or write the measured constants (built: a job) | the plate's `.goo` and report, or the changes written to the resin |
 
 Tool code in aicli (confirmed against aicli `main` b5ca85e): each tool is a
 row in `$tools::TOOLS` with `job => 1`, plus a handler named after its tag
@@ -811,7 +812,7 @@ general VLMs.
    it since 2026-12-23) (tips on cosmetic sides are counted and avoided
    by orientation since 2026-12-23), tip size per tip from the load it holds (wider tips for the peel load of a lifted part and the raft chamfer done 2026-12-23), exact footprints in the layout
    (each tip's contact is checked on the exact mesh since 2026-12-23), and calibrating
-   `tip_area_per_load` and the cantilever limit from prints (§8.4).
+   `tip_area_per_load`, the cantilever limit and the shallowest overhang from prints (§8.4; the plate measures all three since 2026-12-24).
 6. **M5 – hollowing (always offered), drain holes, cup detection.**
    **v0 done 2026-12-22** (§5.4 as built). Lattice instead of
    internal supports for big inner roofs and holes off cosmetic sides done 2026-12-23,
@@ -829,10 +830,11 @@ general VLMs.
 8. **M7 – calibration loop**: generated plate, photo reading, profile update.
    **v0 done 2026-12-23**: the plate (arms, pins, holes), its drawing,
    thresholds from the photo, the profile update and exposure steps, aicli
-   `slice_calibrate`. Open: arms at several overhang angles, islands of
-   increasing area, an exposure matrix (per-layer exposure bands or grey
+   `slice_calibrate`. v2 (2026-12-24): ramps 10–45° (the shallowest
+   overhang) and islands of 4–144 mm² on one tip (tip area per area held).
+   Open: an exposure matrix (per-layer exposure bands or grey
    levels), XY/hole compensation from measured sizes, a per-release plate
-   (Ultra tilt). Built since: `hole_min_d_mm` warns about designed openings
+   (Ultra tilt), arms at several angles (the ramps cover the angle for now). Built since: `hole_min_d_mm` warns about designed openings
    that may close.
 9. **M8 – HIP helper**, memory budget next to inference, CPU/GPU equivalence.
 10. **M9 – more printers** (other GOO machines as profiles, then other

@@ -120,7 +120,7 @@ sub judge ($m, $params) {
         $m->{island_list}[0]{z_mm} // 0) if $f{needs_supports} && $m->{island_mm2} >= $isl_min;
     push @risks, sprintf("%.0f mm2 of overhang reaches more than the cantilever limit (up to %.1f mm) past the layer below: needs supports",
         $m->{unsupported_mm2}, $m->{max_cantilever_mm}) if $f{needs_supports} && $m->{unsupported_mm2} > 0;
-    push @risks, sprintf("%.0f mm2 of overhang is shallower than 25 deg: needs supports", $m->{shallow_mm2})
+    push @risks, sprintf("%.0f mm2 of overhang is shallower than %g deg: needs supports", $m->{shallow_mm2}, ($params->{supports} // {})->{slope_deg} // 25)
         if $m->{shallow_mm2} >= $T{shallow_mm2};
     push @risks, sprintf("%.1f ml of resin is trapped with no way out (cavity closed toward the vat): needs drain holes", $m->{trapped_mm3} / 1000)
         if $f{needs_drains};
@@ -161,8 +161,11 @@ sub metrics_out ($m) {
 }
 
 # evaluate one fixed rotation (matrix or undef): { metrics, flags, risks, score, ... }
-# engine options from the resin: a calibrated cantilever limit replaces the default
-sub _engine ($params) { my $c = ($params->{supports} // {})->{cantilever_mm}; defined $c ? { cantilever_mm => $c } : {} }
+# engine options from the resin: a calibrated cantilever limit and shallowest overhang replace the defaults
+sub _engine ($params) {
+    my $s = $params->{supports} // {};
+    return { map { defined $s->{$_} ? ($_ => $s->{$_}) : () } qw(cantilever_mm slope_deg) };
+}
 
 sub evaluate ($stl, $matrix, $params, %o) {
     my $m = STLSlicer::_orient($stl, [$matrix], $o{engine} // _engine($params))->[0];

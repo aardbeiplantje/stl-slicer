@@ -38,6 +38,7 @@ our %SUP = (
     base_len_mm    => 1.0,
     route_max_mm   => 10.0,   # a support with no straight way down goes aside at 45 deg up to this far (0 = stand on the part)
     cantilever_mm  => 3.0,    # the same limit as the orientation flags
+    slope_deg      => 25,     # overhangs shallower than this over 2 mm get supports (the calibration plate's row D)
     # peel load (lifted parts hang on their tips): total tip area >= this x the
     # peak peel area (solid + cups). 0.002 = peel ~0.01 N/mm2, x2 safety, over a
     # green-state strength of ~10 N/mm2: a first guess for the calibration loop
@@ -138,7 +139,7 @@ sub cup_vents ($stl, $cand, $params, $cosmetic = undef) {
     my $avoid = cosmetic_frame($rot, $cosmetic);
     my $do = _opts(\%DRAIN, $params->{drains});
     my $r = STLSlicer::_prepare($stl, $rot, { drains => { %$do, cups => 1, min_cup_mm2 => $CUP_MIN_MM2, (@$avoid ? (avoid => [map { $_->{plate} } @$avoid]) : ()) } },
-                                { cantilever_mm => support_options($params)->{cantilever_mm} }, undef);
+                                STLSlicer::Orient::_engine({ supports => support_options($params) }), undef);
     my @holes = grep { $_->{vents_cup} } @{ _holes($r, $avoid) };
     return { holes => \@holes, cups => $r->{drains}{cups}, max_cup_mm2 => _r1($r->{check}{max_cup_mm2}) };
 }
@@ -182,7 +183,7 @@ sub _part ($stl, $cand, $params, $out_stl, %o) {
     # cosmetic sides turned into the plate frame: drain holes do not leave through them unless they must
     my $avoid = cosmetic_frame($rot, $o{cosmetic});
     # long shallow overhangs only get tips when they are over the flag limit (the whistle printed with 474 mm2)
-    my $slope = ($cand->{metrics}{shallow_mm2} // 0) >= $STLSlicer::Orient::T{shallow_mm2} ? 25 : 0;
+    my $slope = ($cand->{metrics}{shallow_mm2} // 0) >= $STLSlicer::Orient::T{shallow_mm2} ? $so->{slope_deg} : 0;
     my @lifts = !$need_sup ? (0) : $f->{weak_base} ? ($so->{lift_mm}) : (0, $so->{lift_mm});
     my $vol0 = STLSlicer::mesh_info($stl, $rot)->{volume_mm3};
     my ($best, @tried);
@@ -204,9 +205,9 @@ sub _part ($stl, $cand, $params, $out_stl, %o) {
                 $s{min_tips} = POSIX::ceil($need_mm2 / (3.14159265358979 * ($tip_d / 2) ** 2) - 1e-9) if $lift > 0;
                 $opt{supports} = \%s;
             }
-            $r = STLSlicer::_prepare($stl, $rot, \%opt, { cantilever_mm => $so->{cantilever_mm} }, $out_stl);
+            $r = STLSlicer::_prepare($stl, $rot, \%opt, STLSlicer::Orient::_engine({ supports => $so }), $out_stl);
             # the solid part had no long shallow overhangs, but the hollow one has (a cavity roof, the lattice's)
-            if ($need_sup && !$slope_l && ($r->{check}{shallow_mm2} // 0) >= $STLSlicer::Orient::T{shallow_mm2}) { $slope_l = 25; next }
+            if ($need_sup && !$slope_l && ($r->{check}{shallow_mm2} // 0) >= $STLSlicer::Orient::T{shallow_mm2}) { $slope_l = $so->{slope_deg}; next }
             last unless $need_sup && $lift > 0 && !$widened && ($r->{info}{peel} // 0) > 0;
             $widened = 1;
             my $held = $r->{info}{points} - $r->{info}{on_part} - $r->{info}{peel};

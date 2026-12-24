@@ -126,6 +126,7 @@ sub params ($self, $printer_id, $resin_id, $layer_mm = undef) {
     my %sup = %{ $rs->{supports} // {} };
     my $sm = $rs->{support_model} // {};
     $sup{cantilever_mm} //= _num($sm->{cantilever_max_mm}, 'cantilever limit', 0.5, 20) if defined $sm->{cantilever_max_mm};
+    $sup{slope_deg} //= _num($sm->{overhang_min_deg}, 'shallowest overhang', 5, 80) if defined $sm->{overhang_min_deg};
     $p{supports} = \%sup if %sup;
     $p{hollow} = $rs->{hollow} if ref $rs->{hollow} eq 'HASH';
     $p{drains} = $rs->{drains} if ref $rs->{drains} eq 'HASH';
