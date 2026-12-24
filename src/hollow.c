@@ -173,6 +173,60 @@ static void net_vertex(const uint8_t *g, const int8_t *sd, int gw, size_t plane,
     out[0] = ox + (sx / n + 0.5) * c; out[1] = oy + (sy / n + 0.5) * c; out[2] = oz + (sz / n + 0.5) * c;
 }
 
+/* the smooth shell around the cells g == 2 (surface nets): one vertex per dual
+ * cell (the cube between 8 cell centres) that the surface passes, at the mean of
+ * the points where its edges cross (placed by sd, or halfway), and a quad around
+ * every edge from a g == 2 cell to another cell. The normal points into the
+ * g == 2 cells, or out of them with flip. Each vertex is computed the same way
+ * wherever it is used, so the shell is closed. Appends to tri. */
+static int net_shell(const uint8_t *g, const int8_t *sd, int gw, int gh, int gd, double c, double ox, double oy, double oz,
+                     int flip, double **trip, size_t *ntrip, size_t *capp, char *err) {
+    static const int dx6[6] = {1, -1, 0, 0, 0, 0}, dy6[6] = {0, 0, 1, -1, 0, 0}, dz6[6] = {0, 0, 0, 0, 1, -1};
+    size_t plane = (size_t)gw * gh, ntri = *ntrip, cap = *capp;
+    double *tri = *trip;
+    int rc = -1;
+    for (int z = 0; z < gd; z++) for (int y = 0; y < gh; y++) for (int x = 0; x < gw; x++) {
+        size_t i = (size_t)z * plane + (size_t)y * gw + x;
+        if (g[i] != 2) continue;
+        for (int k = 0; k < 6; k++) {
+            int X = x + dx6[k], Y = y + dy6[k], Z = z + dz6[k];
+            if (X >= 0 && Y >= 0 && Z >= 0 && X < gw && Y < gh && Z < gd && g[(size_t)Z * plane + (size_t)Y * gw + X] == 2) continue;
+            if (X < 1 || Y < 1 || Z < 1 || X >= gw - 1 || Y >= gh - 1 || Z >= gd - 1
+                || x < 1 || y < 1 || z < 1 || x >= gw - 1 || y >= gh - 1 || z >= gd - 1) {
+                snprintf(err, SS_ERRLEN, "shell reaches the edge of the grid"); goto done;
+            }
+            if (ntri + 2 > cap) {
+                size_t nc = cap ? cap * 2 : 4096;
+                double *nt = realloc(tri, nc * 9 * sizeof *nt);
+                if (!nt) { snprintf(err, SS_ERRLEN, "out of memory (shell mesh)"); goto done; }
+                tri = nt; cap = nc;
+            }
+            /* the edge runs along axis ax; the 4 dual cells around it, in the
+             * order that turns about +ax (normal +ax by the right-hand rule) */
+            int ax = dx6[k] ? 0 : dy6[k] ? 1 : 2, pos = dx6[k] + dy6[k] + dz6[k] > 0;
+            int base[3] = { x < X ? x : X, y < Y ? y : Y, z < Z ? z : Z };
+            int a1 = (ax + 1) % 3, a2 = (ax + 2) % 3;
+            static const int ord[4][2] = { {-1, -1}, {0, -1}, {0, 0}, {-1, 0} };
+            double vq[4][3];
+            for (int n = 0; n < 4; n++) {
+                int dc[3] = { base[0], base[1], base[2] };
+                dc[a1] += ord[n][0]; dc[a2] += ord[n][1];
+                net_vertex(g, sd, gw, plane, dc[0], dc[1], dc[2], c, ox, oy, oz, vq[n]);
+            }
+            /* the g == 2 cell is on the -ax side when the other cell is at +ax: normal -ax (into it) */
+            int rev = pos ^ flip;
+            const double *t0[6] = { vq[0], vq[1], vq[2], vq[0], vq[2], vq[3] };
+            if (rev) { t0[1] = vq[2]; t0[2] = vq[1]; t0[4] = vq[3]; t0[5] = vq[2]; }
+            for (int n = 0; n < 6; n++) memcpy(tri + ntri * 9 + n * 3, t0[n], 3 * sizeof *tri);
+            ntri += 2;
+        }
+    }
+    rc = 0;
+done:
+    *trip = tri; *ntrip = ntri; *capp = cap;
+    return rc;
+}
+
 int ss_hollow(const ss_mesh *m, const ss_hollow_opts *o, ss_mesh *cavity, ss_hollow_info *info, char *err) {
     memset(info, 0, sizeof *info);
     double c = grid_cell(m, o->cell_mm, o->max_cells, 0.25);
@@ -335,42 +389,7 @@ int ss_hollow(const ss_mesh *m, const ss_hollow_opts *o, ss_mesh *cavity, ss_hol
      * vertex is computed the same way wherever it is used, so the shell is
      * closed. */
     int flipw = ss_mesh_volume(m) < 0;                     /* an inside-out part: the cavity flips too */
-    for (int z = 0; z < gd; z++) for (int y = 0; y < gh; y++) for (int x = 0; x < gw; x++) {
-        size_t i = (size_t)z * plane + (size_t)y * gw + x;
-        if (g[i] != 2) continue;
-        for (int k = 0; k < 6; k++) {
-            int X = x + dx6[k], Y = y + dy6[k], Z = z + dz6[k];
-            if (X >= 0 && Y >= 0 && Z >= 0 && X < gw && Y < gh && Z < gd && g[(size_t)Z * plane + (size_t)Y * gw + X] == 2) continue;
-            if (X < 1 || Y < 1 || Z < 1 || X >= gw - 1 || Y >= gh - 1 || Z >= gd - 1
-                || x < 1 || y < 1 || z < 1 || x >= gw - 1 || y >= gh - 1 || z >= gd - 1) {
-                snprintf(err, SS_ERRLEN, "cavity reaches the edge of the hollow grid"); goto done;
-            }
-            if (ntri + 2 > cap) {
-                size_t nc = cap ? cap * 2 : 4096;
-                double *nt = realloc(tri, nc * 9 * sizeof *nt);
-                if (!nt) { snprintf(err, SS_ERRLEN, "out of memory (cavity mesh)"); goto done; }
-                tri = nt; cap = nc;
-            }
-            /* the edge runs along axis ax; the 4 dual cells around it, in the
-             * order that turns about +ax (normal +ax by the right-hand rule) */
-            int ax = dx6[k] ? 0 : dy6[k] ? 1 : 2, pos = dx6[k] + dy6[k] + dz6[k] > 0;
-            int base[3] = { x < X ? x : X, y < Y ? y : Y, z < Z ? z : Z };
-            int a1 = (ax + 1) % 3, a2 = (ax + 2) % 3;
-            static const int ord[4][2] = { {-1, -1}, {0, -1}, {0, 0}, {-1, 0} };
-            double vq[4][3];
-            for (int n = 0; n < 4; n++) {
-                int dc[3] = { base[0], base[1], base[2] };
-                dc[a1] += ord[n][0]; dc[a2] += ord[n][1];
-                net_vertex(g, sd, gw, plane, dc[0], dc[1], dc[2], c, ox, oy, oz, vq[n]);
-            }
-            /* the cavity is on the -ax side when the other cell is at +ax: normal -ax */
-            int rev = pos ^ flipw;
-            const double *t0[6] = { vq[0], vq[1], vq[2], vq[0], vq[2], vq[3] };
-            if (rev) { t0[1] = vq[2]; t0[2] = vq[1]; t0[4] = vq[3]; t0[5] = vq[2]; }
-            for (int n = 0; n < 6; n++) memcpy(tri + ntri * 9 + n * 3, t0[n], 3 * sizeof *tri);
-            ntri += 2;
-        }
-    }
+    if (net_shell(g, sd, gw, gh, gd, c, ox, oy, oz, flipw, &tri, &ntri, &cap, err)) goto done;
     if (ntri) {
         ss_mesh cm = {tri, ntri, {0, 0, 0}, {0, 0, 0}};
         ss_mesh_bounds(&cm);
@@ -670,5 +689,149 @@ int ss_drain_plan(const ss_mesh *m, const ss_drain_opts *o, double *cuts, size_t
 done:
 #undef PIECE
     free(g); free(out); free(stack); free(lab); free(low); free(cupc); free(zcnt); free(hang); free(heads);
+    return rc;
+}
+
+/* ---- chamfers under flat overhangs (M11, a proposal for the user's own design) ----
+ * On a voxel grid of the part as printed, each layer from the top down is the part's own solid plus what the
+ * layer above holds less its edge farthest from the solid under it (one cell per layer: 45 deg). That fills under
+ * every overhang that hangs off something; the sides of a ledge stay as they are. The added
+ * cells fall into pieces (6-connected); a piece is a chamfer, and kept, when it
+ *  - hangs off a wall: some cell below its top layer has part solid beside it (a pyramid under an island does not);
+ *  - does not bridge: no cell has part solid right under it (it would fill a slot, a hole along the layers, or a
+ *    closed cavity: openings of the design stay as they are);
+ *  - stays off the plate: it does not reach the part's lowest layer;
+ *  - is deeper than min_depth_mm (shorter overhangs print as they are) and at most max_depth_mm.
+ * The kept pieces, with the part cells that touch them, are returned as a closed outward shell (surface nets);
+ * added to the part, the non-zero rule unites them. */
+void ss_chamfer_opts_default(ss_chamfer_opts *o) {
+    o->cell_mm = 0; o->max_cells = 8000000; o->min_depth_mm = 3.0; o->max_depth_mm = 10.0;
+}
+
+int ss_chamfer_fill(const ss_mesh *m, const ss_chamfer_opts *o, ss_mesh *added, ss_chamfer_info *info, char *err) {
+    memset(info, 0, sizeof *info);
+    double c = grid_cell(m, o->cell_mm, o->max_cells, 0.25);
+    double ox = m->min[0] - 2 * c, oy = m->min[1] - 2 * c, oz = m->min[2] - 2 * c;
+    int gw = (int)ceil((m->max[0] - ox) / c) + 2, gh = (int)ceil((m->max[1] - oy) / c) + 2, gd = (int)ceil((m->max[2] - oz) / c) + 2;
+    size_t plane = (size_t)gw * gh, N = plane * gd;
+    info->cell_mm = c;
+    if (N > o->max_cells * 2 + plane * 8) { snprintf(err, SS_ERRLEN, "chamfer grid too large (%zu cells)", N); return -1; }
+    uint8_t *g = calloc(N, 1), *a = calloc(N, 1);
+    int32_t *lab = NULL, *stack = NULL, *D = NULL, *Q = NULL;
+    int8_t *sd = NULL;
+    double *tri = NULL; size_t ntri = 0, cap = 0;
+    int rc = -1;
+    if (!g || !a) { snprintf(err, SS_ERRLEN, "out of memory (chamfer grid)"); goto done; }
+    if (voxelize(m, c, ox, oy, oz, gw, gh, gd, g, err)) goto done;
+    int zlow = -1;
+    for (int z = 0; z < gd && zlow < 0; z++) for (size_t q = 0; q < plane; q++) if (g[(size_t)z * plane + q]) { zlow = z; break; }
+    if (zlow < 0) { rc = 0; goto done; }
+    /* a: 1 = part, 2 = added. Layer z under layer z + 1 (what it holds, added cells too): D = the distance within
+     * that layer (4-neighbour steps) from the cells over solid of layer z; a cell is filled when a neighbour is
+     * farther (so each layer gives up only its farthest edge: 45 deg, and the sides of a ledge stay vertical).
+     * Cells with no way to a supported one are left (an island is not chamfered). Not below the part's lowest
+     * layer */
+    D = malloc(plane * sizeof *D); Q = malloc(plane * sizeof *Q);
+    if (!D || !Q) { snprintf(err, SS_ERRLEN, "out of memory (chamfer grid)"); goto done; }
+    for (size_t i = 0; i < N; i++) a[i] = g[i] ? 1 : 0;
+    for (int z = gd - 2; z >= zlow; z--) {
+        const uint8_t *up = a + (size_t)(z + 1) * plane;
+        uint8_t *L = a + (size_t)z * plane;
+        size_t qh = 0, qt = 0;
+        for (size_t q = 0; q < plane; q++) {
+            D[q] = INT32_MAX;
+            if (up[q] && L[q] == 1) { D[q] = 0; Q[qt++] = (int32_t)q; }
+        }
+        if (!qt) continue;
+        while (qh < qt) {
+            size_t q = (size_t)Q[qh++];
+            int x = (int)(q % gw), y = (int)(q / gw);
+            const ptrdiff_t nb[4] = { -1, 1, -(ptrdiff_t)gw, (ptrdiff_t)gw };
+            const int ok[4] = { x > 0, x < gw - 1, y > 0, y < gh - 1 };
+            for (int k = 0; k < 4; k++) {
+                if (!ok[k]) continue;
+                size_t r = (size_t)((ptrdiff_t)q + nb[k]);
+                if (up[r] && D[r] == INT32_MAX) { D[r] = D[q] + 1; Q[qt++] = (int32_t)r; }
+            }
+        }
+        for (int y = 1; y < gh - 1; y++) for (int x = 1; x < gw - 1; x++) {
+            size_t q = (size_t)y * gw + x;
+            if (L[q] || !up[q] || D[q] == INT32_MAX) continue;
+            int32_t dq = D[q];
+            if ((up[q - 1] && D[q - 1] != INT32_MAX && D[q - 1] > dq) || (up[q + 1] && D[q + 1] != INT32_MAX && D[q + 1] > dq)
+                || (up[q - gw] && D[q - gw] != INT32_MAX && D[q - gw] > dq) || (up[q + gw] && D[q + gw] != INT32_MAX && D[q + gw] > dq))
+                L[q] = 2;
+        }
+    }
+    lab = calloc(N, sizeof *lab); stack = malloc(N * sizeof *stack);
+    if (!lab || !stack) { snprintf(err, SS_ERRLEN, "out of memory (chamfer grid)"); goto done; }
+    static const int dx6[6] = {1, -1, 0, 0, 0, 0}, dy6[6] = {0, 0, 1, -1, 0, 0}, dz6[6] = {0, 0, 0, 0, 1, -1};
+    double c3 = c * c * c;
+    int32_t ncomp = 0;
+    for (size_t i = 0; i < N; i++) {
+        if (a[i] != 2 || lab[i]) continue;
+        int32_t id = ++ncomp;
+        size_t sp = 0, cnt = 0, n0 = 0;
+        int zmin = gd, zmax = -1, bridge = 0;
+        lab[i] = id; stack[sp++] = (int32_t)i;
+        /* first pass: extent, bridging, size */
+        while (sp) {
+            size_t j = (size_t)stack[--sp]; cnt++;
+            int z = (int)(j / plane), rr = (int)(j % plane), y = rr / gw, x = rr % gw;
+            if (z < zmin) zmin = z;
+            if (z > zmax) zmax = z;
+            if (z > 0 && a[j - plane] == 1) bridge = 1;
+            for (int k = 0; k < 6; k++) {
+                int X = x + dx6[k], Y = y + dy6[k], Z = z + dz6[k];
+                if (X < 0 || Y < 0 || Z < 0 || X >= gw || Y >= gh || Z >= gd) continue;
+                size_t q = (size_t)Z * plane + (size_t)Y * gw + X;
+                if (a[q] == 2 && !lab[q]) { lab[q] = id; stack[sp++] = (int32_t)q; }
+            }
+        }
+        (void)n0;
+        /* second pass over the piece's layers: does it hang off a wall below its top layer? */
+        int wall = 0;
+        for (int z = zmin; z < zmax && !wall; z++) for (int y = 1; y < gh - 1 && !wall; y++) for (int x = 1; x < gw - 1; x++) {
+            size_t q = (size_t)z * plane + (size_t)y * gw + x;
+            if (lab[q] != id) continue;
+            if (a[q - 1] == 1 || a[q + 1] == 1 || a[q - gw] == 1 || a[q + gw] == 1) { wall = 1; break; }
+        }
+        double depth = (zmax - zmin + 1) * c;
+        int keep = 0;
+        info->pieces++;
+        if (bridge) info->bridging++;
+        else if (zmin <= zlow) info->to_plate++;
+        else if (!wall) info->floating++;
+        else if (depth <= o->min_depth_mm) info->shallow++;
+        else if (depth > o->max_depth_mm) info->deep++;
+        else keep = 1;
+        if (keep) {
+            info->kept++; info->added_mm3 += cnt * c3;
+            if (depth > info->max_depth_mm) info->max_depth_mm = depth;
+        } else {
+            /* drop it: its cells go back to air (lab keeps the id, a marks it) */
+            for (size_t q = (size_t)zmin * plane; q < (size_t)(zmax + 1) * plane; q++) if (lab[q] == id) a[q] = 0;
+        }
+    }
+    if (info->kept) {
+        /* the shell: kept cells and the part cells beside them (so the chamfer meets the part's surface inside it) */
+        sd = malloc(N);
+        if (!sd) { snprintf(err, SS_ERRLEN, "out of memory (chamfer grid)"); goto done; }
+        memset(sd, SD_HALF, N);
+        for (size_t i = 0; i < N; i++) g[i] = a[i] == 2 ? 2 : 0;
+        for (int z = 1; z < gd - 1; z++) for (int y = 1; y < gh - 1; y++) for (int x = 1; x < gw - 1; x++) {
+            size_t q = (size_t)z * plane + (size_t)y * gw + x;
+            if (a[q] != 1) continue;
+            if (a[q - 1] == 2 || a[q + 1] == 2 || a[q - gw] == 2 || a[q + gw] == 2 || a[q - plane] == 2 || a[q + plane] == 2) g[q] = 2;
+        }
+        int flip = ss_mesh_volume(m) < 0 ? 0 : 1;
+        if (net_shell(g, sd, gw, gh, gd, c, ox, oy, oz, flip, &tri, &ntri, &cap, err)) goto done;
+        ss_mesh cm = {tri, ntri, {0, 0, 0}, {0, 0, 0}};
+        ss_mesh_bounds(&cm);
+        if (ss_mesh_append(added, &cm, err)) goto done;
+    }
+    rc = 0;
+done:
+    free(g); free(a); free(lab); free(stack); free(sd); free(tri); free(D); free(Q);
     return rc;
 }

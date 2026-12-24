@@ -153,5 +153,58 @@ is $p->{placed}[0]{orient}, $alt[0]{orient}, 'with orient auto: the orientation 
 ok $p->{placed}[0]{prepared}{flat}, '... cut';
 ok !$p->{placed}[0]{supports}, '... no supports';
 
+# chamfer (M11): 45 deg fills under flat overhangs that hang off a wall
+# the engine: a ledge 8 mm out of a wall gets a prism under it; a short ledge, a slot, a table and an island do not
+my %shape = (
+    ledge  => [box_tris(0, 0, 0, 4, 10, 20), box_tris(4, 0, 16, 12, 10, 18)],
+    short  => [box_tris(0, 0, 0, 4, 10, 20), box_tris(4, 0, 16, 6, 10, 18)],
+    slot   => [box_tris(0, 0, 0, 20, 10, 3), box_tris(0, 0, 6, 20, 10, 9), box_tris(0, 0, 3, 3, 10, 6), box_tris(17, 0, 3, 20, 10, 6)],
+    table  => [box_tris(0, 0, 0, 3, 3, 15), box_tris(37, 0, 0, 40, 3, 15), box_tris(0, 27, 0, 3, 30, 15), box_tris(37, 27, 0, 40, 30, 15), box_tris(0, 0, 15, 40, 30, 17)],
+    island => [box_tris(0, 0, 0, 4, 4, 20), box_tris(10, 0, 10, 14, 4, 14)],
+);
+my %ch;
+for my $k (sort keys %shape) {
+    write_stl("$T/$k.stl", @{ $shape{$k} });
+    $ch{$k} = STLSlicer::_prepare("$T/$k.stl", undef, { chamfer => { min_depth_mm => 3, max_depth_mm => 10 } }, {}, "$T/${k}_ch.stl");
+}
+my $c0 = STLSlicer::_prepare("$T/ledge.stl", undef, {}, {}, undef);
+is $ch{ledge}{chamfer}{kept}, 1, 'a ledge 8 mm out of a wall: one chamfer';
+cmp_ok abs($ch{ledge}{chamfer}{added_mm3} - 320) / 320, '<', 0.05, "... about the 8 x 8 / 2 x 10 mm prism ($ch{ledge}{chamfer}{added_mm3} mm3)";
+cmp_ok abs($ch{ledge}{chamfer}{max_depth_mm} - 8), '<=', 0.5, "... $ch{ledge}{chamfer}{max_depth_mm} mm deep";
+cmp_ok $c0->{check}{max_cantilever_mm}, '>=', 7.5, "... the ledge was an $c0->{check}{max_cantilever_mm} mm cantilever";
+cmp_ok $ch{ledge}{check}{max_cantilever_mm}, '<', 1, "... now $ch{ledge}{check}{max_cantilever_mm} mm";
+cmp_ok $ch{ledge}{check}{island_mm2} + $ch{ledge}{check}{unsupported_mm2}, '==', 0, '... nothing unsupported';
+my @ct = read_stl_tris("$T/ledge_ch.stl");
+my @under = grep { my $t = $_; !grep { $_->[0] < 4.5 || $_->[0] > 11.5 || $_->[2] < 9 || $_->[2] > 15.5 } @$t } @ct;
+ok @under, '... the chamfer surface lies between the wall and the ledge\'s tip, above z 8';
+is $ch{short}{chamfer}{kept}, 0, 'a 2 mm ledge (inside the cantilever limit): none';
+is $ch{short}{chamfer}{shallow}, 1, '... counted as shallow';
+is $ch{slot}{chamfer}{kept}, 0, 'a slot through a block: not filled';
+cmp_ok $ch{slot}{chamfer}{bridging}, '>=', 1, '... the fill would bridge onto its floor';
+is $ch{table}{chamfer}{kept}, 0, 'a table top on legs: none';
+is $ch{table}{chamfer}{to_plate}, 1, '... the fill would reach the plate';
+is $ch{island}{chamfer}{pieces}, 0, 'an island: nothing to hang a chamfer from';
+cmp_ok abs($ch{$_}{volume_mm3} - STLSlicer::_prepare("$T/$_.stl", undef, {}, {}, undef)->{volume_mm3}), '<', 1e-6, "$_: the part is unchanged" for qw(short slot table island);
+
+# the proposal, for an own design in the orientation as given
+my $Jl = STLSlicer::Job::inspect(parts => [{ stl => "$T/ledge.stl" }], name => 'ledge', dir => "$T/slices", params => $P,
+                                 printer => 'elegoo-saturn-4', resin => 'default', created => '2026-01-01T00:00:00Z')->{job};
+my $lplan = sub (%c) { STLSlicer::Job::plan(job => $Jl, params => $P, choices => { parts => [{ orient => 'c0', %c }] }) };
+$p = $lplan->();
+ok !exists $p->{placed}[0]{proposals}, 'the ledge, downloaded: no chamfer proposed';
+ok $p->{placed}[0]{supports}{points}, "... it gets $p->{placed}[0]{supports}{points} supports";
+$p = $lplan->(design => 'own');
+my ($chp) = grep { $_->{kind} eq 'chamfer' } @{ $p->{placed}[0]{proposals} };
+ok $chp, 'own design: a chamfer is proposed';
+is $chp->{id}, 'chamfer-c0', '... for c0';
+is $chp->{pieces}, 1, '... one piece';
+cmp_ok $chp->{added_ml}, '>', 0.25, "... adding $chp->{added_ml} ml";
+like $chp->{why}, qr/from 8\.0 to 0\.\d mm/, '... the reason gives the cantilever before and after';
+$p = $lplan->(design => 'own', accept => ['chamfer-c0']);
+ok $p->{placed}[0]{prepared}, 'accepted: prepared';
+ok !$p->{placed}[0]{supports}, '... with no supports';
+is $p->{placed}[0]{prepared}{chamfer}{pieces}, 1, '... and the chamfer';
+ok !$p->{placed}[0]{prepared}{check}{flags}{needs_supports}, '... the check is clean';
+
 remove_tree($T);
 done_testing;

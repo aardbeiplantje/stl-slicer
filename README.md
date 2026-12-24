@@ -71,8 +71,9 @@ log: [docs/progress.md](docs/progress.md).
   openings narrower than the resin keeps open.
 - **Own designs (M11)**: with `"design":"own"` the plan may propose changes
   (a vent that breaks a suction cup; a flat cut at the bottom so a round part
-  stands on the plate without supports, also for other orientations that a
-  flat makes printable), applied only when accepted by id. A downloaded model
+  stands on the plate without supports; 45° chamfers under flat overhangs
+  that hang off a wall; both also for other orientations they make
+  printable), applied only when accepted by id. A downloaded model
   is never changed.
 
 Next: test prints and the model eval (both on the user's machine), then the

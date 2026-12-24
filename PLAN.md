@@ -859,7 +859,16 @@ general VLMs.
     orientation needs supports that a flat does not fix, the other candidates
     are re-ranked with a flat (those held back only by their base first, six
     tried, the two best by their new score proposed); accepting one with
-    `orient` auto takes that orientation. Open: chamfers, thicker walls.
+    `orient` auto takes that orientation.
+    **Chamfer done 2026-12-24**: `chamfer-<orient>` fills under flat
+    overhangs at 45° (`ss_chamfer_fill`: on a voxel grid, each layer from the
+    top down holds what the layer above holds less its edge farthest from the
+    solid under it, so a ledge's sides stay vertical; surface-net shell). A
+    piece is kept when it hangs off a wall, is deeper than the cantilever
+    limit and at most 10 mm, does not bridge onto solid below (slots, holes
+    and cavities stay open) and does not reach the plate; offered when the
+    orientation then prints with no supports, also in the re-ranking.
+    Open: thicker walls (needs a measured minimum wall per resin).
 
 ## 11. Risks and mitigations
 | Risk | Mitigation |

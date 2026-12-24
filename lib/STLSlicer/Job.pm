@@ -26,15 +26,24 @@ my $CANON = JSON::PP->new->canonical;
 
 sub _refuse ($reason, $options = undef) { die { reason => $reason, (defined $options ? (options => $options) : ()) } }
 
-# M11 flat proposal (Prepare::flat_offer) for candidate $c; $this: for the orientation the plan has
+# M11 flat or chamfer proposal (Prepare::flat_offer, chamfer_offer) for candidate $c; $this: for the orientation
+# the plan has
 our ($FLAT_ALT_TRY, $FLAT_ALT_MAX) = (6, 2);
-sub _by_score_with { $a->{score_with} <=> $b->{score_with} || $a->{removed_ml} <=> $b->{removed_ml} || $a->{id} cmp $b->{id} }
-sub _flat_prop ($c, $o, $this) {
-    my $why = sprintf('a %.1f mm flat at the bottom gives a base of %.0f mm2 instead of %.0f and it prints with no supports; it removes %.2f ml (%.1f%%) and the part is %.2f mm lower',
-                      $o->{flat_mm}, $o->{base_mm2}{after}, $o->{base_mm2}{before}, $o->{removed_ml}, $o->{removed_pct}, $o->{flat_mm});
-    $why = "in orientation $c->{id} ($c->{label}), $why" unless $this;
-    return { id => "flat-$c->{id}", kind => 'flat', orient => $c->{id}, ($this ? (this_orient => 1) : ()), flat_mm => $o->{flat_mm},
-             removed_ml => $o->{removed_ml}, removed_pct => $o->{removed_pct}, base_mm2 => $o->{base_mm2}, height_mm => $o->{height_mm},
+sub _by_score_with { $a->{score_with} <=> $b->{score_with} || ($a->{removed_ml} // $a->{added_ml}) <=> ($b->{removed_ml} // $b->{added_ml}) || $a->{id} cmp $b->{id} }
+sub _change_prop ($kind, $c, $o, $this) {
+    my ($why, %k);
+    if ($kind eq 'flat') {
+        $why = sprintf('a %.1f mm flat at the bottom gives a base of %.0f mm2 instead of %.0f and it prints with no supports; it removes %.2f ml (%.1f%%) and the part is %.2f mm lower',
+                       $o->{flat_mm}, $o->{base_mm2}{after}, $o->{base_mm2}{before}, $o->{removed_ml}, $o->{removed_pct}, $o->{flat_mm});
+        %k = (flat_mm => $o->{flat_mm}, removed_ml => $o->{removed_ml}, removed_pct => $o->{removed_pct}, base_mm2 => $o->{base_mm2}, height_mm => $o->{height_mm});
+    } else {
+        $why = sprintf('%d chamfer(s) at 45 deg under flat overhangs (up to %.1f mm deep) make it print with no supports: the longest overhang goes from %.1f to %.1f mm; they add %.2f ml (%.1f%%)',
+                       $o->{pieces}, $o->{max_depth_mm}, $o->{cantilever_mm}{before} // 0, $o->{cantilever_mm}{after}, $o->{added_ml}, $o->{added_pct});
+        %k = (pieces => $o->{pieces}, added_ml => $o->{added_ml}, added_pct => $o->{added_pct}, max_depth_mm => $o->{max_depth_mm},
+              cantilever_mm => $o->{cantilever_mm}, left => $o->{left});
+    }
+    $why = sprintf('in orientation %s (%s, score %s with the change, %s as it is), %s', $c->{id}, $c->{label}, $o->{score}, $c->{score}, $why) unless $this;
+    return { id => "$kind-$c->{id}", kind => $kind, orient => $c->{id}, ($this ? (this_orient => 1) : ()), %k,
              score_without => $c->{score}, score_with => $o->{score}, why => $why };
 }
 
@@ -209,7 +218,7 @@ sub plan (%o) {
         my $accept = delete $pt->{accept};
         # an accepted flat for another orientation (re-ranked with the change) chooses that orientation
         for my $id (@$accept) {
-            next unless $id =~ m/\Aflat-(\w+)\z/ && $want ne $1;
+            next unless $id =~ m/\A(?:flat|chamfer)-(\w+)\z/ && $want ne $1;
             _refuse("part $i: proposal '$id' is for orientation $1, but orient '$want' was chosen", [$1]) unless $want eq 'auto';
             $want = $1;
         }
@@ -257,16 +266,19 @@ sub plan (%o) {
             # a flat to stand on, for this orientation; and when this one needs supports that a flat does not fix, the other candidates
             # (cosmetic sides up) that a flat makes printable as they are, best score first
             my $fo = STLSlicer::Prepare::flat_offer($pt->{stl}, $j, $p);
-            push @pr, _flat_prop($j, $fo, 1) if $fo;
-            if (!$j->{printable_now} && !$fo) {
+            push @pr, _change_prop('flat', $j, $fo, 1) if $fo;
+            my $co = STLSlicer::Prepare::chamfer_offer($pt->{stl}, $j, $p);
+            push @pr, _change_prop('chamfer', $j, $co, 1) if $co;
+            if (!$j->{printable_now} && !$fo && !$co) {
                 my $cd = eval { STLSlicer::Orient::cosmetic_dirs($cos) } // [];
                 # those held back only by their base first (what a flat fixes), then the others, each by score
                 my @c = grep { $_->{id} ne $j->{id} && !$_->{printable_now} && !$_->{flags}{needs_drains} && !STLSlicer::Orient::cosmetic_down($_, $cd) } @{ $a->{candidates} };
                 @c = ((grep { !$_->{flags}{needs_supports} } @c), (grep { $_->{flags}{needs_supports} } @c));
                 my @alt;
                 for my $c (@c[0 .. ($#c < $FLAT_ALT_TRY - 1 ? $#c : $FLAT_ALT_TRY - 1)]) {
-                    my $o = STLSlicer::Prepare::flat_offer($pt->{stl}, $c, $p) or next;
-                    push @alt, _flat_prop($c, $o, 0);
+                    if (my $o = STLSlicer::Prepare::flat_offer($pt->{stl}, $c, $p)) { push @alt, _change_prop('flat', $c, $o, 0); next }
+                    my $o = STLSlicer::Prepare::chamfer_offer($pt->{stl}, $c, $p) or next;
+                    push @alt, _change_prop('chamfer', $c, $o, 0);
                 }
                 @alt = sort _by_score_with @alt;
                 push @pr, @alt[0 .. ($#alt < $FLAT_ALT_MAX - 1 ? $#alt : $FLAT_ALT_MAX - 1)];
@@ -279,7 +291,8 @@ sub plan (%o) {
         my %acc = map { ($_ => 1) } @$accept;
         my $out = "$jd/prepared_part$i.stl";
         my $s = STLSlicer::Prepare::part($pt->{stl}, $j, $p, $out, hollow => $do_hollow, supports => $supports, cosmetic => $cos, lattice => $lattice,
-                                         vent_cups => $acc{vent} ? 1 : 0, ($acc{"flat-$j->{id}"} ? (flat_mm => (grep { $_->{id} eq "flat-$j->{id}" } @pr)[0]{flat_mm}) : ()));
+                                         vent_cups => $acc{vent} ? 1 : 0, ($acc{"flat-$j->{id}"} ? (flat_mm => (grep { $_->{id} eq "flat-$j->{id}" } @pr)[0]{flat_mm}) : ()),
+                                         chamfer => $acc{"chamfer-$j->{id}"} ? 1 : 0);
         if ($s) {
             $s->{stl_sha256} = _sha256_file($out);
             $sup[$i] = $s;
@@ -362,7 +375,7 @@ sub plan (%o) {
                         small_openings => $open[$i],
                         ($skips[$i] && @{ $skips[$i] } ? (orient_skipped => $skips[$i]) : ()),
                         ($s && $s->{clean} ? (prepared => { stl_sha256 => $s->{stl_sha256}, tried => $s->{tried}, check => $s->{check}, resin_ml => $s->{resin_ml},
-                                                            ($s->{flat} ? (flat => $s->{flat}) : ()) },
+                                                            ($s->{flat} ? (flat => $s->{flat}) : ()), ($s->{chamfer} ? (chamfer => $s->{chamfer}) : ()) },
                                               ($s->{supports} ? (supports => $s->{supports}) : ()), ($s->{hollow} ? (hollow => $s->{hollow}) : ()),
                                               ($s->{drains} ? (drains => $s->{drains}) : ()), cuts => $s->{cuts},
                                               ($s->{lattice_offer} ? (lattice_offer => $s->{lattice_offer}) : ()),

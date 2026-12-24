@@ -396,6 +396,18 @@ _prepare(stl, rotation, opts, oopts, out_stl)
         if (ss_mesh_clip_below(&m, m.min[2] + flat_mm, err)) { ss_mesh_free(&m); croak("%s\n", err); }
         flat_removed = v_before - ss_mesh_volume(&m);
     }
+    /* chamfers under flat overhangs (M11): opts.chamfer = { cell_mm, min_depth_mm, max_depth_mm } */
+    HV *chh = h_hash(aTHX_ opts, "chamfer");
+    ss_chamfer_info chi; memset(&chi, 0, sizeof chi);
+    if (chh) {
+        ss_chamfer_opts co; ss_chamfer_opts_default(&co);
+        co.cell_mm = h_num(aTHX_ chh, "cell_mm", co.cell_mm);
+        co.min_depth_mm = h_num(aTHX_ chh, "min_depth_mm", co.min_depth_mm);
+        co.max_depth_mm = h_num(aTHX_ chh, "max_depth_mm", co.max_depth_mm);
+        ss_mesh add; memset(&add, 0, sizeof add);
+        if (ss_chamfer_fill(&m, &co, &add, &chi, err) || ss_mesh_append(&m, &add, err)) { ss_mesh_free(&add); ss_mesh_free(&m); croak("%s\n", err); }
+        ss_mesh_free(&add);
+    }
     double vol0 = ss_mesh_volume(&m);
     ss_hollow_info hi; memset(&hi, 0, sizeof hi);
     if (hh) {
@@ -475,6 +487,14 @@ _prepare(stl, rotation, opts, oopts, out_stl)
     hv_stores(res, "check", newRV_noinc((SV *)metrics_hv(aTHX_ &x)));
     hv_stores(res, "volume_mm3", newSVnv(ss_mesh_volume(&all)));
     hv_stores(res, "cured_mm3", newSVnv(cured));
+    if (chh) {
+        HV *ch = newHV();
+        hv_stores(ch, "cell_mm", newSVnv(chi.cell_mm)); hv_stores(ch, "added_mm3", newSVnv(chi.added_mm3)); hv_stores(ch, "max_depth_mm", newSVnv(chi.max_depth_mm));
+        hv_stores(ch, "pieces", newSViv(chi.pieces)); hv_stores(ch, "kept", newSViv(chi.kept)); hv_stores(ch, "bridging", newSViv(chi.bridging));
+        hv_stores(ch, "to_plate", newSViv(chi.to_plate)); hv_stores(ch, "floating", newSViv(chi.floating));
+        hv_stores(ch, "shallow", newSViv(chi.shallow)); hv_stores(ch, "deep", newSViv(chi.deep));
+        hv_stores(res, "chamfer", newRV_noinc((SV *)ch));
+    }
     if (flat_mm > 0) { HV *fh = newHV(); hv_stores(fh, "mm", newSVnv(flat_mm)); hv_stores(fh, "removed_mm3", newSVnv(flat_removed)); hv_stores(res, "flat", newRV_noinc((SV *)fh)); }
     hv_stores(res, "size", vec3(aTHX_ (double[3]){all.max[0] - all.min[0], all.max[1] - all.min[1], all.max[2] - all.min[2]}));
     free(pts); ss_mesh_free(&all);

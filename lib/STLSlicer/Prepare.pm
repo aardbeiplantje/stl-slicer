@@ -155,11 +155,19 @@ sub cup_vents ($stl, $cand, $params, $cosmetic = undef) {
 # onto the plate). A dry run on the part as oriented; when accepted, Prepare::part cuts it on the part as printed
 our @FLAT_MM = (0.2, 0.5, 1, 1.5, 2, 3);
 our ($FLAT_MAX_FRAC, $FLAT_MAX_VOL) = (0.1, 0.05);
-sub _flat_run ($stl, $rot, $params, $mm) {
+sub _change_run ($stl, $rot, $params, %ch) {
     my $do = _opts(\%DRAIN, $params->{drains});
-    return STLSlicer::_prepare($stl, $rot, { drains => $do, ($mm > 0 ? (flat_mm => $mm) : ()) },
+    return STLSlicer::_prepare($stl, $rot, { drains => $do, _change_opts($params, %ch) },
                                STLSlicer::Orient::_engine({ supports => support_options($params) }), undef);
 }
+sub _flat_run ($stl, $rot, $params, $mm) { _change_run($stl, $rot, $params, flat_mm => $mm) }
+# the _prepare options of the accepted changes: flat_mm, chamfer (1 = on)
+our $CHAMFER_MAX_DEPTH_MM = 10;
+sub _change_opts ($params, %ch) {
+    return (($ch{flat_mm} ? (flat_mm => $ch{flat_mm}) : ()),
+            ($ch{chamfer} ? (chamfer => { min_depth_mm => support_options($params)->{cantilever_mm}, max_depth_mm => $CHAMFER_MAX_DEPTH_MM }) : ()));
+}
+
 sub flat_offer ($stl, $cand, $params) {
     my $f = $cand->{flags};
     return undef unless $f->{needs_supports} || $f->{weak_base};
@@ -180,6 +188,26 @@ sub flat_offer ($stl, $cand, $params) {
                  score => $j->{score}, flags => $j->{flags}, metrics => STLSlicer::Orient::metrics_out($r->{check}) };
     }
     return undef;
+}
+
+# M11 proposal: chamfers under the flat overhangs of this orientation that need supports (Engine ss_chamfer_fill:
+# 45 deg fills that hang off a wall, deeper than the cantilever limit and at most $CHAMFER_MAX_DEPTH_MM; never one
+# that bridges onto solid below, so slots, holes and cavities stay open, nor one to the plate). Offered when the part
+# then prints with no supports. A dry run on the part as oriented; when accepted, Prepare::part adds them
+sub chamfer_offer ($stl, $cand, $params) {
+    return undef unless $cand->{flags}{needs_supports};
+    my $rot = STLSlicer::Plate::rotation_matrix($cand->{rotate});
+    my $r = _change_run($stl, $rot, $params, chamfer => 1);
+    my $ci = $r->{chamfer};
+    return undef unless $ci->{kept};
+    my $j = STLSlicer::Orient::judge($r->{check}, $params);
+    return undef if $j->{flags}{needs_supports} || $j->{flags}{weak_base};
+    my $v = $r->{hollow}{part_mm3} - $ci->{added_mm3};
+    return { pieces => $ci->{kept}, added_ml => _r2($ci->{added_mm3} / 1000), added_pct => _r1(100 * $ci->{added_mm3} / ($v > 0 ? $v : 1)),
+             max_depth_mm => _r2($ci->{max_depth_mm}),
+             left => { map { ($_ => $ci->{$_}) } qw(bridging to_plate floating shallow deep) },
+             cantilever_mm => { before => $cand->{metrics}{max_cantilever_mm}, after => _r1($r->{check}{max_cantilever_mm}) },
+             score => $j->{score}, flags => $j->{flags} };
 }
 
 # lattice (M5) for a hollow part: yes, no, or auto (tried when the plan without it needs at least $LATTICE_MIN
@@ -215,8 +243,8 @@ sub _lattice ($stl, $cand, $params, $out_stl, $mm, %o) {
 
 sub part ($stl, $cand, $params, $out_stl, %o) {
     # an accepted flat (M11): the part as cut is judged again, so supports are planned for what the cut leaves
-    if ($o{flat_mm}) {
-        my $r = _flat_run($stl, STLSlicer::Plate::rotation_matrix($cand->{rotate}), $params, $o{flat_mm});
+    if ($o{flat_mm} || $o{chamfer}) {
+        my $r = _change_run($stl, STLSlicer::Plate::rotation_matrix($cand->{rotate}), $params, flat_mm => $o{flat_mm}, chamfer => $o{chamfer});
         $cand = { %$cand, flags => STLSlicer::Orient::judge($r->{check}, $params)->{flags}, metrics => STLSlicer::Orient::metrics_out($r->{check}) };
     }
     my $want = $o{lattice} // 'auto';
@@ -243,7 +271,7 @@ sub _part ($stl, $cand, $params, $out_stl, %o) {
     my $f = $cand->{flags};
     my $need_sup = $supports eq 'auto' && ($f->{needs_supports} || $f->{weak_base} || $f->{needs_drains} || $hollow);
     my $drains = $hollow || $f->{needs_drains} || $o{vent_cups};
-    return undef unless $need_sup || $hollow || $drains || $o{flat_mm};
+    return undef unless $need_sup || $hollow || $drains || $o{flat_mm} || $o{chamfer};
     my $so = support_options($params);
     my $ho = { %{ _opts(\%HOLLOW, $params->{hollow}) }, lattice_mm => $o{lattice_mm} // 0 };
     # the lattice follows the roof: struts that end on a wall (solid within half a strut of their top end in
@@ -260,7 +288,7 @@ sub _part ($stl, $cand, $params, $out_stl, %o) {
     my ($best, @tried);
     for my $lift (@lifts) {
         my %opt;
-        $opt{flat_mm} = $o{flat_mm} if $o{flat_mm};
+        %opt = _change_opts($params, flat_mm => $o{flat_mm}, chamfer => $o{chamfer});
         $opt{hollow} = $ho if $hollow;
         $opt{drains} = { %$do, (@$avoid ? (avoid => [map { $_->{plate} } @$avoid]) : ()),
                          ($o{vent_cups} ? (cups => 1, min_cup_mm2 => $CUP_MIN_MM2) : ()) } if $drains;
@@ -319,13 +347,14 @@ sub _part ($stl, $cand, $params, $out_stl, %o) {
         }
         if ($hollow) {
             $res->{hollow} = { wall_mm => $ho->{wall_mm}, cavities => $r->{hollow}{cavities}, cavity_ml => _r2($r->{hollow}{cavity_mm3} / 1000),
-                               solid_ml => _r2(($o{flat_mm} ? $r->{hollow}{solid_mm3} : $vol0) / 1000), part_ml => _r2($r->{hollow}{part_mm3} / 1000),
+                               solid_ml => _r2(($o{flat_mm} || $o{chamfer} ? $r->{hollow}{solid_mm3} : $vol0) / 1000), part_ml => _r2($r->{hollow}{part_mm3} / 1000),
                                ($ho->{lattice_mm} > 0 ? (lattice_mm => $ho->{lattice_mm}, lattice_d_mm => $ho->{lattice_d_mm},
                                                          lattice_ml => _r2(($r->{hollow}{lattice_mm3} // 0) / 1000),
                                                          ($ho->{lattice_roof_mm} > 0 ? (lattice_roof_mm => $ho->{lattice_roof_mm},
                                                              lattice_struts => $r->{hollow}{lattice_kept}, lattice_struts_of => $r->{hollow}{lattice_runs}) : ())) : ()) };
         }
         $res->{flat} = { mm => $o{flat_mm}, removed_ml => _r2($r->{flat}{removed_mm3} / 1000) } if $o{flat_mm};
+        $res->{chamfer} = { pieces => $r->{chamfer}{kept}, added_ml => _r2($r->{chamfer}{added_mm3} / 1000) } if $o{chamfer};
         if ($drains) {
             $res->{drains} = { enclosed => $r->{drains}{enclosed}, enclosed_ml => _r2($r->{drains}{enclosed_mm3} / 1000), holes => _holes($r, $avoid),
                                pockets => $r->{drains}{pockets} // 0, hang_ml => _r2(($r->{drains}{hang_mm3} // 0) / 1000),

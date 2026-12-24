@@ -254,6 +254,14 @@ void ss_hollow_opts_default(ss_hollow_opts *o);
 int  ss_mesh_cured_mm3(const ss_mesh *m, double cell_mm, double *out, char *err);
 int  ss_hollow(const ss_mesh *m, const ss_hollow_opts *o, ss_mesh *cavity, ss_hollow_info *info, char *err);
 
+/* chamfers under flat overhangs (M11 proposal): 45 deg fills that hang off a wall, never bridging onto solid below
+ * (slots, holes and cavities stay open) nor reaching the plate, deeper than min_depth_mm, at most max_depth_mm;
+ * appended to added as a closed outward shell */
+typedef struct { double cell_mm; size_t max_cells; double min_depth_mm, max_depth_mm; } ss_chamfer_opts;
+typedef struct { double cell_mm, added_mm3, max_depth_mm; int pieces, kept, bridging, to_plate, floating, shallow, deep; } ss_chamfer_info;
+void ss_chamfer_opts_default(ss_chamfer_opts *o);
+int  ss_chamfer_fill(const ss_mesh *m, const ss_chamfer_opts *o, ss_mesh *added, ss_chamfer_info *info, char *err);
+
 typedef struct {
     double cell_mm;
     size_t max_cells;
