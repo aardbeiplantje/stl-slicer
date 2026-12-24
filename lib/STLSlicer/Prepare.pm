@@ -147,18 +147,46 @@ sub cup_vents ($stl, $cand, $params, $cosmetic = undef) {
 }
 
 # lattice (M5) for a hollow part: yes, no, or auto (tried when the plan without it needs at least $LATTICE_MIN
-# internal supports, kept when it is clean too); the spacing is the resin's hollow.lattice_mm, else $LATTICE_MM
-our ($LATTICE_MM, $LATTICE_MIN) = (10, 20);
+# internal supports, kept when it is clean too); the spacing is the resin's hollow.lattice_mm, else $LATTICE_MM.
+# When the lattice plan still needs internal supports (a wide flat roof between struts), denser spacings
+# (@LATTICE_DENSER times the spacing, at least $LATTICE_MIN_MM) are tried; the clean one with the fewest
+# internal supports is kept (less resin on a tie)
+our ($LATTICE_MM, $LATTICE_MIN, $LATTICE_MIN_MM) = (10, 20, 4);
+our @LATTICE_DENSER = (0.7, 0.5);
+sub _lattice ($stl, $cand, $params, $out_stl, $mm, %o) {
+    my $l = _part($stl, $cand, $params, $out_stl, %o, lattice_mm => $mm);
+    return $l unless $l && $l->{clean} && $l->{supports} && $l->{supports}{internal} > 0;
+    my ($best, $tried) = ($l, [{ lattice_mm => $mm, internal => $l->{supports}{internal}, resin_ml => $l->{resin_ml} }]);
+    my $last = $l;
+    for my $f (@LATTICE_DENSER) {
+        my $d = 0 + sprintf('%.1f', $mm * $f);
+        last if $d < $LATTICE_MIN_MM;
+        my $t = _part($stl, $cand, $params, $out_stl, %o, lattice_mm => $d);
+        $last = $t;
+        next unless $t;
+        push @$tried, { lattice_mm => $d, clean => $t->{clean} ? 1 : 0, internal => $t->{supports} ? $t->{supports}{internal} : 0, resin_ml => $t->{resin_ml} };
+        next unless $t->{clean};
+        my ($ni, $nb) = ($t->{supports} ? $t->{supports}{internal} : 0, $best->{supports}{internal});
+        $best = $t if $ni < $nb || ($ni == $nb && $t->{resin_ml} < $best->{resin_ml});
+        last if $ni == 0;
+    }
+    # the file on disk is the last plan's: plan the kept one again if it was not the last
+    $best = _part($stl, $cand, $params, $out_stl, %o, lattice_mm => $best->{hollow}{lattice_mm}) if $best != $last;
+    $best->{hollow}{lattice_from_mm} = $mm if $best->{hollow}{lattice_mm} != $mm;
+    $best->{hollow}{lattice_tried} = $tried;
+    return $best;
+}
+
 sub part ($stl, $cand, $params, $out_stl, %o) {
     my $want = $o{lattice} // 'auto';
     my $hl = _opts(\%HOLLOW, $params->{hollow});
     my $mm = $hl->{lattice_mm} > 0 ? $hl->{lattice_mm} : $LATTICE_MM;
     return _part($stl, $cand, $params, $out_stl, %o, lattice_mm => 0) if !$o{hollow} || $want eq 'no';
-    return _part($stl, $cand, $params, $out_stl, %o, lattice_mm => $mm) if $want eq 'yes';
+    return _lattice($stl, $cand, $params, $out_stl, $mm, %o) if $want eq 'yes';
     my $s = _part($stl, $cand, $params, $out_stl, %o, lattice_mm => 0);
     my $n = $s && $s->{supports} ? $s->{supports}{internal} : 0;
     return $s unless $s && $n >= $LATTICE_MIN;
-    my $l = _part($stl, $cand, $params, $out_stl, %o, lattice_mm => $mm);
+    my $l = _lattice($stl, $cand, $params, $out_stl, $mm, %o);
     my $offer = { tried => 1, internal_without => $n, internal_with => $l->{supports} ? $l->{supports}{internal} : 0,
                   resin_ml_without => $s->{resin_ml}, resin_ml_with => $l->{resin_ml}, clean_with => $l->{clean} };
     if ($l->{clean} || !$s->{clean}) { $l->{lattice_offer} = { %$offer, chosen => 1 }; return $l }

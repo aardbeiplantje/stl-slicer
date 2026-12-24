@@ -610,7 +610,7 @@ result when the child ends, and the files they write are offered on the page.
 | `slice_inspect` | `stl` (one path, or a list of parts with `copies`, §5.9), `printer`, `resin`, `layer_mm`, `name` | repair, analyse, orientation candidates, renders | summary, candidates table, holes/cavities, render file names |
 | `slice_plan` | `job`, per part: `orientation`, `cosmetic[]`, `keep_clear[]`, `hollow` (auto/yes/no), `wall_mm`, `drains[]`, `supports` (auto/none/presupported), `notes` (the model's rationale for the report); plate: `layout` (auto, or `at` per part) | hollow, drains, supports, verify, report | numbers, risks, `report.html`, `plan_hash` |
 | `slice_export` | `job`, `plan_hash` | encode GOO and previews | `name.goo`, size, time, resin |
-| `slice_profile` | `action` (list/printer/resin/new, and datasheet with `path` once aicli has it), `id`, `from`, `data` (JSON), `replace` | profile listing, one profile, or a new resin: stl2goo validates every value and every printer/layer before it writes (built: not a job) | the refusal with its options, or the stored profile and warnings |
+| `slice_profile` | `action` (list/printer/resin/new/datasheet; datasheet takes `path` and `url`, aicli 76dbd11), `id`, `from`, `data` (JSON), `replace` | profile listing, one profile, or a new resin: stl2goo validates every value and every printer/layer before it writes (built: not a job) | the refusal with its options, or the stored profile and warnings |
 | `slice_calibrate` | `printer`, `resin`, `layer`, or `job` + `cantilever_mm`, `pin_d_mm`, `hole_d_mm`, `slope_deg`, `island_mm2` (v2 plates), `plate`, `notes` (after the photo) | make the calibration plate, or write the measured constants (built: a job) | the plate's `.goo` and report, or the changes written to the resin |
 
 Tool code in aicli (confirmed against aicli `main` b5ca85e): each tool is a
@@ -658,7 +658,7 @@ and is on aicli `main` (1486867, d6f834e).
 | Role | How in aicli | What the engine checks |
 |---|---|---|
 | Orientation and support intent | looks at `renders/*.png` (`image` or `look`), reads the candidates table | the candidate id is real and within tolerance; face ids exist |
-| Resin settings from a datasheet | reads the TDS (`read`, `fetch`, a PDF via `bash pdftotext`, or a bottle photo), writes profile JSON | `slice_profile check`: schema, safe ranges, Beer-Lambert plausibility; marked "needs calibration" |
+| Resin settings from a datasheet | finds the one TDS for the run (`search`), saves it (`fetch` with `output`), reads it with `slice_profile datasheet` (each value with its line) or a bottle photo, writes profile JSON | `slice_profile check`: schema, safe ranges, Beer-Lambert plausibility; marked "needs calibration" |
 | Natural-language front end | it is the chat itself: "print this hollow at 0.05 in 8K grey" | profile names exist; values in range |
 | Failure/risk review | reads the plan result plus the layer-area plot and cut-away renders, then explains or adjusts | — (advisory) |
 | Calibration reading | looks at the user's photo of the calibration plate | the survived set is consistent (monotonic lengths) |
@@ -803,7 +803,7 @@ general VLMs.
    **v0 done 2026-12-22** (§5.4 as built). Lattice instead of
    internal supports for big inner roofs and holes off cosmetic sides done 2026-12-23,
    only the struts that reach a roof, an even wall (smooth cavity) and a hole for every pocket that keeps resin while the part hangs since 2026-12-24. Open:
-   a denser lattice under wide flat roofs (now internal supports fill the gaps), a strut size from the roof load,
+   a strut size from the roof load (a denser grid under wide flat roofs since 2026-12-24),
    and the cup model calibrated
    on the maze print.
 7. **M6 – profiles from datasheets** (`slice_profile`), thicker bottom layers
@@ -812,7 +812,8 @@ general VLMs.
    folders, the calibrated cantilever wired in, aicli `slice_profile`. Open:
    thicker bottom layers (firmware test), adaptive lift. Reading the TDS:
    `stl2goo datasheet` since 2026-12-24 (one sheet per run, found by the model
-   through aicli's SearXNG search).
+   through aicli's SearXNG search, saved by `fetch` with `output` (aicli dcbccdc),
+   read by `slice_profile` action `datasheet` (aicli 76dbd11)).
 8. **M7 – calibration loop**: generated plate, photo reading, profile update.
    **v0 done 2026-12-23**: the plate (arms, pins, holes), its drawing,
    thresholds from the photo, the profile update and exposure steps, aicli

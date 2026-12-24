@@ -143,6 +143,18 @@ is $sa->{lattice_offer}{internal_without}, $sn->{supports}{internal}, '... and h
 STLSlicer::Prepare::part("$T/cube.stl", $cube_c, $p, "$T/cube_ly2.stl", hollow => 1, supports => 'auto', lattice => 'yes');
 is sha("$T/cube_ly2.stl"), sha("$T/cube_ly.stl"), '... byte-identical on a second run';
 
+# a wide flat roof: on the 10 mm grid the roof between struts still needs
+# internal supports, so a denser grid is tried and kept when it needs none
+write_stl("$T/slab.stl", box_tris(0, 0, 0, 100, 70, 15));
+my $slab_c = (grep { $_->{id} eq 'c0' } @{ STLSlicer::Orient::analyse("$T/slab.stl", $p)->{candidates} })[0];
+my $sd = STLSlicer::Prepare::part("$T/slab.stl", $slab_c, $p, "$T/slab_l.stl", hollow => 1, supports => 'auto', lattice => 'yes');
+ok $sd->{clean}, 'wide flat roof: clean';
+is $sd->{hollow}{lattice_mm}, 7, "... on a 7 mm grid" or diag explain { h => $sd->{hollow}, i => $sd->{supports}{internal}, tried => $sd->{tried} };
+is $sd->{hollow}{lattice_from_mm}, 10, '... instead of 10 mm';
+cmp_ok $sd->{hollow}{lattice_tried}[0]{internal}, '>', 0, "... where the roof needed $sd->{hollow}{lattice_tried}[0]{internal} internal supports";
+is $sd->{supports}{internal}, 0, '... now none';
+is $sd->{resin_ml}, $sd->{hollow}{lattice_tried}[-1]{resin_ml}, '... the file is the kept plan';
+
 # the lattice follows the roof: struts that end on a wall hold nothing and are left out
 my $pf = { %$p, hollow => { %{ $p->{hollow} // {} }, lattice_roof_mm => -1 } };
 my $sf = STLSlicer::Prepare::part("$T/cube.stl", $cube_c, $pf, "$T/cube_lf.stl", hollow => 1, supports => 'auto', lattice => 'yes');

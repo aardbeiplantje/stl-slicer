@@ -92,6 +92,12 @@ sub expect_items ($v, $plan) {
                          $h->{lattice_d_mm}, $h->{lattice_mm}, $h->{lattice_ml});
         push @e, sprintf("Only the struts that reach the roof are kept (%d of %d); the ones that would end on a wall hold nothing and are left out.",
                          $h->{lattice_struts}, $h->{lattice_struts_of}) if $h->{lattice_struts_of};
+        if ($h->{lattice_from_mm}) {
+            my ($t0) = grep { $_->{lattice_mm} == $h->{lattice_from_mm} } @{ $h->{lattice_tried} // [] };
+            push @e, sprintf("The grid is %.0f mm instead of %.0f mm: on the wider grid the roof between struts still needed %d internal supports%s.",
+                             $h->{lattice_mm}, $h->{lattice_from_mm}, ($t0 ? $t0->{internal} : 0),
+                             ($v->{supports} && $v->{supports}{internal} ? sprintf(', now %d', $v->{supports}{internal}) : ', now none'));
+        }
     }
     if (my $lo = $v->{prepared} && $v->{lattice_offer}) {
         push @e, $lo->{chosen}

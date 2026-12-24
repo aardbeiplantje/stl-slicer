@@ -57,7 +57,7 @@ log: [docs/progress.md](docs/progress.md).
   gets a drain and a vent, plus a hole for each pocket that would keep resin
   while the part hangs from the plate. A big inner roof can get a lattice of
   55° struts (`--lattice`) instead of internal supports; only the struts that
-  reach the roof are kept.
+  reach the roof are kept, and the grid gets finer under a wide flat roof.
 - **Resins (M6)**: `profiles --new` from datasheet values, checked against
   every printer and layer height and marked "not printed yet";
   `stl2goo datasheet --pdf F` reads the one TDS a run found (aicli search,
