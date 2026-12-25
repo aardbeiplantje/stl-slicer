@@ -4,6 +4,7 @@ use lib 'blib/lib', 'blib/arch', 'lib', 't/lib';
 use STLSlicer::Orient;
 use STLSlicer::Job;
 use STLSlicer::Profile;
+use STLSlicer::Report;
 
 # cosmetic sides: how they lean in each orientation, the ranking that keeps layer steps off them, and the
 # thinner layer the resin offers when they lean anyway
@@ -48,5 +49,10 @@ cmp_ok $a->{hours}, '>', 6 * 0.05 / 0.03 * 0.8, "... with its time ($a->{hours} 
 ok !STLSlicer::Job::layer_advice($job, $p05, [{ cosmetic_tilt => { '+z' => 0, '+x' => 90 } }], 6), 'nothing leans: no advice';
 my $p03 = $prof->params('elegoo-saturn-4', 'inslogic-nylon-tough-grey', 0.03);
 ok !STLSlicer::Job::layer_advice({ %$job, layer_mm => 0.03 }, $p03, [{ cosmetic_tilt => { '+z' => 45 } }], 6), 'already the thinnest: no advice';
+
+# the words for the side that faces the plate
+is STLSlicer::Report::side_name([0, 0, 1]), '+z side', 'straight: the side';
+is STLSlicer::Report::side_name([0.999, 0.04, 0]), '+x side, tipped 2&deg; toward +y', 'a slight tip names the axis it leans to';
+like STLSlicer::Report::side_name([$r2, $r2, 0]), qr/edge between its \+x and \+y sides/, 'half way: the edge';
 
 done_testing;

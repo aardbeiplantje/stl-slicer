@@ -377,7 +377,7 @@ _mesh_check(stl, opts, out_stl)
 #define PUTN(k) hv_stores(h, #k, newSVnv(ci.k))
     PUTU(tris_in); PUTU(tris_out); PUTU(vertices); PUTU(welded); PUTI(degenerate); PUTI(duplicate); PUTI(inner_pairs);
     PUTU(open_edges); PUTU(nonmanifold_edges); PUTI(shells); PUTI(faces_flipped); PUTI(nonorientable_edges);
-    PUTI(shells_flipped); PUTI(cavities); PUTI(nested); PUTI(loops); PUTI(loops_closed); PUTN(closed_mm); PUTN(open_mm);
+    PUTI(shells_flipped); PUTI(cavities); PUTI(nested); PUTI(loops); PUTI(loops_closed); PUTI(tiny_closed); PUTI(pairs_kept); PUTI(nesting_skipped); PUTN(closed_mm); PUTN(open_mm);
     PUTN(largest_open_mm); PUTN(volume_mm3); PUTI(changed);
 #undef PUTU
 #undef PUTI

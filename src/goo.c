@@ -302,6 +302,7 @@ int ss_slice_goo(const ss_mesh *m, const ss_params *p, const char *path, ss_stat
     long time_off = ftell(f);
     w_u32(&w, (uint32_t)(ptime + 0.5));
     long vol_off = ftell(f);
+    if (time_off < 0 || vol_off < 0) w.bad = 1;      /* the patches below need both places */
     w_f32(&w, 0); w_f32(&w, 0); w_f32(&w, 0);      /* volume, weight, price: patched below */
     w_str(&w, p->currency, 8);
     w_u32(&w, GOO_HEADER_SIZE);

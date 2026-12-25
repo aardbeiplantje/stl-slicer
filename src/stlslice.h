@@ -334,11 +334,15 @@ typedef struct {
     size_t nonmanifold_edges;   /* used by more than two */
     int    shells, faces_flipped, nonorientable_edges, shells_flipped;
     int    cavities, nested;      /* shells inside another facing the other way (a cavity), or the same way */
-    int    loops, loops_closed;
+    int    loops, loops_closed, tiny_closed;   /* tiny: closed loops within 10 weld steps (near-misses of the weld) */
+    int    pairs_kept;          /* face pairs that cancelled on a surface: one copy kept (a hole otherwise) */
+    int    nesting_skipped;     /* more than SS_CHECK_MAX_NEST shells: their facing is left as given */
     double closed_mm, open_mm, largest_open_mm;  /* perimeters: closed, left open, the longest left open */
     double volume_mm3;          /* of the result */
     int    changed;             /* the result prints differently from the input (scale, flips or fans; drops alone do not) */
 } ss_check_info;
+#define SS_CHECK_MAX_TRIS 3000000   /* the check's memory (about 450 B a triangle) stays near 1.4 GB */
+#define SS_CHECK_MAX_NEST 2000      /* shells compared pairwise for nesting at most */
 void ss_check_opts_default(ss_check_opts *o);
 /* out: a new mesh (free it) */
 int  ss_mesh_check(const ss_mesh *in, const ss_check_opts *o, ss_mesh *out, ss_check_info *info, char *err);

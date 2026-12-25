@@ -43,6 +43,12 @@ static int cmp_vrec(const void *a, const void *b) {
     for (int k = 0; k < 3; k++) if (x->q[k] != y->q[k]) return x->q[k] < y->q[k] ? -1 : 1;
     return (x->i > y->i) - (x->i < y->i);
 }
+typedef struct { double v; uint32_t k; } ord_rec;            /* a shell by size: larger first, then by index */
+static int cmp_ord(const void *a, const void *b) {
+    const ord_rec *x = a, *y = b;
+    if (x->v != y->v) return x->v > y->v ? -1 : 1;
+    return (x->k > y->k) - (x->k < y->k);
+}
 typedef struct { uint32_t k[3]; uint32_t t; } trec;          /* sorted corner ids */
 static int cmp_trec(const void *a, const void *b) {
     const trec *x = a, *y = b;
@@ -81,8 +87,16 @@ int ss_mesh_check(const ss_mesh *in, const ss_check_opts *o, ss_mesh *out, ss_ch
     memset(info, 0, sizeof *info);
     size_t n = in->ntri;
     info->tris_in = n;
-    if (n > 0x3fffffff) { snprintf(err, SS_ERRLEN, "too many triangles (%zu)", n); return -1; }
+    /* about 450 bytes per triangle here: past SS_CHECK_MAX_TRIS it would leave the memory budget (AGENTS.md rule 4) */
+    if (n > SS_CHECK_MAX_TRIS) { snprintf(err, SS_ERRLEN, "too many triangles for the mesh check (%zu, at most %d): reduce the mesh", n, SS_CHECK_MAX_TRIS); return -1; }
     double s = o->scale > 0 ? o->scale : 1, w = o->weld_mm > 0 ? o->weld_mm : 0.001;
+    memset(out, 0, sizeof *out);
+    if (n == 0) return 0;                                      /* nothing to check: an empty result */
+    for (size_t i = 0; i < n * 9; i++)
+        if (fabs(in->v[i] * s) > SS_MAX_COORD_MM) {
+            snprintf(err, SS_ERRLEN, "scaled by %g the part reaches %.0f mm, beyond the +-%.0f mm limit", s, fabs(in->v[i] * s), SS_MAX_COORD_MM);
+            return -1;
+        }
     double *pos = malloc(n * 9 * sizeof *pos);                 /* scaled corners, as given */
     vrec *vr = malloc(n * 3 * sizeof *vr);
     uint32_t *id = malloc(n * 3 * sizeof *id);
@@ -181,7 +195,9 @@ int ss_mesh_check(const ss_mesh *in, const ss_check_opts *o, ss_mesh *out, ss_ch
                 while (L + c < ne && er[L + c].lo == lo && er[L + c].hi == hi) c++;
                 odd += (int)(c % 2);                     /* an odd count: one copy closes the edge */
             }
-            if (odd >= 2) {                              /* one copy leaves fewer edges open than none */ drop[t] = 0; info->inner_pairs--; info->duplicate++; back = 1; }
+            if (odd >= 2) {                              /* one copy leaves fewer edges open than none */
+                drop[t] = 0; info->inner_pairs--; info->duplicate++; info->pairs_kept++; back = 1;
+            }
         }
         if (!back) break;
     }
@@ -215,8 +231,6 @@ int ss_mesh_check(const ss_mesh *in, const ss_check_opts *o, ss_mesh *out, ss_ch
         if (!tg) goto oom;
         for (size_t g = 0; g < ng; g++) for (uint32_t q = ebeg[g]; q < ebeg[g + 1]; q++) tg[(size_t)er[q].t * 3 + er[q].j] = (uint32_t)g;
         for (size_t t = 0; t < n; t++) rel[t] = -1;
-        size_t *cnt = calloc((size_t)nsh * 2 + 1, sizeof *cnt);
-        if (!cnt) { free(tg); goto oom; }
         for (size_t t0 = 0; t0 < n; t0++) {
             if (drop[t0] || rel[t0] >= 0) continue;
             size_t qh = 0, qt = 0;
@@ -240,7 +254,7 @@ int ss_mesh_check(const ss_mesh *in, const ss_check_opts *o, ss_mesh *out, ss_ch
             int fl = a1 > a0;
             for (size_t q = 0; q < qt; q++) if (rel[queue[q]] != fl) { flip[queue[q]] = 1; info->faces_flipped++; }
         }
-        free(cnt); free(tg);
+        free(tg);
         info->nonorientable_edges /= 2;                         /* each conflict is seen from both sides */
     }
 
@@ -293,6 +307,7 @@ int ss_mesh_check(const ss_mesh *in, const ss_check_opts *o, ss_mesh *out, ss_ch
                     if (push_v(&outv, &outn, &outcap, vp + (size_t)ob[loop[q]] * 3, vp + (size_t)oa[loop[q]] * 3, cen)) { free(oa); free(ob); free(os); free(loop); goto oom; }
                 }
                 info->loops_closed++; info->closed_mm += per;
+                if (per <= 10 * w) info->tiny_closed++;         /* corners that just missed the weld grid: no change to the print */
             } else {
                 info->open_mm += per;
                 if (per > info->largest_open_mm) info->largest_open_mm = per;
@@ -345,8 +360,11 @@ int ss_mesh_check(const ss_mesh *in, const ss_check_opts *o, ss_mesh *out, ss_ch
                 pts[np][0] = v[0] + 1.2345e-6; pts[np][1] = v[1] + 0.6543e-6; pts[np][2] = v[2]; np++;
             }
             double best = 1e300;
+            if (nsh > SS_CHECK_MAX_NEST) { info->nesting_skipped = 1; continue; }
             for (uint32_t j = 0; j < nsh; j++) {
                 if (j == k || sfirst[j + 1] == sfirst[j]) continue;
+                /* a parent is strictly larger (equal: the lower index), so parents never form a cycle */
+                if (!(fabs(svol[j]) > fabs(svol[k]) || (fabs(svol[j]) == fabs(svol[k]) && j < k))) continue;
                 if (bb[j * 6] > bb[k * 6] || bb[j * 6 + 1] > bb[k * 6 + 1] || bb[j * 6 + 2] > bb[k * 6 + 2] ||
                     bb[j * 6 + 3] < bb[k * 6 + 3] || bb[j * 6 + 4] < bb[k * 6 + 4] || bb[j * 6 + 5] < bb[k * 6 + 5]) continue;
                 if (fabs(svol[j]) >= best) continue;
@@ -373,22 +391,24 @@ int ss_mesh_check(const ss_mesh *in, const ss_check_opts *o, ss_mesh *out, ss_ch
                 if (inside) { best = fabs(svol[j]); spar[k] = (int32_t)j; }
             }
         }
-        /* the facing each shell should have: +1 out, -1 in; parents first (a parent's volume is larger, so
-         * following the chain ends; a cycle cannot form since each step strictly grows) */
-        for (uint32_t k0 = 0; k0 < nsh; k0++) {
-            if (want[k0] || sfirst[k0 + 1] == sfirst[k0]) continue;
-            uint32_t chain[64]; int d = 0; uint32_t k = k0;
-            while (!want[k] && d < 64) { chain[d++] = k; if (spar[k] < 0) break; k = (uint32_t)spar[k]; }
-            for (int i = d; i-- > 0;) {
-                uint32_t c = chain[i];
-                if (spar[c] < 0 || d == 64) want[c] = 1;
-                else {
-                    uint32_t pa = (uint32_t)spar[c];
-                    int same = (svol[c] >= 0) == (svol[pa] >= 0);
-                    want[c] = (int8_t)(same ? want[pa] : -want[pa]);
-                    if (!same) info->cavities++; else info->nested++;
-                }
+        /* the facing each shell should have: +1 out, -1 in. In order of size, largest first, every parent is
+         * decided before its children */
+        {
+            ord_rec *ord = malloc(((size_t)nsh + 1) * sizeof *ord);
+            if (!ord) { free(bb); free(sfirst); free(sord); free(spar); free(want); goto oom; }
+            for (uint32_t k = 0; k < nsh; k++) { ord[k].v = fabs(svol[k]); ord[k].k = k; }
+            SS_QSORT(ord, nsh, sizeof *ord, cmp_ord);
+            for (uint32_t q = 0; q < nsh; q++) {
+                uint32_t c = ord[q].k;
+                if (sfirst[c + 1] == sfirst[c]) continue;
+                if (info->nesting_skipped) { want[c] = svol[c] >= 0 ? 1 : -1; continue; }   /* too many shells: left as they face */
+                if (spar[c] < 0) { want[c] = 1; continue; }
+                uint32_t pa = (uint32_t)spar[c];
+                int same = (svol[c] >= 0) == (svol[pa] >= 0);
+                want[c] = (int8_t)(same ? want[pa] : -want[pa]);
+                if (!same) info->cavities++; else info->nested++;
             }
+            free(ord);
         }
         for (uint32_t k = 0; k < nsh; k++) {
             if (sfirst[k + 1] == sfirst[k]) continue;
@@ -405,8 +425,7 @@ int ss_mesh_check(const ss_mesh *in, const ss_check_opts *o, ss_mesh *out, ss_ch
     info->tris_out = outn;
     /* what changes the print: drops alone do not (the winding stays non-zero where it was), so a mesh with only
      * those is used as given */
-    info->changed = s != 1 || info->faces_flipped || info->loops_closed || info->shells_flipped;
-    memset(out, 0, sizeof *out);
+    info->changed = s != 1 || info->faces_flipped || info->loops_closed > info->tiny_closed || info->shells_flipped || info->pairs_kept;
     out->v = outv; out->ntri = outn; outv = NULL;
     ss_mesh_bounds(out);
     info->volume_mm3 = ss_mesh_volume(out);

@@ -394,25 +394,34 @@ typedef struct {
 static void *oe_work(void *arg) {
     oe_job *j = arg;
     for (;;) {
-        pthread_mutex_lock(j->mu);
+        if (pthread_mutex_lock(j->mu) != 0) return NULL;      /* the caller marks what is left as failed */
         size_t i = j->next++;
-        pthread_mutex_unlock(j->mu);
+        if (pthread_mutex_unlock(j->mu) != 0) return NULL;
         if (i >= j->n) return NULL;
         j->rc[i] = ss_orient_eval(j->m, j->rots ? j->rots + 9 * i : NULL, j->o, j->out + i, j->errs[i]);
     }
 }
+
+#define SS_ORIENT_MEM_BYTES (768.0 * 1024 * 1024)
 
 int ss_orient_eval_many(const ss_mesh *m, const double *rots, size_t n, const ss_orient_opts *o,
                         ss_orient_metrics *out, int threads, char *err) {
     if (n == 0) return 0;
     int T = threads < 1 ? 1 : threads > SS_MAX_THREADS ? SS_MAX_THREADS : threads;
     if ((size_t)T > n) T = (int)n;
-    int *rc = calloc(n, sizeof *rc);
+    /* each thread holds a mesh copy and a grid of up to 2 x max_cells (about 6 bytes a cell): no more threads
+     * than SS_ORIENT_MEM_BYTES holds (AGENTS.md rule 4) */
+    double per = 72.0 * (double)m->ntri + 12.0 * (double)o->max_cells;
+    int Tm = per > 0 ? (int)(SS_ORIENT_MEM_BYTES / per) : T;
+    if (Tm < 1) Tm = 1;
+    if (T > Tm) T = Tm;
+    int *rc = malloc(n * sizeof *rc);
     char (*errs)[SS_ERRLEN] = calloc(n, sizeof *errs);
     pthread_t *tid = calloc((size_t)T, sizeof *tid);
     if (!rc || !errs || !tid) { free(rc); free(errs); free(tid); snprintf(err, SS_ERRLEN, "out of memory"); return -1; }
     pthread_mutex_t mu;
     if (pthread_mutex_init(&mu, NULL) != 0) { free(rc); free(errs); free(tid); snprintf(err, SS_ERRLEN, "mutex init failed"); return -1; }
+    for (size_t i = 0; i < n; i++) { rc[i] = -1; snprintf(errs[i], SS_ERRLEN, "orientation %zu was not evaluated (thread failure)", i); }
     oe_job j = { m, rots, o, out, n, 0, rc, errs, &mu };
     int started = 0;
     for (int t = 1; t < T; t++) {
@@ -420,8 +429,10 @@ int ss_orient_eval_many(const ss_mesh *m, const double *rots, size_t n, const ss
         started = t;
     }
     oe_work(&j);
-    for (int t = 1; t <= started; t++) pthread_join(tid[t], NULL);
-    pthread_mutex_destroy(&mu);
+    int jbad = 0;
+    for (int t = 1; t <= started; t++) if (pthread_join(tid[t], NULL) != 0) jbad = 1;
+    if (pthread_mutex_destroy(&mu) != 0) jbad = 1;
+    if (jbad) { free(rc); free(errs); free(tid); snprintf(err, SS_ERRLEN, "thread join failed (orientation)"); return -1; }
     int bad = 0;
     for (size_t i = 0; i < n; i++)
         if (rc[i]) { snprintf(err, SS_ERRLEN, "%s", errs[i]); bad = -1; break; }

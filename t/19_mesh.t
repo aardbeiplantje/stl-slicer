@@ -36,7 +36,8 @@ is_deeply([@$c{qw(nested shells_flipped changed)}], [1, 0, 0], 'a solid inside a
 is($c->{shells_flipped}, 1, 'an inside-out box overlapping another: turned (else the overlap would print empty)');
 is($c->{volume_mm3}, 2000, '... both count');
 ($c) = chk([@b, @b[0, 1], [reverse @{ $b[3] }]]);
-is_deeply([@$c{qw(duplicate open_edges changed)}], [3, 0, 0], 'doubled faces, one facing the other way on the surface: one copy (the right way) stays, the box stays closed');
+is_deeply([@$c{qw(duplicate pairs_kept open_edges changed)}], [3, 1, 0, 1], 'doubled faces, one facing the other way on the surface: one copy stays, the box stays closed');
+ok($c->{changed}, '... a change: the two copies together would cancel and leave a hole');
 ($c) = chk([@b, [[0, 0, 0], [0, 0, 0], [1, 1, 1]]]);
 is_deeply([@$c{qw(degenerate changed)}], [1, 0], 'a degenerate triangle is dropped; that alone changes nothing printed');
 ($c) = chk([@b[0 .. 10]]);
@@ -102,6 +103,12 @@ ok(!$in->{parts}[0]{mesh}{units}, '... and no more units hint');
 ($rc, my $bad) = run_cli('inspect', '--stl', "$T/tiny.stl", '--scale', 'abc', '--dir', "$T/slices", '--name', 'tiny2');
 is($rc, 2, 'a bad scale is refused');
 like($bad->{error}{reason}, qr/scale must be a number/, '... with the reason');
+# limits: a scale that takes the part past +-100 m is refused with the scale named; an empty result is fine
+my $se = eval { STLSlicer::_mesh_check("$T/m0.stl", { scale => 20000 }, undef); 1 } ? '' : $@;
+like($se, qr/scaled by 20000 the part reaches 200000 mm/, 'a scale past the coordinate limit is refused, naming the scale');
+($c) = chk([[[0, 0, 0], [0, 0, 0], [1, 1, 1]]]);
+is_deeply([@$c{qw(tris_out degenerate changed)}], [0, 1, 0], 'only a degenerate triangle: an empty result, no error');
+
 # coordinates that are not finite or beyond +-100 m are refused at load (found by tools/fuzz.sh)
 for my $v (['nan', 9**9**9 / 9**9**9, qr/not a number/], ['inf', 9**9**9, qr/infinite/], ['1e30', 1e30, qr/too large/]) {
     my $f = "$T/bad_$v->[0].stl";

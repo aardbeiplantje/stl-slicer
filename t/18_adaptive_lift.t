@@ -90,7 +90,7 @@ is($rc, 0, 'inspect') or diag explain $in;
 diag explain $pl unless $rc == 0;
 my $plan = $J->decode(slurp("$in->{job}/plan.json"));
 is_deeply($plan->{adaptive_lift}, { small_mm2 => 100, large_mm2 => 1000, fast => 1.5, slow => 0.6, extra_mm => 2, jump_mm2 => 0 }, 'the plan records it');
-like(slurp("$in->{job}/report.html"), qr/Adaptive lift: layers up to 100 mm2 .* lift 1\.5x faster, layers from 1000 mm2 1\.7x slower and 2\.0 mm higher/, 'the report says it');
+like(slurp("$in->{job}/report.html"), qr/Adaptive lift: layers up to 100 mm2 .* lift up to 1\.5x faster .*, layers from 1000 mm2 1\.7x slower and 2\.0 mm higher.*the time above is without it/, 'the report says it');
 SKIP: {
     skip 'plan did not verify', 4 unless $pl->{verify}{clean} || $plan->{verify}{clean};
     ($rc, my $ex) = run_cli('export', '--job', $in->{job}, '--plan-hash', $plan->{plan_hash});

@@ -25,7 +25,8 @@ sub side_name ($d) {
         return sprintf('edge between its %s and %s sides', map { $nm->($_) } @ax[0, 1]);
     }
     my $deg = atan2(sqrt(1 - $u[$ord[0]] ** 2), abs($u[$ord[0]])) * 45 / atan2(1, 1);
-    return sprintf('%s side, tipped %.0f&deg; toward %s', $nm->($ord[0]), $deg, join(' and ', map { $nm->($_) } @ax[1 .. $#ax]));
+    my @to = @ax > 1 ? @ax[1 .. $#ax] : ($ord[1]);                # a slight tip: toward the larger of the others
+    return sprintf('%s side, tipped %.0f&deg; toward %s', $nm->($ord[0]), $deg, join(' and ', map { $nm->($_) } @to));
 }
 
 sub img ($path) {
@@ -205,7 +206,7 @@ CSS
     $h .= '<h1>' . esc("Print plan: $job->{name}") . "</h1>\n";
     $h .= '<p class="meta">' . esc(sprintf('%s, resin %s, %.3f mm layers, about %.1f h.%s%s Plan %s.', $plan->{printer}, $plan->{resin}, $plan->{layer_mm}, $plan->{hours},
         ($plan->{bottom_xy_comp_mm} ? sprintf(' The bottom layers shrink by %.2f mm in x and y (elephant-foot compensation).', $plan->{bottom_xy_comp_mm}) : ''),
-        ($plan->{adaptive_lift} ? sprintf(' Adaptive lift: layers up to %.0f mm2 (cured area plus suction cups) lift %.1fx faster, layers from %.0f mm2 %.1fx slower and %.1f mm higher%s.',
+        ($plan->{adaptive_lift} ? sprintf(' Adaptive lift: layers up to %.0f mm2 (cured area plus suction cups) lift up to %.1fx faster (never past the second stage\'s speed), layers from %.0f mm2 %.1fx slower and %.1f mm higher%s; the time above is without it, the .goo has the time as printed.',
             @{ $plan->{adaptive_lift} }{qw(small_mm2 fast large_mm2)}, 1 / $plan->{adaptive_lift}{slow}, $plan->{adaptive_lift}{extra_mm},
             $plan->{adaptive_lift}{jump_mm2} ? sprintf(', and so does a layer more than %.0f mm2 larger than the one below', $plan->{adaptive_lift}{jump_mm2}) : '') : ''), $plan->{plan_hash})) . "</p>\n";
     $h .= '<p class="meta">' . esc('Layer lines: ' . $plan->{layer_advice}{why} . '.') . "</p>\n" if $plan->{layer_advice};
