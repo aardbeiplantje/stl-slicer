@@ -74,6 +74,9 @@ sub _created ($o) {
     my $t = defined $ENV{SOURCE_DATE_EPOCH} && $ENV{SOURCE_DATE_EPOCH} =~ m/\A\d+\z/ ? $ENV{SOURCE_DATE_EPOCH} : time;
     return strftime('%Y-%m-%dT%H:%M:%SZ', gmtime($t));
 }
+# a stage line on stderr when asked (--progress): the tool runner can show how far a long step is
+sub _progress ($o, $fmt, @a) { printf STDERR "progress: $fmt\n", @a if $o->{progress} }
+
 sub job_dir ($dir, $name) { File::Spec->catdir($dir, $name) }
 
 # --- inspect --------------------------------------------------------------
@@ -98,6 +101,7 @@ sub inspect (%o) {
         my $abs = File::Spec->rel2abs($pt->{stl});
         # the mesh check (§5.1): a repaired copy in the job dir when a repair changes the print, else the file as given
         my $fix = "$jd/part$i.stl";
+        _progress(\%o, 'part %d/%d: mesh check', $i + 1, scalar @$parts);
         my $mc = eval { STLSlicer::Mesh::check($abs, scale => $pt->{scale} // 1, out => $fix) };
         _refuse("part $i: " . (ref $@ ? $@->{reason} : "cannot read the mesh: $@")) unless $mc;
         unlink $fix if !$mc->{changed} && -e $fix;
@@ -111,6 +115,7 @@ sub inspect (%o) {
     for my $i (0 .. $#pj) {
         my $pt = $pj[$i];
         my $mi = STLSlicer::mesh_info($pt->{stl});
+        _progress(\%o, 'part %d/%d: orientation', $i + 1, scalar @pj);
         my $an = STLSlicer::Orient::analyse($pt->{stl}, $p);
         my @top = @{ $an->{candidates} }[0 .. ($#{ $an->{candidates} } < ($o{top} // 5) - 1 ? $#{ $an->{candidates} } : ($o{top} // 5) - 1)];
         # always include the best printable-now candidate and "as given"
@@ -223,6 +228,7 @@ sub plan (%o) {
     my (%an, @chosen, @sup, @offers, @skips, @props);
     for my $i (0 .. $#parts) {
         my $pt = $parts[$i];
+        _progress(\%o, 'part %d/%d: orientation', $i + 1, scalar @parts);
         my $a = $an{ $pt->{stl} } //= STLSlicer::Orient::analyse($pt->{stl}, $p);
         my $want = delete $pt->{orient};
         my $cos = delete $pt->{cosmetic};
@@ -302,6 +308,7 @@ sub plan (%o) {
         _refuse("part $i: no proposal '$bad[0]' for this orientation" . (@pr ? '' : ' (none is made)'), [map { $_->{id} } @pr]) if @bad;
         my %acc = map { ($_ => 1) } @$accept;
         my $out = "$jd/prepared_part$i.stl";
+        _progress(\%o, 'part %d/%d: %s (%s)', $i + 1, scalar @parts, $do_hollow ? 'hollowing and supports' : 'supports', $j->{id});
         my $s = STLSlicer::Prepare::part($pt->{stl}, $j, $p, $out, hollow => $do_hollow, supports => $supports, cosmetic => $cos, lattice => $lattice,
                                          vent_cups => $acc{vent} ? 1 : 0, ($acc{"flat-$j->{id}"} ? (flat_mm => (grep { $_->{id} eq "flat-$j->{id}" } @pr)[0]{flat_mm}) : ()),
                                          chamfer => $acc{"chamfer-$j->{id}"} ? 1 : 0);
@@ -325,6 +332,7 @@ sub plan (%o) {
         }
     }
     # designed openings narrower than the resin keeps open (on the source part as oriented)
+    _progress(\%o, 'openings and thin walls');
     require STLSlicer::Openings;
     my ($hole_lim) = STLSlicer::Openings::limit($p);
     my @open = map { my $j = $chosen[$_];
@@ -352,6 +360,7 @@ sub plan (%o) {
         my $j = $chosen[$i];
         my $s = $sup[$i];
         my $label = "part $i" . ($in->{copy} > 1 ? " copy $in->{copy}" : '');
+        _progress(\%o, 'verify %d/%d', $k + 1, scalar @$inst);
         my $use = ($s && $s->{clean}) ? $s->{check} : $j;     # flags, risks and hours of what is printed
         $load += $use->{metrics}{peak_load_mm2};
         $hours = $use->{hours} if $use->{hours} > $hours;

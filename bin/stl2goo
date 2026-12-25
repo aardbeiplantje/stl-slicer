@@ -29,9 +29,10 @@ usage:
   stl2goo orient --stl FILE [--printer ID] [--resin ID] [--layer MM] [--top N]
                  [--renders DIR] [--render-size PX]
   stl2goo inspect --stl FILE [--stl FILE ...] | --scene FILE  [--name NAME] [--dir DIR]
-                  [--printer ID] [--resin ID] [--layer MM] [--top N] [--scale F]
+                  [--printer ID] [--resin ID] [--layer MM] [--top N] [--scale F] [--progress]
   stl2goo plan --job DIR [--choices JSON | --choices-file FILE] [--orient auto|cN]
                [--supports auto|none|presupported] [--hollow auto|yes|no] [--lattice auto|yes|no] [--gap MM] [--notes TEXT]
+               [--progress]
   stl2goo export --job DIR --plan-hash HASH [--progress]
   stl2goo replay --job DIR
   stl2goo info --stl FILE
@@ -51,6 +52,8 @@ usage:
   at [x,y], z, orient ("auto" or a candidate id from 'orient') and cosmetic
   (sides that must not face down, e.g. ["+z"]):
   {"gap_mm":3,"parts":[{"stl":"a.stl","copies":2,"orient":"auto"}]}.
+  --progress writes stage lines on stderr while it works ("progress: part 1/2:
+  orientation", "progress: layer 300/1963"); stdout stays the one JSON result.
   SOURCE_DATE_EPOCH (or --created) fixes the timestamp for byte-identical output.
   STL2GOO_THREADS (default 4) sets the slicing threads; the output is the same for any count.
   STL2GOO_NICE (default 10, 0 to leave it) lowers the priority, so inference keeps the CPU.
@@ -219,7 +222,7 @@ sub _job_params ($job) {
 
 sub cmd_inspect (@args) {
     my %o = (printer => 'elegoo-saturn-4', resin => 'default', dir => 'slices', stl => []);
-    GetOptionsFromArray(\@args, \%o, 'stl=s@', 'scene=s', 'name=s', 'dir=s', 'printer=s', 'resin=s', 'layer=f', 'top=i', 'created=s', 'scale=s') or usage();
+    GetOptionsFromArray(\@args, \%o, 'stl=s@', 'scene=s', 'name=s', 'dir=s', 'printer=s', 'resin=s', 'layer=f', 'top=i', 'created=s', 'scale=s', 'progress!') or usage();
     refuse("give --stl or --scene, not both") if @{ $o{stl} } && defined $o{scene};
     refuse("--scale goes with --stl; in a scene give each part its own \"scale\"") if defined $o{scale} && defined $o{scene};
     refuse("--stl or --scene is required") unless @{ $o{stl} } || defined $o{scene};
@@ -238,13 +241,13 @@ sub cmd_inspect (@args) {
     my $prof = profiles_or_refuse();
     my $p = with_refusal(sub { $prof->params($o{printer}, $o{resin}, $o{layer}) });
     my $r = with_refusal(sub { STLSlicer::Job::inspect(parts => $parts, name => $o{name}, dir => $o{dir}, printer => $o{printer},
-        resin => $o{resin}, params => $p, top => $o{top}, created => $o{created}) });
+        resin => $o{resin}, params => $p, top => $o{top}, created => $o{created}, progress => $o{progress}) });
     out({ ok => JSON::PP::true, %$r, next => 'look at the renders, then call plan with an orientation per part (or auto), cosmetic sides, supports and notes' });
 }
 
 sub cmd_plan (@args) {
     my %o;
-    GetOptionsFromArray(\@args, \%o, 'job=s', 'choices=s', 'choices-file=s', 'orient=s', 'supports=s', 'hollow=s', 'lattice=s', 'gap=f', 'notes=s') or usage();
+    GetOptionsFromArray(\@args, \%o, 'job=s', 'choices=s', 'choices-file=s', 'orient=s', 'supports=s', 'hollow=s', 'lattice=s', 'gap=f', 'notes=s', 'progress!') or usage();
     refuse("--job is required") unless defined $o{job};
     require STLSlicer::Job;
     my $ch = {};
@@ -259,7 +262,7 @@ sub cmd_plan (@args) {
     $ch->{gap_mm} = $o{gap} if defined $o{gap};
     $ch->{notes} = $o{notes} if defined $o{notes};
     my $p = _job_params($job);
-    my $r = with_refusal(sub { STLSlicer::Job::plan(job => $o{job}, params => $p, choices => $ch) });
+    my $r = with_refusal(sub { STLSlicer::Job::plan(job => $o{job}, params => $p, choices => $ch, progress => $o{progress}) });
     out({ ok => JSON::PP::true, %$r, files => [$r->{report}],
           next => $r->{clean} ? 'show the report to the user; export with this plan_hash only after they approve' : 'fix the problems (another orientation, supports auto, or presupported), then plan again' });
 }

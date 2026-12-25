@@ -33,6 +33,16 @@ is_deeply $j->{placed}[1]{rotate}, [180, 0, 0], 'mushroom turned cap-down';
 my $hash = $j->{plan_hash};
 ($rc, my $j2) = run_cli('plan', '--job', $J, '--orient', 'auto', '--supports', 'none', '--notes', 'cup upright; mushroom cap-down <script>alert(1)</script>');
 is $j2->{plan_hash}, $hash, 'same choices give the same plan_hash';
+{   # --progress: stage lines on stderr, the same result on stdout
+    my $pid = open(my $fh, '-|') // die "fork: $!";
+    if (!$pid) { open STDERR, '>', "$T/progress.txt" or exit 127; exec $^X, 'bin/stl2goo', 'plan', '--job', $J, '--orient', 'auto', '--supports', 'none', '--notes', 'cup upright; mushroom cap-down <script>alert(1)</script>', '--progress' or exit 127 }
+    my $out = do { local $/; <$fh> };
+    close $fh;
+    is JSON::PP->new->utf8->decode($out)->{plan_hash}, $hash, '--progress: the same plan';
+    my @l = do { open my $f, '<', "$T/progress.txt" or die; grep { m/^progress: / } <$f> };
+    is_deeply [grep { m/orientation|verify/ } @l], ["progress: part 1/2: orientation\n", "progress: part 2/2: orientation\n", "progress: verify 1/2\n", "progress: verify 2/2\n"],
+              '... the stages on stderr' or diag explain \@l;
+}
 my $html = do { open my $f, '<:raw', "$J/report.html" or die; local $/; <$f> };
 like $html, qr/One check before printing/, 'report has the human check';
 like $html, qr/&lt;script&gt;alert\(1\)&lt;\/script&gt;/, 'model notes are HTML-escaped';
