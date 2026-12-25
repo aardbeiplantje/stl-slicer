@@ -16,6 +16,7 @@ typedef struct {
     double min[3], max[3];
 } ss_mesh;
 
+#define SS_MAX_COORD_MM 100000.0   /* a loaded corner beyond +-100 m (or not finite) is refused */
 int  ss_mesh_load(ss_mesh *m, const char *path, char *err);
 void ss_mesh_free(ss_mesh *m);
 void ss_mesh_bounds(ss_mesh *m);

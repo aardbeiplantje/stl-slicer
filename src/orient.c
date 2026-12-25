@@ -339,7 +339,7 @@ int ss_mesh_flat_faces(const ss_mesh *m, int k, double *dirs, double *contact, i
         for (int j = 0; j < 3; j++) { e->k[j] = (int32_t)lround(n[j] * 60); e->n[j] = n[j] * a; }
         e->area = a;
     }
-    qsort(b, nb, sizeof *b, cmp_bin_key);
+    SS_QSORT(b, nb, sizeof *b, cmp_bin_key);
     size_t w = 0;
     for (size_t i = 0; i < nb; i++) {
         if (w && !cmp_bin_key(&b[w - 1], &b[i])) {
@@ -347,7 +347,7 @@ int ss_mesh_flat_faces(const ss_mesh *m, int k, double *dirs, double *contact, i
             for (int j = 0; j < 3; j++) b[w - 1].n[j] += b[i].n[j];
         } else b[w++] = b[i];
     }
-    qsort(b, w, sizeof *b, cmp_bin_area);
+    SS_QSORT(b, w, sizeof *b, cmp_bin_area);
     size_t top = w < 32 ? w : 32;
     double cosd = cos(3 * M_PI / 180);
     for (size_t i = 0; i < top && *found < k; i++) {

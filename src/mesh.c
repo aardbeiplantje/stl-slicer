@@ -1,5 +1,7 @@
 /* STL loading (binary and ASCII) and simple transforms. */
 #include "stlslice.h"
+#include "internal.h"
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -70,7 +72,19 @@ int ss_mesh_load(ss_mesh *m, const char *path, char *err) {
         else snprintf(err, SS_ERRLEN, "%s: not a binary or ASCII STL", path);
     }
     free(buf);
-    if (rc == 0) ss_mesh_bounds(m);
+    if (rc == 0) {
+        /* every corner finite and within SS_MAX_COORD_MM: no stage has to meet NaN, infinity or a grid of 1e30 mm */
+        for (size_t i = 0; i < m->ntri * 9; i++) {
+            double v = m->v[i];
+            if (!(v >= -SS_MAX_COORD_MM && v <= SS_MAX_COORD_MM)) {
+                snprintf(err, SS_ERRLEN, "%s: triangle %zu has a coordinate that is %s (the limit is +-%.0f mm)", path, i / 9,
+                         v != v ? "not a number" : isinf(v) ? "infinite" : "too large", SS_MAX_COORD_MM);
+                free(m->v); memset(m, 0, sizeof *m);
+                return -1;
+            }
+        }
+        ss_mesh_bounds(m);
+    }
     return rc;
 }
 
@@ -302,7 +316,7 @@ int ss_mesh_clip_below(ss_mesh *m, double z0, char *err) {
         clip_cross *cr = malloc(ns * sizeof *cr);
         if (!ys || !cr) { free(ys); free(cr); snprintf(err, SS_ERRLEN, "clip: out of memory"); goto done; }
         for (size_t k = 0; k < ns; k++) { ys[2 * k] = seg[k].y0; ys[2 * k + 1] = seg[k].y1; }
-        qsort(ys, 2 * ns, sizeof *ys, cmp_dbl);
+        SS_QSORT(ys, 2 * ns, sizeof *ys, cmp_dbl);
         size_t ny = 0;
         for (size_t k = 0; k < 2 * ns; k++) if (!ny || ys[k] != ys[ny - 1]) ys[ny++] = ys[k];
         for (size_t s = 0; s + 1 < ny; s++) {
@@ -319,7 +333,7 @@ int ss_mesh_clip_below(ss_mesh *m, double z0, char *err) {
                 cr[nc].w = g->y1 > g->y0 ? 1 : -1;
                 nc++;
             }
-            qsort(cr, nc, sizeof *cr, cmp_cross);
+            SS_QSORT(cr, nc, sizeof *cr, cmp_cross);
             int w = 0; size_t left = 0;
             for (size_t k = 0; k < nc; k++) {
                 int w1 = w + cr[k].w;

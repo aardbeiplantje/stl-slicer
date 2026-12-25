@@ -780,7 +780,7 @@ static int cmp_xy(const void *pa, const void *pb) {
 /* convex hull (Andrew), counter-clockwise; pts is n x 4, sorted in place; hull gets at most n+1 points */
 /* each point is x, y and the foot it is around (carried along) */
 static int hull2(double *pts, int n, double *hull) {
-    qsort(pts, (size_t)n, 4 * sizeof *pts, cmp_xy);
+    SS_QSORT(pts, (size_t)n, 4 * sizeof *pts, cmp_xy);
     int k = 0;
     for (int i = 0; i < n; i++) {
         while (k >= 2 && cross2(hull + 4 * (k - 2), hull + 4 * (k - 1), pts + 4 * i) <= 0) k--;

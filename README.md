@@ -133,7 +133,8 @@ Each command prints one JSON object. A refusal exits 2 with
 makes the output byte-identical between runs.
 
 Dev tools: `tools/goo-dump.pl` (decoder and validator) and `tools/goo-compare`
-(layer-by-layer IoU between two GOO files), `tools/cross-check.sh` (the engine
+(layer-by-layer IoU between two GOO files), `tools/fuzz.sh` (broken STLs
+through the engine under AddressSanitizer and UBSan), `tools/cross-check.sh` (the engine
 built for x86_64 and aarch64, run under qemu-user, outputs compared byte for
 byte). See [PLAN.md](PLAN.md) for the
 roadmap and [AGENTS.md](AGENTS.md) for conventions.

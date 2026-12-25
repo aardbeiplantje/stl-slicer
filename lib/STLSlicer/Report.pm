@@ -9,15 +9,23 @@ use MIME::Base64 qw(encode_base64);
 sub esc ($s) { my $t = "$s"; $t =~ s/&/&amp;/g; $t =~ s/</&lt;/g; $t =~ s/>/&gt;/g; $t =~ s/"/&quot;/g; $t =~ s/'/&#39;/g; $t }
 
 my %SIDE = ('1,0,0' => '+x', '-1,0,0' => '-x', '0,1,0' => '+y', '0,-1,0' => '-y', '0,0,1' => '+z', '0,0,-1' => '-z');
+# which part of the model a direction points at, in words: "+z side", "edge between its -z and -y sides",
+# "-z side, tipped 30 deg toward -y", "corner between its ... sides"
 sub side_name ($d) {
-    my $k = join ',', map { my $v = sprintf('%.0f', $_); $v == 0 ? 0 : $v } @$d;
     my $len = sqrt($d->[0] ** 2 + $d->[1] ** 2 + $d->[2] ** 2) || 1;
-    my $max = (sort { $b <=> $a } map { abs($_) / $len } @$d)[0];
-    return $SIDE{$k} if $max > 0.9998 && $SIDE{$k};
-    # between sides: the axes that make up more than a quarter of it
-    my @ax = grep { abs($d->[$_]) / $len > 0.25 } 0 .. 2;
-    my @n = map { ($d->[$_] > 0 ? '+' : '-') . (qw(x y z))[$_] } sort { abs($d->[$b]) <=> abs($d->[$a]) || $a <=> $b } @ax;
-    return @n > 1 ? join(' / ', @n) . sprintf(' (between those sides: [%.2f, %.2f, %.2f])', @$d) : sprintf('[%.2f, %.2f, %.2f]', @$d);
+    my @u = map { $_ / $len } @$d;
+    my @ord = sort { abs($u[$b]) <=> abs($u[$a]) || $a <=> $b } 0 .. 2;
+    my $nm = sub ($i) { ($u[$i] > 0 ? '+' : '-') . (qw(x y z))[$i] };
+    return $nm->($ord[0]) . ' side' if abs($u[$ord[0]]) > 0.9998;
+    my @ax = grep { abs($u[$_]) > 0.05 } @ord;
+    if (@ax == 3 && abs($u[$ord[2]]) > 0.5) {                     # within about 10 deg of the corner
+        return sprintf('corner between its %s, %s and %s sides', map { $nm->($_) } @ax);
+    }
+    if (@ax >= 2 && abs(abs($u[$ord[0]]) - abs($u[$ord[1]])) < 0.03 && abs($u[$ord[2]]) <= 0.05) {   # half way between two
+        return sprintf('edge between its %s and %s sides', map { $nm->($_) } @ax[0, 1]);
+    }
+    my $deg = atan2(sqrt(1 - $u[$ord[0]] ** 2), abs($u[$ord[0]])) * 45 / atan2(1, 1);
+    return sprintf('%s side, tipped %.0f&deg; toward %s', $nm->($ord[0]), $deg, join(' and ', map { $nm->($_) } @ax[1 .. $#ax]));
 }
 
 sub img ($path) {
@@ -35,9 +43,9 @@ sub expect_items ($v, $plan) {
     $m = $v->{prepared}{check}{metrics} if $v->{prepared};    # the numbers of what is printed
     $f = $v->{prepared}{check}{flags} if $v->{prepared};
     if ($sp && $sp->{lift_mm} > 0) {
-        push @e, sprintf("%s the model's <b>%s</b> side faces down, toward the raft.", (grep({ $_ != 0 } @$rot) ? "It is turned from the file's orientation:" : "It prints as it stands in the file:"), esc(side_name($down)));
+        push @e, sprintf("%s the model's <b>%s</b> faces down, toward the raft.", (grep({ $_ != 0 } @$rot) ? "It is turned from the file's orientation:" : "It prints as it stands in the file:"), side_name($down));
     } elsif (grep { $_ != 0 } @$rot) {
-        push @e, sprintf("It is turned from the file's orientation: the model's <b>%s</b> side faces the plate. That face comes out flat and slightly enlarged by the first layers, and it holds hard to the plate.", esc(side_name($down)));
+        push @e, sprintf("It is turned from the file's orientation: the model's <b>%s</b> faces the plate. That face comes out flat and slightly enlarged by the first layers, and it holds hard to the plate.", side_name($down));
     } else {
         push @e, "It prints as it stands in the file: the model's <b>-z</b> side faces the plate. That face comes out flat and slightly enlarged by the first layers, and it holds hard to the plate.";
     }
@@ -186,8 +194,9 @@ sub write ($path, $job, $plan, $jd) {
 body{font:15px/1.45 system-ui,sans-serif;max-width:980px;margin:24px auto;padding:0 16px;color:#1d2b3a}
 h1{font-size:22px;margin:0 0 4px} h2{font-size:18px;margin:28px 0 8px} h3{font-size:16px;margin:0 0 6px}
 .meta{color:#5b6b7b} .check{border:2px solid #3a5a80;border-radius:8px;padding:12px 16px;background:#f6f9fc}
-.bad{border-color:#b3261e;background:#fdf3f2} .part{display:flex;gap:16px;margin:14px 0;align-items:flex-start}
-.part img{border:1px solid #d5dbe1;border-radius:6px;background:#000;flex:none} ul{margin:6px 0;padding-left:20px}
+.bad{border-color:#b3261e;background:#fdf3f2} .part{display:flex;flex-wrap:wrap;gap:16px;margin:14px 0;align-items:flex-start}
+.part img{border:1px solid #d5dbe1;border-radius:6px;background:#000;flex:none;max-width:100%;height:auto} .part>div{flex:1 1 300px;min-width:0}
+ul{margin:6px 0;padding-left:20px} body *{overflow-wrap:break-word} svg{max-width:100%;height:auto} .wide{overflow-x:auto}
 table{border-collapse:collapse;font-size:13px} td,th{border:1px solid #d5dbe1;padding:3px 8px;text-align:right}
 th{background:#eef1f4} td:first-child,th:first-child{text-align:left} .notes{white-space:pre-wrap;background:#fffbe6;border:1px solid #e8dca0;padding:8px 12px;border-radius:6px}
 code{background:#eef1f4;padding:0 4px;border-radius:3px} footer{margin-top:28px;color:#5b6b7b;font-size:12px}
@@ -228,7 +237,7 @@ CSS
     if (@{ $plan->{verify}{risks} }) {
         $h .= "<h2>Risks the engine found</h2>\n<ul>" . join('', map { '<li>' . esc($_) . '</li>' } @{ $plan->{verify}{risks} }) . "</ul>\n";
     }
-    $h .= "<h2>Numbers</h2>\n<table><tr><th>part</th><th>orientation</th><th>score</th><th>height mm</th><th>base mm&sup2;</th><th>peak peel mm&sup2;</th><th>cup mm&sup2;</th><th>overhang reach mm</th><th>trapped ml</th><th>supports</th><th>lift mm</th><th>hollow</th><th>holes</th><th>resin ml</th><th>at (x, y) mm</th></tr>\n";
+    $h .= "<h2>Numbers</h2>\n<div class=\"wide\"><table><tr><th>part</th><th>orientation</th><th>score</th><th>height mm</th><th>base mm&sup2;</th><th>peak peel mm&sup2;</th><th>cup mm&sup2;</th><th>overhang reach mm</th><th>trapped ml</th><th>supports</th><th>lift mm</th><th>hollow</th><th>holes</th><th>resin ml</th><th>at (x, y) mm</th></tr>\n";
     for my $v (@{ $plan->{placed} }) {
         my $m = $v->{metrics};
         $h .= '<tr>' . join('', map { '<td>' . esc($_) . '</td>' }
@@ -240,7 +249,7 @@ CSS
              ($v->{prepared} ? $v->{prepared}{resin_ml} : $v->{hollow_offer} ? $v->{hollow_offer}{solid_ml} : ''),
              sprintf('%.1f, %.1f', @{ $v->{at} }))) . "</tr>\n";
     }
-    $h .= "</table>\n";
+    $h .= "</table></div>\n";
     $h .= '<footer>' . esc("stl2goo $plan->{engine}. Every number on this page comes from the engine; only the notes are the assistant's words. Supports: $plan->{supports}; hollowing: $plan->{hollow}. Export needs plan_hash $plan->{plan_hash}.") . "</footer>\n</body></html>\n";
     open my $fh, '>:raw:utf8', "$path.tmp" or die "cannot write $path: $!\n";
     print $fh $h; close $fh or die "cannot write $path: $!\n";

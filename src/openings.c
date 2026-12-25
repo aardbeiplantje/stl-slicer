@@ -8,6 +8,7 @@
  * are returned, one per plane; the caller groups them into openings. Only
  * plain double arithmetic in a fixed order. */
 #include "stlslice.h"
+#include "internal.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -90,7 +91,7 @@ int ss_small_openings(const ss_mesh *m, double step_mm, double max_d_mm, int max
                 memcpy(sg->b, pt[fwd ? 1 : 0], sizeof sg->b);
             }
             if (ns < 3) continue;
-            qsort(seg, ns, sizeof *seg, cmp_start);
+            SS_QSORT(seg, ns, sizeof *seg, cmp_start);
             if (ns > capu) {
                 unsigned char *nu2 = realloc(used, ns);
                 if (!nu2) { snprintf(err, SS_ERRLEN, "out of memory (openings)"); goto done; }

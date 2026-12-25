@@ -12,4 +12,7 @@ int ss_chamfer(int32_t *dist, int gw, int gh);
 void ss_raster_bottom_comp(ss_raster *r, double mm);
 #define SS_MAX_THREADS 64   /* worker threads at most (slicing, orientation) */
 
+/* qsort with an empty (maybe NULL) array is undefined: sort only two or more */
+#define SS_QSORT(b, n, sz, cmp) do { if ((n) > 1) qsort((b), (n), (sz), (cmp)); } while (0)
+
 #endif

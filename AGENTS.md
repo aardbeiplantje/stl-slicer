@@ -92,6 +92,8 @@ those steps.
 - Vendor parity: decode a vendor-sliced `.goo` for the same mesh and compare
   header fields and layer images.
 - A CPU-vs-HIP layer equivalence test whenever `hip/` changes.
+- After changing how `src/` reads or walks a mesh: `tools/fuzz.sh out/fuzz 20000`
+  (AddressSanitizer + UBSan; needs no `ulimit -v`, the grids are capped).
 - aicli tool tests with a scripted model (aicli's `t/lib/TestAI.pm` style).
 - Don't commit generated `.goo`, `.stl` (outside `t/data`), `.gguf` or renders.
 

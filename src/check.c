@@ -107,7 +107,7 @@ int ss_mesh_check(const ss_mesh *in, const ss_check_opts *o, ss_mesh *out, ss_ch
         for (int k = 0; k < 3; k++) vr[i].q[k] = (int64_t)llround(pos[i * 3 + k] / w);
         vr[i].i = (uint32_t)i;
     }
-    qsort(vr, n * 3, sizeof *vr, cmp_vrec);
+    SS_QSORT(vr, n * 3, sizeof *vr, cmp_vrec);
     uint32_t nv = 0;
     for (size_t i = 0; i < n * 3; i++) {
         if (i == 0 || vr[i].q[0] != vr[i - 1].q[0] || vr[i].q[1] != vr[i - 1].q[1] || vr[i].q[2] != vr[i - 1].q[2]) {
@@ -128,7 +128,7 @@ int ss_mesh_check(const ss_mesh *in, const ss_check_opts *o, ss_mesh *out, ss_ch
         for (int x = 0; x < 2; x++) for (int y = 0; y < 2 - x; y++) if (k[y] > k[y + 1]) { uint32_t q = k[y]; k[y] = k[y + 1]; k[y + 1] = q; }
         tr[nt].k[0] = k[0]; tr[nt].k[1] = k[1]; tr[nt].k[2] = k[2]; tr[nt].t = (uint32_t)t; nt++;
     }
-    qsort(tr, nt, sizeof *tr, cmp_trec);
+    SS_QSORT(tr, nt, sizeof *tr, cmp_trec);
     for (size_t i = 0; i < nt;) {
         size_t j = i + 1;
         while (j < nt && tr[j].k[0] == tr[i].k[0] && tr[j].k[1] == tr[i].k[1] && tr[j].k[2] == tr[i].k[2]) j++;
@@ -167,7 +167,7 @@ int ss_mesh_check(const ss_mesh *in, const ss_check_opts *o, ss_mesh *out, ss_ch
                 er[ne].lo = a < b ? a : b; er[ne].hi = a < b ? b : a; er[ne].fwd = a < b; er[ne].t = (uint32_t)t; er[ne].j = (uint8_t)j; ne++;
             }
         }
-        qsort(er, ne, sizeof *er, cmp_erec);
+        SS_QSORT(er, ne, sizeof *er, cmp_erec);
         if (pass == 1) break;
         int back = 0;
         for (size_t l = 0; l < nlead; l++) {

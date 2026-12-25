@@ -79,7 +79,7 @@ ss_raster *ss_raster_new(const ss_mesh *m, const ss_params *p, char *err) {
         r->zmax[i] = fmax(a, fmax(b, c));
         keys[i].z = r->zmin[i]; keys[i].i = (uint32_t)i;
     }
-    qsort(keys, m->ntri, sizeof *keys, cmp_tri);
+    SS_QSORT(keys, m->ntri, sizeof *keys, cmp_tri);
     for (size_t i = 0; i < m->ntri; i++) r->order[i] = keys[i].i;
     free(keys);
     r->last_z = -1e300;
@@ -210,7 +210,7 @@ static int gather(ss_raster *r, double zs) {
         double nx = uy * wz - uz * wy, ny = uz * wx - ux * wz;
         if (add_seg(r, pt[0][0], pt[0][1], pt[1][0], pt[1][1], nx, ny)) return -1;
     }
-    qsort(r->seg, r->nseg, sizeof *r->seg, cmp_seg);
+    SS_QSORT(r->seg, r->nseg, sizeof *r->seg, cmp_seg);
     return 0;
 }
 
@@ -517,7 +517,7 @@ int ss_raster_layer(ss_raster *r, double z_top, const uint8_t **rle, size_t *len
         if (cmax >= W) cmax = W - 1;
         if (rle_put(r, 0, (uint64_t)cmin)) goto oom;
         /* walk the touched columns in order; between them the value is constant */
-        qsort(r->cols, r->ncols, sizeof *r->cols, cmp_i32);
+        SS_QSORT(r->cols, r->ncols, sizeof *r->cols, cmp_i32);
         int32_t run = 0;
         int32_t full = S * 256;
         int c = cmin;

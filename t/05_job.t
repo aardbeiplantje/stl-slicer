@@ -37,7 +37,7 @@ my $html = do { open my $f, '<:raw', "$J/report.html" or die; local $/; <$f> };
 like $html, qr/One check before printing/, 'report has the human check';
 like $html, qr/&lt;script&gt;alert\(1\)&lt;\/script&gt;/, 'model notes are HTML-escaped';
 unlike $html, qr/<script>/, 'no raw script tag';
-like $html, qr/model's <b>\+z<\/b> side faces the plate/, 'report says which side goes down';
+like $html, qr/model's <b>\+z side<\/b> faces the plate/, 'report says which side goes down';
 like $html, qr/data:image\/png;base64,/, 'renders are inlined';
 
 # export: needs the current hash

@@ -303,7 +303,8 @@ sub matrix_report ($path, $c, $applied = undef) {
     my $html = <<"HTML";
 <!DOCTYPE html>
 <html><head><meta charset="utf-8"><title>Exposure matrix @{[ _esc($c->{name}) ]}</title>
-<style>body{font-family:sans-serif;max-width:900px;margin:1em auto}table{border-collapse:collapse}td,th{border:1px solid #ccc;padding:2px 8px}</style></head><body>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>body{font-family:sans-serif;max-width:900px;margin:1em auto;padding:0 12px}table{border-collapse:collapse}td,th{border:1px solid #ccc;padding:2px 8px}svg{max-width:100%;height:auto}body *{overflow-wrap:break-word}</style></head><body>
 <h1>Exposure matrix: @{[ _esc($c->{resin}) ]} at @{[ _esc($c->{layer_mm}) ]} mm on @{[ _esc($c->{printer}) ]}</h1>
 <p>The resin's exposure is @{[ _esc($c->{resin_exposure_s}) ]} s. This plate prints at @{[ _esc($c->{exposure_s}) ]} s per layer and dims each tile's
 pixels, so the tiles get about @{[ _esc($c->{tiles}[-1]{exposure_s}) ]} to @{[ _esc($c->{tiles}[0]{exposure_s}) ]} s.
@@ -463,7 +464,8 @@ LI
     my $html = <<"HTML";
 <!DOCTYPE html>
 <html><head><meta charset="utf-8"><title>Calibration plate @{[ _esc($c->{name}) ]}</title>
-<style>body{font-family:sans-serif;max-width:900px;margin:1em auto}table{border-collapse:collapse}td,th{border:1px solid #ccc;padding:2px 8px}</style></head><body>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>body{font-family:sans-serif;max-width:900px;margin:1em auto;padding:0 12px}table{border-collapse:collapse}td,th{border:1px solid #ccc;padding:2px 8px}svg{max-width:100%;height:auto}body *{overflow-wrap:break-word}</style></head><body>
 <h1>Calibration plate: @{[ _esc($c->{resin}) ]} at @{[ _esc($c->{layer_mm}) ]} mm on @{[ _esc($c->{printer}) ]}</h1>
 <p>Exposure @{[ _esc($c->{exposure_s}) ]} s (bottom @{[ _esc($c->{bottom_exposure_s}) ]} s), from: @{[ _esc($c->{exposure_source}) ]}.
 @{[ _esc($c->{layers}) ]} layers, about @{[ sprintf('%dh%02dm', int($c->{print_time_s} / 3600), int($c->{print_time_s} % 3600 / 60)) ]}, @{[ _esc($c->{resin_ml}) ]} ml.</p>

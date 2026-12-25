@@ -102,4 +102,12 @@ ok(!$in->{parts}[0]{mesh}{units}, '... and no more units hint');
 ($rc, my $bad) = run_cli('inspect', '--stl', "$T/tiny.stl", '--scale', 'abc', '--dir', "$T/slices", '--name', 'tiny2');
 is($rc, 2, 'a bad scale is refused');
 like($bad->{error}{reason}, qr/scale must be a number/, '... with the reason');
+# coordinates that are not finite or beyond +-100 m are refused at load (found by tools/fuzz.sh)
+for my $v (['nan', 9**9**9 / 9**9**9, qr/not a number/], ['inf', 9**9**9, qr/infinite/], ['1e30', 1e30, qr/too large/]) {
+    my $f = "$T/bad_$v->[0].stl";
+    open my $h, '>:raw', $f or die; print $h "\0" x 80, pack('V', 1), pack('f<3', 0, 0, 1), pack('f<9', 0, 0, 0, 1, 0, 0, 0, 1, $v->[1]), "\0\0"; close $h;
+    my $err = eval { STLSlicer::mesh_info($f); 1 } ? '' : $@;
+    like($err, qr/triangle 0 has a coordinate that is/, "a coordinate of $v->[0] is refused");
+    like($err, $v->[2], '... saying why');
+}
 done_testing;
