@@ -1,6 +1,6 @@
 # PLAN: unattended STL → GOO toolchain for resin printers
 
-## Status (2026-12-24)
+## Status (2026-12-25)
 
 Built: M1 (slicing, GOO), M1b (multi-part plates, exact footprints), M2
 (profiles), and v0 of M3 (orientation), M4 (supports: routing, trunks, raft
@@ -16,7 +16,8 @@ prints (the whistle, the maze puzzle): [docs/cases.md](docs/cases.md).
 Next, needing the user: the model eval (§8.5) on the user's machine; test
 prints of the re-sliced whistle, the maze cover with our plan, a hollow part,
 and the calibration plate (`stl2goo calibrate`) for the default resin.
-Next without them: the rest of the M4/M5/M11 open items (§10).
+Next without them: the rest of the M4/M5/M11 open items (§10). The engine is
+checked byte-identical on aarch64 under emulation (M10).
 
 ## 1. Goal
 
@@ -30,7 +31,7 @@ Constraints from the brief:
 | Constraint | Consequence |
 |---|---|
 | Language: C wherever it helps, Perl where it glues | The engine is a C library (`libstlslice`) with a CLI (`stl2goo`) and a thin XS binding (`STLSlicer`, built with ExtUtils::MakeMaker, so no extra CPAN tooling). Perl holds profiles, job dirs, report HTML and the aicli glue. |
-| Any Linux host; x86_64 first, **aarch64 deferred** | Plain C99 + POSIX, no x86 intrinsics in the reference path, so an ARM build stays possible. Building and testing on ARM is deferred (§10, M10). The Pi is **not** a target host: it is only a browser client of aicli. |
+| Any Linux host; x86_64 first, aarch64 checked under emulation | Plain C99 + POSIX, no x86 intrinsics in the reference path. The C engine built for aarch64 gives byte-identical results under qemu-user (§10, M10); a native ARM host is not tested. The Pi is **not** a target host: it is only a browser client of aicli. |
 | GPU = ROCm/HIP | Optional accelerator, as a separate helper (`stlslice-hip`) that talks over `/dev/shm`, reusing the rocm-hip zero-copy pattern. |
 | Strix Halo 128 GB UMA, **most of it taken by rocm-inference** | The engine streams layer by layer, with a hard memory budget (default 2 GB, `--mem-max`). The GPU path is opt-in, small and short-lived, and falls back to CPU when allocation fails. |
 | Lives in **aicli** as tool calls | The slicer is a set of `job => 1` tools in aicli's tool table. aicli spawns `stl2goo` through `loop::spawn`, and the CLI prints JSON. aicli gets no new CPAN dependency. A standalone MCP server is optional and comes later. |
@@ -766,9 +767,12 @@ general VLMs.
   sphere, cup, overhang ladder) → expected layer PNG hashes and stats.
 - Vendor parity: the same cube sliced by the vendor slicer vs ours, comparing
   header fields and layer pixels within the AA tolerance.
-- Architectures (deferred, M10): the same goldens on aarch64 and x86_64,
-  byte-identical. The code is already built for it (no `-ffast-math`,
-  `-ffp-contract=off`, fixed processing order).
+- Architectures (M10): `tools/cross-check.sh` builds the C engine for x86_64
+  and, cross-compiled and static, for aarch64, runs `tools/golden` (orientation
+  metrics, flat faces, openings, thin walls, hollowing, supports, drains, the
+  slice as given and supported, as hex floats and files) under qemu-user and
+  compares byte for byte. No `-ffast-math`, `-ffp-contract=off`, fixed
+  processing order.
 - aicli tools: tests in aicli's style (`t/lib/TestAI.pm` with a scripted
   model) that drive inspect → plan → export with fake model decisions, and
   check that refusals are actionable.
@@ -800,7 +804,7 @@ general VLMs.
    score, `orient` command with renders, `--orient auto`, `cosmetic`. The
    model's pick arrives with M2.
 5. **M4 – supports**: island and cantilever model, routing, raft, verify loop.
-   **v0 done 2026-12-22** (§5.5 as built). Open: branching beyond two levels (shared trunks and
+   **v0 done 2026-12-22** (§5.5 as built). Branching beyond two levels: measured 2026-12-25 and left out: the second level hardly forms on the reference parts (the maze cover: one trunk of 4, none joined) and a joined column is capped at the tip area of about 9 tips, so a third would rarely apply. Built: (shared trunks and
    trunks that join again in pairs since 2026-12-24, routing around the part instead of standing on
    it since 2026-12-23) (tips on cosmetic sides are counted and avoided
    by orientation since 2026-12-23), tip size per tip from the load it holds (wider tips for the peel load of a lifted part and the raft chamfer done 2026-12-23), exact footprints in the layout (done 2026-12-24)
@@ -848,8 +852,12 @@ general VLMs.
 10. **M9 – more printers** (other GOO machines as profiles, then other
     encoders such as CTB behind the same interface), optional MCP wrapper,
     upload to the printer.
-11. **M10 – ARM (aarch64) build** (deferred, 2026-12-22): build and run the
-    test suite on aarch64 and check the goldens are byte-identical to x86_64.
+11. **M10 – ARM (aarch64) build**: **engine checked 2026-12-25** under
+    qemu-user (`tools/cross-check.sh`): the whistle, the maze, its cover and
+    two generated meshes give byte-identical numbers, supported STL and `.goo`
+    on x86_64 and aarch64. Open: the Perl/XS layer and the test suite on a
+    native ARM host (the Perl side formats numbers with glibc's sprintf, which
+    rounds the same on both).
 12. **M11 – design proposals for own designs** (user, 2026-12-23): a model
     that was downloaded is the designer's work. The engine never changes its
     geometry; it only adds supports, a raft, and drain holes where M5 allows
