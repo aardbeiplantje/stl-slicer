@@ -5,7 +5,7 @@ use ExtUtils::MakeMaker;
 # (C99, no FMA contraction for bit-identical output on x86_64 and aarch64);
 # the XS glue is compiled with Perl's own flags and linked against it.
 my $CFLAGS = '-O2 -std=c99 -D_DEFAULT_SOURCE -fPIC -pthread -ffp-contract=off -Wall -Wextra -Werror';
-my @SRC = qw(mesh raster goo preview orient support hollow openings walls);
+my @SRC = qw(mesh raster goo preview orient support hollow openings walls check);
 
 WriteMakefile(
     NAME          => 'STLSlicer',

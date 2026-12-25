@@ -42,6 +42,9 @@ log: [docs/progress.md](docs/progress.md).
 - **Jobs (M2)**: `inspect` → `plan` (verified `plan_hash`, `report.html`) →
   `export` → `replay`; the aicli tools `slice_inspect`, `slice_plan`,
   `slice_export`, `slice_profile` and `slice_calibrate` are on aicli `main`.
+- **Mesh check (§5.1)**: inspect welds, counts and repairs what would print
+  wrong (faces or shells facing the wrong way, gaps up to 2 mm), reports
+  bigger gaps, and asks about units when a part is tiny (`--scale 25.4`).
 - **Orientation (M3)**: candidates ranked by engine numbers (islands,
   overhang reach, suction cups, trapped resin, peel load, layer steps, small
   holes printed sideways), about 70 per part over the whole sphere and refined

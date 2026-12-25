@@ -3,7 +3,7 @@
  *
  *   golden IN.stl OUTDIR
  *
- * writes OUTDIR/numbers.txt (orientation metrics, support points, hollow, drain,
+ * writes OUTDIR/numbers.txt (the mesh check, orientation metrics, support points, hollow, drain,
  * openings and thin-wall results as C99 hex floats, so nothing is lost to
  * rounding), OUTDIR/part.goo (the part on the plate), OUTDIR/supported.stl and
  * OUTDIR/supported.goo (the part tilted, hollowed, lifted on supports and a
@@ -49,6 +49,14 @@ int main(int argc, char **argv) {
     FILE *f = fopen(path, "w");
     if (!f) { perror(path); return 1; }
     fprintf(f, "volume %a tris %zu\n", ss_mesh_volume(&m), m.ntri);
+    {
+        ss_check_opts co; ss_check_opts_default(&co); ss_check_info ci; ss_mesh r;
+        if (ss_mesh_check(&m, &co, &r, &ci, err)) { fprintf(stderr, "check: %s\n", err); return 1; }
+        fprintf(f, "check %zu %zu %d %d %d %zu %zu %d %d %d %d %d %d %a %a %a %d\n", ci.tris_out, ci.welded, ci.degenerate, ci.duplicate,
+                ci.inner_pairs, ci.open_edges, ci.nonmanifold_edges, ci.shells, ci.faces_flipped, ci.shells_flipped, ci.cavities,
+                ci.loops, ci.loops_closed, ci.closed_mm, ci.open_mm, ci.volume_mm3, ci.changed);
+        ss_mesh_free(&r);
+    }
 
     /* orientation: as given and four tilts, in threads */
     ss_orient_opts oo; ss_orient_opts_default(&oo);

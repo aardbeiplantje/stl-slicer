@@ -29,7 +29,7 @@ usage:
   stl2goo orient --stl FILE [--printer ID] [--resin ID] [--layer MM] [--top N]
                  [--renders DIR] [--render-size PX]
   stl2goo inspect --stl FILE [--stl FILE ...] | --scene FILE  [--name NAME] [--dir DIR]
-                  [--printer ID] [--resin ID] [--layer MM] [--top N]
+                  [--printer ID] [--resin ID] [--layer MM] [--top N] [--scale F]
   stl2goo plan --job DIR [--choices JSON | --choices-file FILE] [--orient auto|cN]
                [--supports auto|none|presupported] [--hollow auto|yes|no] [--lattice auto|yes|no] [--gap MM] [--notes TEXT]
   stl2goo export --job DIR --plan-hash HASH [--progress]
@@ -219,8 +219,9 @@ sub _job_params ($job) {
 
 sub cmd_inspect (@args) {
     my %o = (printer => 'elegoo-saturn-4', resin => 'default', dir => 'slices', stl => []);
-    GetOptionsFromArray(\@args, \%o, 'stl=s@', 'scene=s', 'name=s', 'dir=s', 'printer=s', 'resin=s', 'layer=f', 'top=i', 'created=s') or usage();
+    GetOptionsFromArray(\@args, \%o, 'stl=s@', 'scene=s', 'name=s', 'dir=s', 'printer=s', 'resin=s', 'layer=f', 'top=i', 'created=s', 'scale=s') or usage();
     refuse("give --stl or --scene, not both") if @{ $o{stl} } && defined $o{scene};
+    refuse("--scale goes with --stl; in a scene give each part its own \"scale\"") if defined $o{scale} && defined $o{scene};
     refuse("--stl or --scene is required") unless @{ $o{stl} } || defined $o{scene};
     require STLSlicer::Plate; require STLSlicer::Job;
     my $parts;
@@ -230,7 +231,7 @@ sub cmd_inspect (@args) {
         $parts = $sc->{parts};
     } else {
         need_file('stl', $_) for @{ $o{stl} };
-        $parts = [map { { stl => $_ } } @{ $o{stl} }];
+        $parts = [map { { stl => $_, (defined $o{scale} ? (scale => $o{scale}) : ()) } } @{ $o{stl} }];
     }
     refuse("--dir '$o{dir}' does not exist") unless -d $o{dir};
     refuse("--top must be 1..10") if defined $o{top} && ($o{top} < 1 || $o{top} > 10);

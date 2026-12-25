@@ -142,6 +142,9 @@ sub expect_items ($v, $plan) {
                                             defined $pr->{orient} && $pr->{orient} ne $v->{orient} ? sprintf(' (with <code>"orient"</code> auto or %s)', esc($pr->{orient})) : ''));
         }
     }
+    if ($v->{mesh_repaired} && @{ $v->{mesh_repaired} }) {
+        push @e, 'The file was repaired before slicing: ' . esc(join('; ', @{ $v->{mesh_repaired} })) . '. Nothing else of the shape was changed.';
+    }
     if (my $t = $v->{cosmetic_tilt}) {
         my @s = map { my $a = $t->{$_}; sprintf('%s %s', esc($_), $a <= 10 ? 'faces up (no layer steps)' : abs($a - 90) <= 10 ? 'is a vertical wall (fine layer lines, no steps)'
                                                        : $a < 90 ? "leans $a&deg; from up (fine layer steps show)" : sprintf('faces %d&deg; below level (rougher steps)', $a - 90)) } sort keys %$t;

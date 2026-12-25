@@ -19,6 +19,7 @@ use STLSlicer;
 use STLSlicer::Plate;
 use STLSlicer::Profile ();
 use STLSlicer::Orient;
+use STLSlicer::Mesh;
 
 our $JOB_VERSION = 1;
 my $JSON = JSON::PP->new->canonical->pretty;
@@ -86,7 +87,7 @@ sub inspect (%o) {
     my $jd = job_dir($o{dir}, $name);
     make_path("$jd/renders");
     my (@pj, %seen, @summary);
-    my %allowed = map { $_ => 1 } qw(stl copies name);
+    my %allowed = map { $_ => 1 } qw(stl copies name scale);
     for my $i (0 .. $#$parts) {
         my $pt = $parts->[$i];
         my @bad = grep { !$allowed{$_} } sort keys %$pt;
@@ -95,7 +96,17 @@ sub inspect (%o) {
         my $copies = $pt->{copies} // 1;
         _refuse("part $i: copies must be a whole number from 1 to 100") unless $copies =~ m/\A[0-9]+\z/ && $copies >= 1 && $copies <= 100;
         my $abs = File::Spec->rel2abs($pt->{stl});
-        push @pj, { stl => $abs, sha256 => _sha256_file($abs), copies => 0 + $copies, (defined $pt->{name} ? (name => "$pt->{name}") : ()) };
+        # the mesh check (§5.1): a repaired copy in the job dir when a repair changes the print, else the file as given
+        my $fix = "$jd/part$i.stl";
+        my $mc = eval { STLSlicer::Mesh::check($abs, scale => $pt->{scale} // 1, out => $fix) };
+        _refuse("part $i: " . (ref $@ ? $@->{reason} : "cannot read the mesh: $@")) unless $mc;
+        unlink $fix if !$mc->{changed} && -e $fix;
+        my $use = $mc->{changed} ? File::Spec->rel2abs($fix) : $abs;
+        my $hint = defined $pt->{scale} ? undef : STLSlicer::Mesh::units_hint($mc->{size_mm}, $p);
+        push @pj, { stl => $use, sha256 => _sha256_file($use), copies => 0 + $copies, (defined $pt->{name} ? (name => "$pt->{name}") : ()),
+                    ($mc->{changed} ? (source => { stl => $abs, sha256 => _sha256_file($abs) }) : ()),
+                    (defined $pt->{scale} && $pt->{scale} != 1 ? (scale => 0 + $pt->{scale}) : ()),
+                    mesh => { repaired => $mc->{repaired}, problems => $mc->{problems}, counts => $mc->{counts}, ($hint ? (units => $hint) : ()) } };
     }
     for my $i (0 .. $#pj) {
         my $pt = $pj[$i];
@@ -112,6 +123,7 @@ sub inspect (%o) {
         %rel = map { $_ => "renders/part${i}_$_.png" } keys %rel;
         push @summary, {
             part => $i, stl => $pt->{stl}, (defined $pt->{name} ? (name => $pt->{name}) : ()), copies => $pt->{copies},
+            ($pt->{source} ? (source_stl => $pt->{source}{stl}) : ()), ($pt->{scale} ? (scale => $pt->{scale}) : ()), mesh => $pt->{mesh},
             triangles => $mi->{triangles}, size_mm => [map { 0 + sprintf('%.2f', $mi->{max}[$_] - $mi->{min}[$_]) } 0 .. 2],
             volume_ml => 0 + sprintf('%.2f', $mi->{volume_mm3} / 1000),
             best => $an->{best}, best_printable_now => $an->{best_printable_now}, cell_mm => 0 + sprintf('%.2f', $an->{cell_mm}),
@@ -355,6 +367,9 @@ sub plan (%o) {
         }
         unless ($in->{copy} > 1) {
             push @risks, map { "part $i: $_" } @{ $use->{risks} };
+            my $mesh = $job->{parts}[$i]{mesh} // {};
+            push @risks, map { "part $i: mesh: $_" } @{ $mesh->{problems} // [] };
+            push @risks, "part $i: units: $mesh->{units}{why}" if $mesh->{units};
             push @risks, STLSlicer::Openings::risk("part $i", $open[$i], STLSlicer::Openings::limit($p));
             push @risks, STLSlicer::Walls::risk("part $i", $walls[$i], STLSlicer::Walls::limit($p));
             push @risks, sprintf("part %d: %d support(s) stand on the part itself and leave marks there", $i, $s->{supports}{on_part})
@@ -380,6 +395,7 @@ sub plan (%o) {
                         ($props[$i]{design} eq 'own' ? (design => 'own', proposals => $props[$i]{proposals}, accepted => $props[$i]{accept}) : ()),
                         ($cos_sides[$i] && @{ $cos_sides[$i] } ? (cosmetic_tilt => STLSlicer::Orient::cosmetic_tilts($j, $cos_sides[$i])) : ()),
                         hollow_offer => $offers[$i],
+                        (@{ ($job->{parts}[$i]{mesh} // {})->{repaired} // [] } ? (mesh_repaired => $job->{parts}[$i]{mesh}{repaired}) : ()),
                         small_openings => $open[$i],
                         thin_walls => $walls[$i]{regions},
                         ($skips[$i] && @{ $skips[$i] } ? (orient_skipped => $skips[$i]) : ()),

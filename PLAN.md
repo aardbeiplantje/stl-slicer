@@ -209,6 +209,21 @@ print time and failures without adding supports.
 ## 5. Pipeline stages
 
 ### 5.1 Mesh ingest and repair
+**Built 2026-12-25** (`src/check.c`, `lib/STLSlicer/Mesh.pm`, at inspect):
+weld on a 1 µm grid; degenerate and duplicate triangles and zero-thickness
+inner walls dropped (counted only: they do not change the print); open and
+non-manifold edges counted; each shell's faces made to agree (the larger
+side wins); gaps up to 2 mm around closed with a fan, longer ones a plan
+risk; nesting by vertical-ray winding of 9 test points: a root shell faces
+out, a child keeps its relation to its parent (cavity or nested solid), a
+shell only partly inside another is a root (an inside-out overlapping solid
+is turned). A repaired copy (`part<i>.stl` in the job dir, its source
+recorded) is used only when a repair changes the print; the report says
+what was repaired. Units: a part under 5 mm (or over 1 m) gets a hint with
+the scales (inch, cm, m; 0.1 mm, µm) and whether each fits; the part's
+`scale` (or `inspect --scale`) applies one. The whistle: 1042 degenerate,
+16 duplicate, 121 inner pairs, 333 non-manifold edges, nothing that prints
+differently, used as given. As planned:
 - Parse ASCII/binary STL and weld vertices (quantized hash, ε = 1 µm).
 - Build half-edges. Report non-manifold edges, boundary loops, flipped normals
   and degenerate triangles. Fix orientation per shell, and close small boundary

@@ -355,6 +355,41 @@ _slice_parts(out, params, parts)
     RETVAL
 
 SV *
+_mesh_check(stl, opts, out_stl)
+    const char *stl
+    HV *opts
+    SV *out_stl
+  CODE:
+    /* check and repair a mesh (scale, weld, drops, facing, small gaps, inside-out shells); writes the result to
+     * out_stl when given and something changed. Returns the counts */
+    char err[SS_ERRLEN]; ss_mesh m, r; ss_check_opts o; ss_check_info ci;
+    ss_check_opts_default(&o);
+    o.scale = h_num(aTHX_ opts, "scale", o.scale); o.weld_mm = h_num(aTHX_ opts, "weld_mm", o.weld_mm);
+    o.close_mm = h_num(aTHX_ opts, "close_mm", o.close_mm); o.close_max_edges = h_int(aTHX_ opts, "close_max_edges", o.close_max_edges);
+    if (ss_mesh_load(&m, stl, err)) croak("%s\n", err);
+    int rc = ss_mesh_check(&m, &o, &r, &ci, err);
+    ss_mesh_free(&m);
+    if (rc) croak("%s\n", err);
+    if (ci.changed && out_stl && SvOK(out_stl) && ss_mesh_save_stl(&r, SvPV_nolen(out_stl), err)) { ss_mesh_free(&r); croak("%s\n", err); }
+    HV *h = newHV();
+#define PUTU(k) hv_stores(h, #k, newSVuv((UV)ci.k))
+#define PUTI(k) hv_stores(h, #k, newSViv(ci.k))
+#define PUTN(k) hv_stores(h, #k, newSVnv(ci.k))
+    PUTU(tris_in); PUTU(tris_out); PUTU(vertices); PUTU(welded); PUTI(degenerate); PUTI(duplicate); PUTI(inner_pairs);
+    PUTU(open_edges); PUTU(nonmanifold_edges); PUTI(shells); PUTI(faces_flipped); PUTI(nonorientable_edges);
+    PUTI(shells_flipped); PUTI(cavities); PUTI(nested); PUTI(loops); PUTI(loops_closed); PUTN(closed_mm); PUTN(open_mm);
+    PUTN(largest_open_mm); PUTN(volume_mm3); PUTI(changed);
+#undef PUTU
+#undef PUTI
+#undef PUTN
+    hv_stores(h, "min", vec3(aTHX_ r.min));
+    hv_stores(h, "max", vec3(aTHX_ r.max));
+    ss_mesh_free(&r);
+    RETVAL = newRV_noinc((SV *)h);
+  OUTPUT:
+    RETVAL
+
+SV *
 _orient(stl, rotations, opts)
     const char *stl
     AV *rotations

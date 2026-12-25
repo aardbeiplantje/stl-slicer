@@ -316,4 +316,30 @@ typedef struct { int axis; double x, y, z, d_mm; } ss_opening;   /* axis 0/1/2 =
 int ss_small_openings(const ss_mesh *m, double step_mm, double max_d_mm, int max_found,
                       ss_opening **found, size_t *nfound, char *err);
 
+
+/* ---- mesh check and repair (check.c, PLAN.md §5.1) ---- */
+typedef struct {
+    double scale;           /* unit fix: every coordinate times this (1 = as given) */
+    double weld_mm;         /* corners closer than this (on a grid of it) are one vertex */
+    double close_mm;        /* open loops up to this perimeter ... */
+    int    close_max_edges; /* ... and this many edges are closed with a fan; longer ones are reported */
+} ss_check_opts;
+typedef struct {
+    size_t tris_in, tris_out, vertices, welded;
+    int    degenerate;          /* two corners the same vertex: dropped */
+    int    duplicate;           /* the same triangle again, same facing: dropped */
+    int    inner_pairs;         /* the same triangle facing both ways (zero-thickness): both dropped */
+    size_t open_edges;          /* used by one triangle (before closing) */
+    size_t nonmanifold_edges;   /* used by more than two */
+    int    shells, faces_flipped, nonorientable_edges, shells_flipped;
+    int    cavities, nested;      /* shells inside another facing the other way (a cavity), or the same way */
+    int    loops, loops_closed;
+    double closed_mm, open_mm, largest_open_mm;  /* perimeters: closed, left open, the longest left open */
+    double volume_mm3;          /* of the result */
+    int    changed;             /* the result prints differently from the input (scale, flips or fans; drops alone do not) */
+} ss_check_info;
+void ss_check_opts_default(ss_check_opts *o);
+/* out: a new mesh (free it) */
+int  ss_mesh_check(const ss_mesh *in, const ss_check_opts *o, ss_mesh *out, ss_check_info *info, char *err);
+
 #endif
