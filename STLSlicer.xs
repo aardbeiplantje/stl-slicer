@@ -206,7 +206,7 @@ static HV *metrics_hv(pTHX_ const ss_orient_metrics *xp) {
     HV *h = newHV();
 #define PUTN(k) hv_stores(h, #k, newSVnv(x.k))
     PUTN(cell_mm); PUTN(height_mm); PUTN(size_x); PUTN(size_y);
-    PUTN(base_area_mm2); PUTN(max_solid_mm2); PUTN(overhang_mm2); PUTN(ceiling_mm2);
+    PUTN(base_area_mm2); PUTN(max_solid_mm2); PUTN(overhang_mm2); PUTN(ceiling_mm2); PUTN(stair_mm2);
     PUTN(island_mm2); PUTN(max_cup_mm2); PUTN(max_cup_z_mm); PUTN(cup_z0_mm); PUTN(cup_z1_mm);
     PUTN(cup_mm3); PUTN(peak_load_mm2); PUTN(peak_load_z_mm); PUTN(trapped_mm3);
     PUTN(unsupported_mm2); PUTN(max_cantilever_mm); PUTN(base_pocket_mm2); PUTN(shallow_mm2);
@@ -365,17 +365,21 @@ _orient(stl, rotations, opts)
     ss_orient_opts_default(&o);
     orient_opts_hv(aTHX_ opts, &o);
     if (ss_mesh_load(&m, stl, err)) croak("%s\n", err);
-    AV *res = newAV();
     SSize_t n = av_len(rotations) + 1;
+    int threads = h_int(aTHX_ opts, "threads", 1);
+    double *rots = malloc(((size_t)n + 1) * 9 * sizeof *rots);
+    ss_orient_metrics *xs = calloc((size_t)n + 1, sizeof *xs);
+    if (!rots || !xs) { free(rots); free(xs); ss_mesh_free(&m); croak("out of memory\n"); }
     for (SSize_t i = 0; i < n; i++) {
-        SV **e = av_fetch(rotations, i, 0); double r[9];
-        int rc = get_rot(aTHX_ e ? *e : NULL, r);
-        if (rc < 0) { ss_mesh_free(&m); SvREFCNT_dec((SV *)res); croak("rotation %ld must have 9 numbers\n", (long)i); }
-        ss_orient_metrics x;
-        if (ss_orient_eval(&m, rc > 0 ? r : NULL, &o, &x, err)) { ss_mesh_free(&m); SvREFCNT_dec((SV *)res); croak("%s\n", err); }
-        HV *h = metrics_hv(aTHX_ &x);
-        av_push(res, newRV_noinc((SV *)h));
+        SV **e = av_fetch(rotations, i, 0);
+        int rc = get_rot(aTHX_ e ? *e : NULL, rots + 9 * i);
+        if (rc < 0) { free(rots); free(xs); ss_mesh_free(&m); croak("rotation %ld must have 9 numbers\n", (long)i); }
+        if (rc == 0) { double *r = rots + 9 * i; memset(r, 0, 9 * sizeof *r); r[0] = r[4] = r[8] = 1; }
     }
+    if (ss_orient_eval_many(&m, rots, (size_t)n, &o, xs, threads, err)) { free(rots); free(xs); ss_mesh_free(&m); croak("%s\n", err); }
+    AV *res = newAV();
+    for (SSize_t i = 0; i < n; i++) av_push(res, newRV_noinc((SV *)metrics_hv(aTHX_ &xs[i])));
+    free(rots); free(xs);
     ss_mesh_free(&m);
     RETVAL = newRV_noinc((SV *)res);
   OUTPUT:

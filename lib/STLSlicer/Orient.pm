@@ -11,6 +11,7 @@ use v5.36;
 use POSIX qw(ceil);
 use STLSlicer;
 use STLSlicer::Plate;
+use STLSlicer::Openings;
 use JSON::PP ();
 
 # Score weights (lower score = better). Initial values, to be calibrated
@@ -27,7 +28,10 @@ our %W = (
     weak_base           => 20,     # standing part with a small base for its load
     per_shallow_mm2     => 0.01,   # shallow overhang (any amount)
     per_base_pocket_mm2 => 0.02,   # roof over a pocket within 1 mm of the plate
+    per_stair_mm3       => 0.1,    # layer steps on sloped faces (stair_mm2 x layer / 2)
+    per_side_hole_mm    => 1.0,    # length of small holes printed across the layers (x sin of the tilt)
 );
+our $HOLE_PREF_D_MM = 3;   # holes up to this wide print round and open only along z: their ceiling sags otherwise
 # Flag thresholds
 our %T = (
     island_mm2   => 1.0,    # islands smaller than this (or 2 cells) are grid noise
@@ -55,6 +59,8 @@ sub angles_for_down ($d) {
 # the model direction a rotation turns down: R^T (0, 0, -1)
 sub down_of ($rot) { [map { -$_ } @$rot[6, 7, 8]] }
 
+sub _stair_mm3 ($m, $p) { ($m->{stair_mm2} // 0) * ($p->{layer_mm} || 0.05) / 2 }
+
 sub _seconds_per_layer ($p) {
     my $m = $p->{normal} // {};
     my $t = ($p->{exposure_s} // 2.6) + ($m->{before_lift_s} // 1) + ($m->{after_lift_s} // 0) + ($m->{after_retract_s} // 1);
@@ -67,17 +73,33 @@ sub _seconds_per_layer ($p) {
 }
 
 # candidate rotations for one mesh: [ { id, rotate, source, label } ]
-sub candidates ($stl) {
-    my @c;
-    my $add = sub ($rot, $source, $label) {
+our $SPHERE_N = 48;        # directions spread evenly over the sphere (golden spiral)
+our $SPHERE_APART_DEG = 15; # ... each kept only this far from every candidate before it
+our $REFINE_TOP = 3;        # the best this many are tried again ...
+our $REFINE_DEG = 8;        # ... tilted this much more and less about x and y
+
+sub _deg ($v) { my $r = 0 + sprintf('%.1f', $v); $r = 0 if $r == 0; $r -= 360 while $r > 180; $r += 360 while $r <= -180; $r }
+
+# a candidate list with add($rot, $source, $label, $apart_deg): a rotation whose down direction lies within
+# $apart_deg of one already there is left out
+sub _list (@c) {
+    my $add = sub ($rot, $source, $label, $apart = 1) {
         my $m = STLSlicer::Plate::rotation_matrix($rot);
         my $d = down_of($m);
+        my $lim = cos($apart * atan2(1, 1) / 45);
         for my $o (@c) {
             my $dot = $d->[0] * $o->{down}[0] + $d->[1] * $o->{down}[1] + $d->[2] * $o->{down}[2];
-            return if $dot > cos(1 * atan2(1, 1) / 45);
+            return 0 if $dot > $lim;
         }
         push @c, { rotate => $rot, matrix => $m, down => $d, source => $source, label => $label };
+        return 1;
     };
+    return (\@c, $add);
+}
+
+sub candidates ($stl) {
+    my ($c, $add) = _list();
+    my @c;
     $add->([0, 0, 0], 'as-is', 'as given in the file');
     my %axis = ('+z' => [0, 0, 1], '+x' => [1, 0, 0], '-x' => [-1, 0, 0], '+y' => [0, 1, 0], '-y' => [0, -1, 0]);
     for my $k ('+z', '+x', '-x', '+y', '-y') {
@@ -96,8 +118,34 @@ sub candidates ($stl) {
             $add->([$base->[0], $base->[1] + $t, 0], 'tilt', "${bl}tilted $t deg about y");
         }
     }
+    # the rest of the sphere, so no direction is more than about 15 deg from a candidate
+    my $ga = 4 * atan2(1, 1) * (3 - sqrt(5));
+    for my $k (0 .. $SPHERE_N - 1) {
+        my $z = 1 - (2 * $k + 1) / $SPHERE_N; my $r = sqrt(1 - $z * $z);
+        my $d = [map { 0 + sprintf('%.6f', $_) } $r * cos($ga * $k), $r * sin($ga * $k), $z];
+        my $rot = angles_for_down($d);
+        $add->($rot, 'sphere', "tilted $rot->[0] deg about x, $rot->[1] about y", $SPHERE_APART_DEG);
+    }
+    @c = @$c;
     $c[$_]{id} = "c$_" for 0 .. $#c;
     return \@c;
+}
+
+# more candidates near the best ones: each tilted REFINE_DEG more and less about x and y
+sub refine ($cands, $scored) {
+    my ($c, $add) = _list(@$cands);
+    my %by = map { $_->{id} => $_ } @$cands;
+    my $n = @$cands;
+    for my $b (@$scored[0 .. ($#$scored < $REFINE_TOP - 1 ? $#$scored : $REFINE_TOP - 1)]) {
+        my $r = $by{ $b->{id} }{rotate};
+        for my $t ([$REFINE_DEG, 0], [-$REFINE_DEG, 0], [0, $REFINE_DEG], [0, -$REFINE_DEG]) {
+            my $rot = [_deg($r->[0] + $t->[0]), _deg($r->[1] + $t->[1]), 0];
+            $add->($rot, 'refined', sprintf('%s tilted %+g deg about %s', $b->{id}, $t->[0] || $t->[1], $t->[0] ? 'x' : 'y'), $REFINE_DEG / 2);
+        }
+    }
+    my @new = @$c[$n .. $#$c];
+    $new[$_]{id} = 'c' . ($n + $_) for 0 .. $#new;
+    return \@new;
 }
 
 # flags, risks and score for one engine result
@@ -138,6 +186,8 @@ sub judge ($m, $params) {
           + $W{per_cup_ml} * $m->{cup_mm3} / 1000
           + $W{per_base_pocket_mm2} * $m->{base_pocket_mm2}
           + $W{per_shallow_mm2} * $m->{shallow_mm2}
+          + $W{per_stair_mm3} * _stair_mm3($m, $params)
+          + $W{per_side_hole_mm} * ($m->{side_hole_mm} // 0)
           + ($f{weak_base} ? $W{weak_base} : 0);
     return { flags => \%f, risks => \@risks, score => _r1($s), layers => $layers, hours => _r2($hours),
              printable_now => (!$f{needs_supports} && !$f{needs_drains} && !$f{weak_base}) ? 1 : 0 };
@@ -147,7 +197,8 @@ sub metrics_out ($m) {
     return {
         height_mm => _r2($m->{height_mm}), footprint_mm => [_r1($m->{size_x}), _r1($m->{size_y})],
         base_area_mm2 => _r1($m->{base_area_mm2}), max_solid_mm2 => _r1($m->{max_solid_mm2}),
-        overhang_mm2 => _r1($m->{overhang_mm2}), ceiling_mm2 => _r1($m->{ceiling_mm2}),
+        overhang_mm2 => _r1($m->{overhang_mm2}), ceiling_mm2 => _r1($m->{ceiling_mm2}), stair_mm2 => _r1($m->{stair_mm2} // 0),
+        side_hole_mm => _r1($m->{side_hole_mm} // 0),
         islands => $m->{islands}, island_mm2 => _r1($m->{island_mm2}),
         unsupported_mm2 => _r1($m->{unsupported_mm2}), max_cantilever_mm => _r2($m->{max_cantilever_mm}),
         base_pocket_mm2 => _r1($m->{base_pocket_mm2}), shallow_mm2 => _r1($m->{shallow_mm2}),
@@ -167,8 +218,31 @@ sub _engine ($params) {
     return { map { defined $s->{$_} ? ($_ => $s->{$_}) : () } qw(cantilever_mm slope_deg) };
 }
 
+# the small holes of a mesh (model frame, along x, y or z) that orientation should keep upright
+sub holes ($stl) {
+    my %ax = (x => [1, 0, 0], y => [0, 1, 0], z => [0, 0, 1]);
+    return [map { { axis => $ax{ $_->{axis} }, length_mm => $_->{length_mm}, d_mm => $_->{d_mm} } } @{ STLSlicer::Openings::find($stl, undef, $HOLE_PREF_D_MM) }];
+}
+
+# length of those holes times the sine of their tilt from z when direction $down is turned down
+sub side_hole_mm ($holes, $down) {
+    my $s = 0;
+    for my $h (@$holes) {
+        my $c = $h->{axis}[0] * $down->[0] + $h->{axis}[1] * $down->[1] + $h->{axis}[2] * $down->[2];
+        my $q = 1 - $c * $c;
+        $s += $h->{length_mm} * sqrt($q > 0 ? $q : 0);
+    }
+    return 0 + sprintf('%.2f', $s);
+}
+
+# judge a part changed in its orientation (flat, chamfer, supports): the holes stay as the candidate had them
+sub judge_as ($check, $cand, $params) {
+    return judge({ %$check, side_hole_mm => ($cand->{metrics} // {})->{side_hole_mm} // 0 }, $params);
+}
+
 sub evaluate ($stl, $matrix, $params, %o) {
     my $m = STLSlicer::_orient($stl, [$matrix], $o{engine} // _engine($params))->[0];
+    $m->{side_hole_mm} = side_hole_mm(holes($stl), $matrix ? down_of($matrix) : [0, 0, -1]);
     my $j = judge($m, $params);
     return { %$j, metrics => metrics_out($m), cell_mm => $m->{cell_mm} };
 }
@@ -176,14 +250,24 @@ sub evaluate ($stl, $matrix, $params, %o) {
 # analyse all candidates; sorted by score (ties by id order)
 sub analyse ($stl, $params, %o) {
     my $c = candidates($stl);
-    my $res = STLSlicer::_orient($stl, [map { $_->{matrix} } @$c], $o{engine} // _engine($params));
+    my $eng = { %{ $o{engine} // _engine($params) }, threads => $params->{threads} // 4 };   # as Profile: 4 unless STL2GOO_THREADS says otherwise
     my @out;
-    for my $i (0 .. $#$c) {
-        my $j = judge($res->[$i], $params);
-        push @out, { id => $c->[$i]{id}, rotate => $c->[$i]{rotate}, source => $c->[$i]{source}, label => $c->[$i]{label},
-                     down => [map { _r2($_) + 0 } @{ $c->[$i]{down} }], %$j, metrics => metrics_out($res->[$i]), _n => $i };
-    }
-    @out = sort { $a->{score} <=> $b->{score} || $a->{_n} <=> $b->{_n} } @out;
+    my $holes = holes($stl);
+    my $run = sub ($list) {
+        my $res = STLSlicer::_orient($stl, [map { $_->{matrix} } @$list], $eng);
+        for my $i (0 .. $#$list) {
+            my $e = $list->[$i];
+            $res->[$i]{side_hole_mm} = side_hole_mm($holes, $e->{down});
+            my $j = judge($res->[$i], $params);
+            push @out, { id => $e->{id}, rotate => $e->{rotate}, source => $e->{source}, label => $e->{label},
+                         down => [map { _r2($_) + 0 } @{ $e->{down} }], %$j, metrics => metrics_out($res->[$i]), _n => 0 + substr($e->{id}, 1) };
+        }
+        @out = sort { $a->{score} <=> $b->{score} || $a->{_n} <=> $b->{_n} } @out;
+        return $res;
+    };
+    my $res = $run->($c);
+    my $more = refine($c, \@out);
+    $run->($more) if @$more;
     delete $_->{_n} for @out;
     my ($now) = grep { $_->{printable_now} } @out;
     return { stl => $stl, cell_mm => $res->[0]{cell_mm}, candidates => \@out, best => $out[0]{id},

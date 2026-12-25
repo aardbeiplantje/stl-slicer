@@ -150,7 +150,7 @@ static ss_motion account(const ss_params *p, uint32_t i, double area, double *vo
 }
 
 #define SS_BATCH 8          /* layers per thread per round */
-#define SS_MAX_THREADS 64
+
 
 typedef struct {
     ss_raster *r;

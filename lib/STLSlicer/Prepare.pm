@@ -179,13 +179,13 @@ sub flat_offer ($stl, $cand, $params) {
         my $r = _flat_run($stl, $rot, $params, $mm);
         last if $r->{flat}{removed_mm3} > $FLAT_MAX_VOL * $v;
         last if $r->{drains}{enclosed} < $r0->{drains}{enclosed};          # it reached closed air: deeper does too
-        my $j = STLSlicer::Orient::judge($r->{check}, $params);
+        my $j = STLSlicer::Orient::judge_as($r->{check}, $cand, $params);
         next if $j->{flags}{needs_supports} || $j->{flags}{weak_base};
         return { flat_mm => $mm, removed_ml => _r2($r->{flat}{removed_mm3} / 1000),
                  removed_pct => _r1(100 * $r->{flat}{removed_mm3} / $v),
                  base_mm2 => { before => _r1($r0->{check}{base_area_mm2}), after => _r1($r->{check}{base_area_mm2}) },
                  height_mm => { before => _r2($h), after => _r2($r->{size}[2]) },
-                 score => $j->{score}, flags => $j->{flags}, metrics => STLSlicer::Orient::metrics_out($r->{check}) };
+                 score => $j->{score}, flags => $j->{flags}, metrics => { %{ STLSlicer::Orient::metrics_out($r->{check}) }, side_hole_mm => $cand->{metrics}{side_hole_mm} // 0 } };
     }
     return undef;
 }
@@ -200,7 +200,7 @@ sub chamfer_offer ($stl, $cand, $params) {
     my $r = _change_run($stl, $rot, $params, chamfer => 1);
     my $ci = $r->{chamfer};
     return undef unless $ci->{kept};
-    my $j = STLSlicer::Orient::judge($r->{check}, $params);
+    my $j = STLSlicer::Orient::judge_as($r->{check}, $cand, $params);
     return undef if $j->{flags}{needs_supports} || $j->{flags}{weak_base};
     my $v = $r->{hollow}{part_mm3} - $ci->{added_mm3};
     return { pieces => $ci->{kept}, added_ml => _r2($ci->{added_mm3} / 1000), added_pct => _r1(100 * $ci->{added_mm3} / ($v > 0 ? $v : 1)),
@@ -245,7 +245,8 @@ sub part ($stl, $cand, $params, $out_stl, %o) {
     # an accepted flat (M11): the part as cut is judged again, so supports are planned for what the cut leaves
     if ($o{flat_mm} || $o{chamfer}) {
         my $r = _change_run($stl, STLSlicer::Plate::rotation_matrix($cand->{rotate}), $params, flat_mm => $o{flat_mm}, chamfer => $o{chamfer});
-        $cand = { %$cand, flags => STLSlicer::Orient::judge($r->{check}, $params)->{flags}, metrics => STLSlicer::Orient::metrics_out($r->{check}) };
+        $cand = { %$cand, flags => STLSlicer::Orient::judge_as($r->{check}, $cand, $params)->{flags},
+                   metrics => { %{ STLSlicer::Orient::metrics_out($r->{check}) }, side_hole_mm => $cand->{metrics}{side_hole_mm} // 0 } };
     }
     my $want = $o{lattice} // 'auto';
     my $hl = _opts(\%HOLLOW, $params->{hollow});
@@ -317,12 +318,12 @@ sub _part ($stl, $cand, $params, $out_stl, %o) {
             last if $d <= $tip_d + 1e-9;
             ($tip_base, $tip_d) = ($tip_d, 0 + sprintf('%.2f', $d));
         }
-        my $j = STLSlicer::Orient::judge($r->{check}, $params);
+        my $j = STLSlicer::Orient::judge_as($r->{check}, $cand, $params);
         my $clean = !$j->{flags}{needs_supports} && !$j->{flags}{needs_drains} && !$j->{flags}{weak_base};
         my $i = $r->{info};
         my $res = {
             clean => $clean ? 1 : 0,
-            check => { flags => $j->{flags}, risks => $j->{risks}, hours => $j->{hours}, metrics => STLSlicer::Orient::metrics_out($r->{check}) },
+            check => { flags => $j->{flags}, risks => $j->{risks}, hours => $j->{hours}, metrics => { %{ STLSlicer::Orient::metrics_out($r->{check}) }, side_hole_mm => $cand->{metrics}{side_hole_mm} // 0 } },
             stl => $out_stl,
             cuts => [map { [map { _r4($_) } @$_] } @{ $r->{cuts} }],
             resin_ml => _r2(($r->{cured_mm3} // $r->{volume_mm3}) / 1000),   # as cured: overlapping shells once

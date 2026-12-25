@@ -15,7 +15,8 @@
  * Faces give the overhang and "ceiling" areas.
  *
  * Everything is deterministic: fixed cell size from the mesh's diagonal, fixed
- * scan orders, no threads. */
+ * scan orders; several rotations may run in threads (ss_orient_eval_many),
+ * each on its own grid. */
 #include "stlslice.h"
 #include "internal.h"
 #include <math.h>
@@ -23,6 +24,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
+#include <pthread.h>
+
+#define SS_STAIR_FLAT 0.99996   /* |n_z| above this (within 0.5 deg of flat) prints without steps */
 
 void ss_orient_opts_default(ss_orient_opts *o) {
     o->cell_mm = 0;            /* auto */
@@ -146,6 +150,7 @@ int ss_orient_eval(const ss_mesh *m0, const double rot[9], const ss_orient_opts 
     for (size_t i = 0; i < m.ntri; i++) {
         const double *t = m.v + i * 9; double n[3], a;
         tri_normal(t, n, &a);
+        if (fabs(n[2]) < SS_STAIR_FLAT) out->stair_mm2 += a * fabs(n[2]);
         if (n[2] >= -c_over) continue;
         double zt = t[2] > t[5] ? t[2] : t[5]; if (t[8] > zt) zt = t[8];
         if (zt < cell * 0.5) continue;                /* on the plate */
@@ -375,4 +380,51 @@ int ss_mesh_flat_faces(const ss_mesh *m, int k, double *dirs, double *contact, i
     }
     free(b);
     return 0;
+}
+
+/* ss_orient_eval for n rotations (9 doubles each; NULL = all as is) in up to
+ * `threads` threads; each result depends only on its rotation, so the output
+ * is the same for any thread count. On failure the first failing rotation's
+ * error is returned. */
+typedef struct {
+    const ss_mesh *m; const double *rots; const ss_orient_opts *o; ss_orient_metrics *out;
+    size_t n, next; int *rc; char (*errs)[SS_ERRLEN]; pthread_mutex_t *mu;
+} oe_job;
+
+static void *oe_work(void *arg) {
+    oe_job *j = arg;
+    for (;;) {
+        pthread_mutex_lock(j->mu);
+        size_t i = j->next++;
+        pthread_mutex_unlock(j->mu);
+        if (i >= j->n) return NULL;
+        j->rc[i] = ss_orient_eval(j->m, j->rots ? j->rots + 9 * i : NULL, j->o, j->out + i, j->errs[i]);
+    }
+}
+
+int ss_orient_eval_many(const ss_mesh *m, const double *rots, size_t n, const ss_orient_opts *o,
+                        ss_orient_metrics *out, int threads, char *err) {
+    if (n == 0) return 0;
+    int T = threads < 1 ? 1 : threads > SS_MAX_THREADS ? SS_MAX_THREADS : threads;
+    if ((size_t)T > n) T = (int)n;
+    int *rc = calloc(n, sizeof *rc);
+    char (*errs)[SS_ERRLEN] = calloc(n, sizeof *errs);
+    pthread_t *tid = calloc((size_t)T, sizeof *tid);
+    if (!rc || !errs || !tid) { free(rc); free(errs); free(tid); snprintf(err, SS_ERRLEN, "out of memory"); return -1; }
+    pthread_mutex_t mu;
+    if (pthread_mutex_init(&mu, NULL) != 0) { free(rc); free(errs); free(tid); snprintf(err, SS_ERRLEN, "mutex init failed"); return -1; }
+    oe_job j = { m, rots, o, out, n, 0, rc, errs, &mu };
+    int started = 0;
+    for (int t = 1; t < T; t++) {
+        if (pthread_create(&tid[t], NULL, oe_work, &j) != 0) break;
+        started = t;
+    }
+    oe_work(&j);
+    for (int t = 1; t <= started; t++) pthread_join(tid[t], NULL);
+    pthread_mutex_destroy(&mu);
+    int bad = 0;
+    for (size_t i = 0; i < n; i++)
+        if (rc[i]) { snprintf(err, SS_ERRLEN, "%s", errs[i]); bad = -1; break; }
+    free(rc); free(errs); free(tid);
+    return bad;
 }

@@ -105,5 +105,46 @@ open my $fh, '>', "$T/s.json" or die; print $fh '{"parts":[{"stl":"mushroom.stl"
 is $rc, 2, "scene part with both 'orient' and 'rotate' is refused";
 like $j->{error}{reason}, qr/'rotate' or 'orient'/, '... with the reason';
 
+# --- more candidates (sphere, refined), threads, staircase, hole direction ---
+{
+    my $c = STLSlicer::Orient::candidates("$T/cube.stl");
+    my @sph = grep { $_->{source} eq 'sphere' } @$c;
+    ok(@sph >= 20, scalar(@sph) . ' sphere candidates');
+    my $worst = 1;
+    for my $k (0 .. 199) {                  # any direction is near some candidate
+        my $z = 1 - (2 * $k + 1) / 200; my $r = sqrt(1 - $z * $z); my @d = ($r * cos(2.4 * $k), $r * sin(2.4 * $k), $z);
+        my ($best) = sort { $b <=> $a } map { $_->{down}[0] * $d[0] + $_->{down}[1] * $d[1] + $_->{down}[2] * $d[2] } @$c;
+        $worst = $best if $best < $worst;
+    }
+    cmp_ok($worst, '>', cos(25 * atan2(1, 1) / 45), sprintf('every direction within 25 deg of a candidate (%.1f)', atan2(sqrt(1 - $worst ** 2), $worst) * 45 / atan2(1, 1)));
+    is_deeply([map { $_->{id} } @$c[0 .. 5]], [map { "c$_" } 0 .. 5], 'the first ids stay as they were');
+    my $an = STLSlicer::Orient::analyse("$T/mushroom.stl", { %P, threads => 3 });
+    my @ref = grep { $_->{source} eq 'refined' } @{ $an->{candidates} };
+    ok(@ref >= 4, scalar(@ref) . ' refined candidates near the best');
+    like($ref[0]{label}, qr/\Ac\d+ tilted [-+]8 deg about [xy]\z/, "labelled from the one refined ($ref[0]{label})");
+    my $an1 = STLSlicer::Orient::analyse("$T/mushroom.stl", { %P, threads => 1 });
+    is_deeply($an1, $an, 'the same analysis with 1 and 3 threads');
+}
+{
+    my ($m0, $m45) = @{ STLSlicer::_orient("$T/cube.stl", [undef, STLSlicer::Plate::rotation_matrix([45, 0, 0])], {}) };
+    is($m0->{stair_mm2}, 0, 'a cube as is: no layer steps');
+    cmp_ok(abs($m45->{stair_mm2} - 4 * 400 * sqrt(0.5)), '<', 0.01, "tilted 45 deg: 4 faces of 400 mm2 x cos 45 ($m45->{stair_mm2})");
+    my $j = STLSlicer::Orient::judge($m45, { %P });
+    cmp_ok($j->{score}, '>', STLSlicer::Orient::judge({ %$m45, stair_mm2 => 0 }, { %P })->{score}, '... and it costs score');
+}
+{
+    # a 12 mm block with a 1.5 mm square hole along x
+    my @t = map { [map { [$_->[2], $_->[1], 12 - $_->[0]] } @$_] } TestSTL::frame_tris(0, 0, 12, 12, 5.25, 5.25, 6.75, 6.75, 0, 12);
+    write_stl("$T/xhole.stl", @t);
+    my $h = STLSlicer::Orient::holes("$T/xhole.stl");
+    is(scalar @$h, 1, 'one small hole found') or diag explain $h;
+    is_deeply($h->[0]{axis}, [1, 0, 0], '... along x');
+    my $an = STLSlicer::Orient::analyse("$T/xhole.stl", { %P });
+    cmp_ok(cand($an, 'c0')->{metrics}{side_hole_mm}, '>', 10, 'as given the hole runs across the layers');
+    my $b = $an->{candidates}[0];
+    cmp_ok(abs($b->{down}[0]), '>', 0.99, "the best orientation ($b->{id}, $b->{label}) prints it along z");
+    is($b->{metrics}{side_hole_mm}, 0, '... with no side hole');
+}
+
 remove_tree($T);
 done_testing;

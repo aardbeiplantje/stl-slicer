@@ -279,8 +279,15 @@ supports cannot fix the first or put tips on a cosmetic side
 (`orient_skipped`). The maze cover with +z, +x, -x cosmetic (snowflake,
 tree, stocking): c14, tilted 45° about x, 8 supports on the open end's rim.
 
-Not yet: Fibonacci-sphere and refined candidates, staircase error, hole axis
-preference.
+Since 2026-12-25: 48 golden-spiral directions over the sphere (each kept
+15° from the candidates before it, so no direction is more than about 20°
+from one), then the best 3 tilted ±8° about x and y (`refined`), evaluated in
+`STL2GOO_THREADS` threads (`ss_orient_eval_many`, the same numbers for any
+count); the earlier ids stay as they were. The score adds the staircase
+(`stair_mm2`: sloped faces projected on the plate, × layer / 2 as volume) and
+small holes (≤ 3 mm, found along the model's x, y and z) printed across the
+layers (`side_hole_mm`: length × sine of the tilt). Weights are initial
+values until prints calibrate them. Not yet: hole axes other than x, y, z.
 
 ### 5.4 Hollowing, drain holes, suction cups
 **Built (M5 v0, 2026-12-22)**: `src/hollow.c`, `lib/STLSlicer/Prepare.pm`,

@@ -143,6 +143,8 @@ typedef struct {
     double cell_mm, height_mm, size_x, size_y;
     double base_area_mm2, max_solid_mm2;
     double overhang_mm2, ceiling_mm2;       /* projected areas, faces on the plate excluded */
+    double stair_mm2;                       /* faces neither flat nor vertical, projected on the plate: each layer
+                                             * leaves a step there (the stair volume is stair_mm2 x layer / 2) */
     int    islands; double island_mm2;      /* coarse: may miss features smaller than a cell */
     double unsupported_mm2;                 /* sum over layers: new solid beyond cantilever_mm (islands excluded) */
     double max_cantilever_mm;               /* above the base zone */
@@ -158,6 +160,9 @@ double ss_orient_cell(const ss_mesh *m, const ss_orient_opts *o);
 /* evaluate the mesh rotated by rot (row-major 3x3, NULL = as is), standing on z = 0 */
 int    ss_orient_eval(const ss_mesh *m, const double rot[9], const ss_orient_opts *o,
                       ss_orient_metrics *out, char *err);
+/* n rotations (9 doubles each, or rots NULL: all as is) in up to `threads` threads; same results for any count */
+int    ss_orient_eval_many(const ss_mesh *m, const double *rots, size_t n, const ss_orient_opts *o,
+                           ss_orient_metrics *out, int threads, char *err);
 /* up to k directions of large flat faces lying on the mesh's hull plane (unit
  * vectors pointing out of the face, i.e. the direction to turn down), with
  * their contact areas, largest first */

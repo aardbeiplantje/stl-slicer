@@ -43,8 +43,9 @@ log: [docs/progress.md](docs/progress.md).
   `export` → `replay`; the aicli tools `slice_inspect`, `slice_plan`,
   `slice_export`, `slice_profile` and `slice_calibrate` are on aicli `main`.
 - **Orientation (M3)**: candidates ranked by engine numbers (islands,
-  overhang reach, suction cups, trapped resin, peel load), with renders for a
-  vision model. **Cosmetic sides** (relief, engraving, text) are never turned
+  overhang reach, suction cups, trapped resin, peel load, layer steps, small
+  holes printed sideways), about 70 per part over the whole sphere and refined
+  near the best, with renders for a vision model. **Cosmetic sides** (relief, engraving, text) are never turned
   down, are ranked by how layer lines fall on them, and stay free of support
   tips and drain holes.
 - **Supports (M4)**: only where the orientation would fail (islands,
