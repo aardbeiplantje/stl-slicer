@@ -37,4 +37,22 @@ my ($rc, $j) = run_cli('inspect', '--stl', "$T/f.stl", '--name', 'f', '--dir', "
 ($rc, $j) = run_cli('plan', '--job', $j->{job});
 is($rc, 0, 'plan');
 ok((grep { m/opening\(s\) narrower than 0\.8 mm \(not calibrated/ } @{ $j->{risks} }), 'the plan names the small opening') or diag explain $j->{risks};
+# holes at an angle: the 0.6 mm hole of f.stl turned 30 deg about y, 45 deg about x, and toward a corner
+sub rot ($ax, $deg) {
+    my ($c, $s) = (cos($deg * 3.14159265358979 / 180), sin($deg * 3.14159265358979 / 180));
+    return $ax eq 'x' ? [1, 0, 0, 0, $c, -$s, 0, $s, $c] : $ax eq 'y' ? [$c, 0, $s, 0, 1, 0, -$s, 0, $c] : [$c, -$s, 0, $s, $c, 0, 0, 0, 1];
+}
+sub mul ($a, $b) { [map { my ($i, $j) = (int($_ / 3), $_ % 3); $a->[3 * $i] * $b->[$j] + $a->[3 * $i + 1] * $b->[3 + $j] + $a->[3 * $i + 2] * $b->[6 + $j] } 0 .. 8] }
+for my $case (['y 30', rot('y', 30)], ['x 45', rot('x', 45)], ['corner', mul(rot('z', 45), rot('y', 54.7356))]) {
+    my ($name, $m) = @$case;
+    my $want = [$m->[2], $m->[5], $m->[8]];                 # where the hole's z goes
+    $o = STLSlicer::Openings::find("$T/f.stl", $m, 0.8);
+    is(scalar @$o, 1, "$name: one opening, seen once") or diag explain $o;
+    my $dot = abs($o->[0]{dir}[0] * $want->[0] + $o->[0]{dir}[1] * $want->[1] + $o->[0]{dir}[2] * $want->[2]);
+    cmp_ok($dot, '>', cos(2 * 3.14159265358979 / 180), "$name: its direction within 2 deg (@{ $o->[0]{dir} })");
+    cmp_ok(abs($o->[0]{d_mm} - 0.68), '<', 0.04, "$name: the same size across its axis ($o->[0]{d_mm} mm)");
+    cmp_ok(abs($o->[0]{length_mm} - 4), '<', 0.7, "$name: about the plate's 4 mm long ($o->[0]{length_mm} mm)");
+}
+like(STLSlicer::Openings::risk('p', STLSlicer::Openings::find("$T/f.stl", rot('y', 30), 0.8), 0.8, 0), qr/0\.6\d mm along z, tilted 30 deg toward \+x/, 'the risk says how it leans');
+
 done_testing;

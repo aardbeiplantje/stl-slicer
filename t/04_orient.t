@@ -146,5 +146,17 @@ like $j->{error}{reason}, qr/'rotate' or 'orient'/, '... with the reason';
     is($b->{metrics}{side_hole_mm}, 0, '... with no side hole');
 }
 
+{
+    # the same kind of hole tilted 30 deg (the whole block turned about y): the hole's own direction is found
+    my ($c, $s) = (cos(30 * 3.14159265358979 / 180), sin(30 * 3.14159265358979 / 180));
+    my @t = map { [map { [$c * $_->[0] + $s * $_->[2], $_->[1], -$s * $_->[0] + $c * $_->[2]] } @$_] } TestSTL::frame_tris(0, 0, 12, 12, 5.25, 5.25, 6.75, 6.75, 0, 12);
+    write_stl("$T/thole.stl", @t);
+    my $h = STLSlicer::Orient::holes("$T/thole.stl");
+    is(scalar @$h, 1, 'a tilted hole: found once') or diag explain $h;
+    cmp_ok(abs($h->[0]{axis}[0] * $s + $h->[0]{axis}[2] * $c), '>', 0.999, "... along its own axis (@{ $h->[0]{axis} })");
+    cmp_ok(abs(STLSlicer::Orient::side_hole_mm($h, [0, 0, -1]) - $h->[0]{length_mm} * $s), '<', 0.01, '... printed as given it leans 30 deg: half its length counts');
+    cmp_ok(STLSlicer::Orient::side_hole_mm($h, [-$s, 0, -$c]), '<', 0.2, '... turned along it: next to none');
+}
+
 remove_tree($T);
 done_testing;

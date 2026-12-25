@@ -218,10 +218,9 @@ sub _engine ($params) {
     return { map { defined $s->{$_} ? ($_ => $s->{$_}) : () } qw(cantilever_mm slope_deg) };
 }
 
-# the small holes of a mesh (model frame, along x, y or z) that orientation should keep upright
+# the small holes of a mesh (model frame, in any direction) that orientation should keep upright
 sub holes ($stl) {
-    my %ax = (x => [1, 0, 0], y => [0, 1, 0], z => [0, 0, 1]);
-    return [map { { axis => $ax{ $_->{axis} }, length_mm => $_->{length_mm}, d_mm => $_->{d_mm} } } @{ STLSlicer::Openings::find($stl, undef, $HOLE_PREF_D_MM) }];
+    return [map { { axis => $_->{dir}, length_mm => $_->{length_mm}, d_mm => $_->{d_mm} } } @{ STLSlicer::Openings::find($stl, undef, $HOLE_PREF_D_MM) }];
 }
 
 # length of those holes times the sine of their tilt from z when direction $down is turned down
