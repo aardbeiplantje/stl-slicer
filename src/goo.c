@@ -38,6 +38,7 @@ void ss_params_default_saturn4(ss_params *p) {
     strcpy(p->currency, "EUR");
     p->volume_in_mm3 = 1;
     p->threads = 1;
+    p->hole_comp_max_d_mm = 10;
 }
 
 /* ---- buffered big-endian writer ---- */
@@ -184,6 +185,7 @@ static int slice_layers(const ss_mesh *m, const ss_params *p, uint32_t nl, wr_t 
         ss_raster *r = ss_raster_new(m, p, err);
         if (!r) return -1;
         ss_raster_bottom_comp(r, p->bottom_xy_comp_mm);
+        ss_raster_hole_comp(r, p->hole_comp_mm, p->hole_comp_max_d_mm);
         for (uint32_t i = 0; i < nl && !w->bad; i++) {
             const uint8_t *rle; size_t len; double area;
             if (ss_raster_layer(r, p->layer_mm * (i + 1), &rle, &len, &area, err)) { ss_raster_free(r); return -1; }
@@ -204,6 +206,7 @@ static int slice_layers(const ss_mesh *m, const ss_params *p, uint32_t nl, wr_t 
         k[t].p = p;
         if (!(k[t].r = ss_raster_new(m, p, err))) goto done;
         ss_raster_bottom_comp(k[t].r, p->bottom_xy_comp_mm);
+        ss_raster_hole_comp(k[t].r, p->hole_comp_mm, p->hole_comp_max_d_mm);
     }
     uint32_t next_progress = 0;
     for (uint32_t base = 0; base < nl && !w->bad; base += (uint32_t)T * SS_BATCH) {

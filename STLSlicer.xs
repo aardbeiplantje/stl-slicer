@@ -70,6 +70,8 @@ static void to_params(pTHX_ HV *h, ss_params *p) {
     p->pwm = h_int(aTHX_ h, "pwm", p->pwm);
     p->bottom_pwm = h_int(aTHX_ h, "bottom_pwm", p->bottom_pwm);
     p->bottom_xy_comp_mm = h_num(aTHX_ h, "bottom_xy_comp_mm", p->bottom_xy_comp_mm);
+    p->hole_comp_mm = h_num(aTHX_ h, "hole_comp_mm", p->hole_comp_mm);
+    p->hole_comp_max_d_mm = h_num(aTHX_ h, "hole_comp_max_d_mm", p->hole_comp_max_d_mm);
     p->density_g_ml = h_num(aTHX_ h, "density_g_ml", p->density_g_ml);
     p->price_per_l = h_num(aTHX_ h, "price_per_l", p->price_per_l);
     h_str(aTHX_ h, "currency", p->currency, sizeof p->currency);

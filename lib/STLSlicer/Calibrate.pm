@@ -199,6 +199,7 @@ sub make (%o) {
         answer => { cantilever_mm => [@CANTILEVER_MM], pin_d_mm => [@PIN_D_MM], hole_d_mm => [@HOLE_D_MM],
                     slope_deg => [@SLOPE_DEG], island_mm2 => [@ISLAND_MM2], wall_mm => [@WALL_MM], plate => [@PLATE] },
         island_tip_d_mm => $ISLAND_TIP_D,
+        ($p->{hole_comp_mm} ? (hole_comp_mm => 0 + $p->{hole_comp_mm}) : ()),   # the plate's holes were already grown by this much
     };
     _write_json("$jd/calib.json", $c);
     report("$jd/report.html", $c);
@@ -509,7 +510,7 @@ sub apply (%o) {
     _refuse('survived must be an object: {"cantilever_mm":4,"pin_d_mm":0.5,"hole_d_mm":0.8,'
             . ($ver >= 2 ? '"slope_deg":30,"island_mm2":36,' : '') . ($ver >= 3 ? '"wall_mm":0.5,' : '') . '"plate":"ok","notes":"..."}')
         unless ref $s eq 'HASH';
-    my %known = map { $_ => 1 } qw(cantilever_mm pin_d_mm hole_d_mm plate notes), ($ver >= 2 ? qw(slope_deg island_mm2) : ()), ($ver >= 3 ? qw(wall_mm) : ());
+    my %known = map { $_ => 1 } qw(cantilever_mm pin_d_mm hole_d_mm hole_measured plate notes), ($ver >= 2 ? qw(slope_deg island_mm2) : ()), ($ver >= 3 ? qw(wall_mm) : ());
     my @bad = grep { !$known{$_} } sort keys %$s;
     _refuse("survived: unknown key '$bad[0]'", [sort keys %known]) if @bad;
     my $plate = $s->{plate} // _refuse('survived: plate is missing', [@PLATE]);
@@ -562,6 +563,26 @@ sub apply (%o) {
             push @warn, 'no hole stayed open: holes under 3 mm are expected to close (over-exposed?)';
             push @changes, 'smallest open hole: none on the plate (set 3 mm)';
         }
+        if (defined(my $hm = $s->{hole_measured})) {
+            # a hole of row C measured with a caliper or a pin gauge: the resin closed it by (designed - measured) / 2
+            # on each side; holes are grown by that much from now on (on top of what this plate already had)
+            _refuse('survived: hole_measured must be {"d_mm":2.0,"measured_mm":1.84}: a hole of row C and its measured diameter', [@HOLE_D_MM])
+                unless ref $hm eq 'HASH' && defined $hm->{d_mm} && defined $hm->{measured_mm} && !ref $hm->{measured_mm}
+                    && $hm->{measured_mm} =~ m/\A[0-9]+(?:\.[0-9]+)?\z/;
+            my $hd = _pick('hole_measured.d_mm', $hm->{d_mm}, \@HOLE_D_MM);
+            _refuse("survived: hole_measured.d_mm must be one of the plate's holes", [@HOLE_D_MM]) unless defined $hd;
+            my $mm = 0 + $hm->{measured_mm};
+            _refuse("survived: hole_measured.measured_mm $mm is not between 0 and twice the $hd mm hole") unless $mm > 0 && $mm < 2 * $hd;
+            my $used = $c->{hole_comp_mm} // 0;
+            my $hc = 0 + sprintf('%.2f', $used + ($hd - $mm) / 2);
+            $hc = 0 if $hc < 0;
+            if ($hc > 0.3) { push @warn, "the $hd mm hole measured $mm mm: more than 0.3 mm closed on each side, compensation capped at 0.3 mm; check the exposure"; $hc = 0.3 }
+            my $was = ($fam->{holes} // {})->{comp_mm};
+            if ($hc > 0) { $fam->{holes}{comp_mm} = $hc } elsif ($fam->{holes}) { delete $fam->{holes}{comp_mm}; delete $fam->{holes} unless %{ $fam->{holes} } }
+            $rec{hole_measured} = { d_mm => $hd, measured_mm => $mm, comp_mm => $hc };
+            push @changes, sprintf('hole compensation: %s (the %s mm hole measured %s mm%s; was %s)', $hc ? "$hc mm" : 'none', $hd, $mm,
+                                   $used ? ", with $used mm already applied" : '', defined $was ? "$was mm" : 'none');
+        }
         if ($ver >= 3) {
             # row F: plans name walls thinner than the thinnest that stood
             my $wm = defined $wall ? $wall : 1.5;
@@ -592,7 +613,7 @@ sub apply (%o) {
         }
     } else {
         # a plate that printed wrong: change the exposure, keep the constants
-        for (qw(cantilever_mm pin_d_mm hole_d_mm slope_deg island_mm2 wall_mm)) { push @warn, "$_ ignored: the plate did not print right" if defined $s->{$_} }
+        for (qw(cantilever_mm pin_d_mm hole_d_mm hole_measured slope_deg island_mm2 wall_mm)) { push @warn, "$_ ignored: the plate did not print right" if defined $s->{$_} }
         my $f = { under => 1.15, over => 0.87, adhesion => 1.25 }->{$plate};
         if ($plate eq 'adhesion') {
             my $b = $fam->{bottom}{exposure_s};

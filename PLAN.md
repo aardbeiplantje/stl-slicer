@@ -671,12 +671,11 @@ What the patch has to add or change in aicli (items 1 and 2 are on aicli
    offered first. So a slice tool returns `wrote slices/x/report.html: ...`
    plus `[aicli file] slices/x/renders/view_01.png` and
    `[aicli file] slices/x/x.goo`. Test: aicli `t/204_multi_files.t`.
-3. **Progress** (nice to have, not built yet): `loop::spawn` keeps the child's output until
-   it exits, so there are no live notes. A small `on_line` hook in
-   `loop::spawn` and a custom job `start` that feeds
-   `$note->(progress => ...)` would show `stl2goo`'s stderr lines
-   (`progress: support verify 2/4`, `progress: layer 312/1200`) on the page's
-   job list. That is the same mechanism the 3D and image jobs use.
+3. **Progress** (built 2026-12-25, aicli 7e0e954): `stl2goo inspect|plan|export
+   --progress` writes `progress: ...` stage lines on stderr (no `{`: aicli
+   reads stdout and stderr from one pipe); aicli's `loop::spawn` takes an
+   `on_output` callback and shows the newest line as the running job's
+   progress (jobs panel, job detail, the job tool's line).
 4. **GPU** (only for `--gpu`, not built yet): `AI_SANDBOX_WRITE=/dev/kfd:/dev/dri` (opening
    a device read-write needs write rights; Landlock there does not restrict
    ioctls), and the `agent` service in `docker-compose.yaml` needs
@@ -870,8 +869,15 @@ general VLMs.
    exactly exposure) for the calibration plate to confirm; `all_same` records
    that the printer ignores pixel brightness (unknown for the Saturn 4 until
    printed), `under`/`over` move past the end tiles.
-   Open: hole compensation and the measured elephant foot (the compensation
-   itself is built: `bottom.xy_comp_mm`), a per-release plate
+   Hole compensation (2026-12-26): a resin family's `holes.comp_mm` (0–0.3,
+   off by default) grows every enclosed hole of up to `holes.max_d_mm` (10)
+   in every layer by that much (air runs per row joined by union-find; larger
+   air such as a hollow part's cavity is left); `--survived` takes
+   `hole_measured: {"d_mm":2.0,"measured_mm":1.84}` for a hole of row C and
+   sets it to (designed − measured) / 2, plus what the plate already had.
+   Plans record it (and the elephant foot), and export uses the plan's.
+   Open: the measured elephant foot (the compensation itself is built:
+   `bottom.xy_comp_mm`), a per-release plate
    (Ultra tilt), arms at several angles (the ramps cover the angle for now). Built since: `hole_min_d_mm` warns about designed openings
    that may close.
 9. **M8 – HIP helper**, memory budget next to inference, CPU/GPU equivalence.

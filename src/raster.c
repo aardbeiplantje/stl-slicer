@@ -39,6 +39,10 @@ struct ss_raster {
     /* elephant-foot compensation of the bottom layers: radius in pixels (x, y), image and column counts */
     int comp_rx, comp_ry;
     uint8_t *img; uint16_t *cnt;
+    /* hole compensation (every layer): radius in pixels, the largest hole in pixels, and the air runs of a layer
+     * (row, start, end, union-find parent) with each root's area and whether it touches the image's edge */
+    int hc_rx, hc_ry; double hc_max_px;
+    int32_t *hy, *hx0, *hx1, *hpar; int64_t *harea; uint8_t *hedge; size_t nh, caph;
 };
 
 /* triangles sorted by zmin, then index: a total order, so any correct sort gives
@@ -92,6 +96,7 @@ void ss_raster_free(ss_raster *r) {
     free(r->order); free(r->zmin); free(r->zmax); free(r->active);
     free(r->seg); free(r->aet); free(r->xs); free(r->acc); free(r->diff); free(r->out); free(r->cutact);
     free(r->img); free(r->cnt);
+    free(r->hy); free(r->hx0); free(r->hx1); free(r->hpar); free(r->harea); free(r->hedge);
     free(r);
 }
 
@@ -316,6 +321,12 @@ void ss_raster_bottom_comp(ss_raster *r, double mm) {
     r->comp_ry = mm > 0 ? (int)floor(mm / r->pitch_y + 0.5) : 0;
 }
 
+void ss_raster_hole_comp(ss_raster *r, double mm, double max_d_mm) {
+    r->hc_rx = mm > 0 ? (int)floor(mm / r->pitch_x + 0.5) : 0;
+    r->hc_ry = mm > 0 ? (int)floor(mm / r->pitch_y + 0.5) : 0;
+    r->hc_max_px = 3.14159265358979 * max_d_mm * max_d_mm / 4 / (r->pitch_x * r->pitch_y);
+}
+
 /* the layer in r->out decoded into r->img (npx pixels), and encoded back */
 static void out_decode(ss_raster *r, size_t npx) {
     size_t q = 0, px = 0;
@@ -349,13 +360,10 @@ static int out_encode(ss_raster *r, size_t npx, double *area_units) {
  * become 0. In place on the decoded image: each row is eroded along x, then a
  * pixel ry rows up is kept when the 2 ry + 1 rows around it all are (a count
  * per column). The layer is encoded again and its area recounted. */
-static int bottom_comp(ss_raster *r, double *area_units) {
+static int bottom_comp(ss_raster *r) {
     const ss_params *p = r->p;
     int W = p->res_x, H = p->res_y, rx = r->comp_rx, ry = r->comp_ry;
-    size_t npx = (size_t)W * H;
-    if (!r->img && !(r->img = malloc(npx))) return -1;
     if (!r->cnt && !(r->cnt = malloc((size_t)W * sizeof *r->cnt))) return -1;
-    out_decode(r, npx);
     memset(r->cnt, 0, (size_t)W * sizeof *r->cnt);
     uint8_t *keep = malloc((size_t)W);
     if (!keep) return -1;
@@ -384,7 +392,82 @@ static int bottom_comp(ss_raster *r, double *area_units) {
         for (int i = 0; i < W; i++) if (r->cnt[i] < need) out[i] = 0;
     }
     free(keep);
-    return out_encode(r, npx, area_units);
+    return 0;
+}
+
+static int64_t hroot(int32_t *par, int64_t i) {
+    while (par[i] != i) { par[i] = par[par[i]]; i = par[i]; }
+    return i;
+}
+
+/* hole compensation: resin cured past the light closes small holes a little, so every enclosed air region of the
+ * layer (pixels < 128, 4-connected, not touching the image's edge) of at most hc_max_px pixels grows by a
+ * (2 rx + 1) x (2 ry + 1) box: the pixels it covers become 0. Air is found as runs per row joined by
+ * union-find with the row above (the lower index becomes the root: one result for any order of work).
+ * Larger air (a hollow part's cavity, the space around parts) is left. On the decoded image. */
+#define SS_HOLE_MAX_RUNS 4000000
+static int hole_comp(ss_raster *r, char *err) {
+    const ss_params *p = r->p;
+    int W = p->res_x, H = p->res_y;
+    r->nh = 0;
+    size_t prev0 = 0, prev1 = 0;                 /* runs of the row above */
+    for (int y = 0; y < H; y++) {
+        const uint8_t *row = r->img + (size_t)y * W;
+        size_t cur0 = r->nh;
+        int x = 0;
+        while (x < W) {
+            if (row[x] >= 128) { x++; continue; }
+            int a = x;
+            while (x < W && row[x] < 128) x++;
+            if (r->nh == r->caph) {
+                if (r->caph >= SS_HOLE_MAX_RUNS) {
+                    snprintf(err, SS_ERRLEN, "hole compensation: a layer has more than %d runs of air; set the resin's holes.comp_mm to 0 for this part", SS_HOLE_MAX_RUNS);
+                    return -2;
+                }
+                size_t nc = r->caph ? r->caph * 2 : 4096;
+                if (nc > SS_HOLE_MAX_RUNS) nc = SS_HOLE_MAX_RUNS;
+                int32_t *a1 = realloc(r->hy, nc * sizeof *a1); if (!a1) return -1; r->hy = a1;
+                int32_t *a2 = realloc(r->hx0, nc * sizeof *a2); if (!a2) return -1; r->hx0 = a2;
+                int32_t *a3 = realloc(r->hx1, nc * sizeof *a3); if (!a3) return -1; r->hx1 = a3;
+                int32_t *a4 = realloc(r->hpar, nc * sizeof *a4); if (!a4) return -1; r->hpar = a4;
+                int64_t *a5 = realloc(r->harea, nc * sizeof *a5); if (!a5) return -1; r->harea = a5;
+                uint8_t *a6 = realloc(r->hedge, nc); if (!a6) return -1; r->hedge = a6;
+                r->caph = nc;
+            }
+            size_t k = r->nh++;
+            r->hy[k] = y; r->hx0[k] = a; r->hx1[k] = x; r->hpar[k] = (int32_t)k;
+            r->harea[k] = 0; r->hedge[k] = 0;
+        }
+        size_t cur1 = r->nh;
+        /* join with the overlapping runs of the row above */
+        size_t i = prev0, j = cur0;
+        while (i < prev1 && j < cur1) {
+            if (r->hx0[i] < r->hx1[j] && r->hx0[j] < r->hx1[i]) {
+                int64_t ra = hroot(r->hpar, (int64_t)i), rb = hroot(r->hpar, (int64_t)j);
+                if (ra != rb) { if (ra < rb) r->hpar[rb] = (int32_t)ra; else r->hpar[ra] = (int32_t)rb; }
+            }
+            if (r->hx1[i] < r->hx1[j]) i++; else j++;
+        }
+        prev0 = cur0; prev1 = cur1;
+    }
+    if (!r->nh) return 0;
+    for (size_t k = 0; k < r->nh; k++) {
+        int64_t q = hroot(r->hpar, (int64_t)k);
+        r->harea[q] += r->hx1[k] - r->hx0[k];
+        if (r->hy[k] == 0 || r->hy[k] == H - 1 || r->hx0[k] == 0 || r->hx1[k] == W) r->hedge[q] = 1;
+    }
+    int rx = r->hc_rx, ry = r->hc_ry;
+    for (size_t k = 0; k < r->nh; k++) {
+        int64_t q = hroot(r->hpar, (int64_t)k);
+        if (r->hedge[q] || (double)r->harea[q] > r->hc_max_px) continue;
+        int y0 = r->hy[k] - ry, y1 = r->hy[k] + ry, x0 = r->hx0[k] - rx, x1 = r->hx1[k] + rx;
+        if (y0 < 0) y0 = 0;
+        if (y1 > H - 1) y1 = H - 1;
+        if (x0 < 0) x0 = 0;
+        if (x1 > W) x1 = W;
+        for (int y = y0; y <= y1; y++) memset(r->img + (size_t)y * W + x0, 0, (size_t)(x1 - x0));
+    }
+    return 0;
 }
 
 /* exposure matrix: pixel values inside each dimmed area scale by its brightness (rounded). On the encoded layer,
@@ -553,8 +636,17 @@ int ss_raster_layer(ss_raster *r, double z_top, const uint8_t **rle, size_t *len
         if (rle_put(r, 0, (uint64_t)(W - 1 - cmax))) goto oom;
     }
     if (r->run && rle_emit(r, r->cur, r->run)) goto oom;
-    if ((r->comp_rx > 0 || r->comp_ry > 0) && z_top <= p->bottom_layers * p->layer_mm + 1e-9) {
-        if (bottom_comp(r, &area_units)) goto oom;
+    {
+        int bot = (r->comp_rx > 0 || r->comp_ry > 0) && z_top <= p->bottom_layers * p->layer_mm + 1e-9;
+        int hole = r->hc_rx > 0 || r->hc_ry > 0;
+        if (bot || hole) {
+            size_t npx = (size_t)W * p->res_y;
+            if (!r->img && !(r->img = malloc(npx))) goto oom;
+            out_decode(r, npx);
+            if (hole) { int hr = hole_comp(r, err); if (hr == -2) return -1; if (hr) goto oom; }
+            if (bot && bottom_comp(r)) goto oom;
+            if (out_encode(r, npx, &area_units)) goto oom;
+        }
     }
     if (p->ndims && z_top > p->dim_from_mm + 1e-9) {
         if (dim_areas(r, &area_units)) goto oom;

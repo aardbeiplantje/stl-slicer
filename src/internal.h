@@ -10,6 +10,7 @@ int ss_chamfer(int32_t *dist, int gw, int gh);
 /* raster: the bottom layers' solid shrinks by mm in x and y (set by the GOO writer) */
 #include "stlslice.h"
 void ss_raster_bottom_comp(ss_raster *r, double mm);
+void ss_raster_hole_comp(ss_raster *r, double mm, double max_d_mm);
 #define SS_MAX_THREADS 64   /* worker threads at most (slicing, orientation) */
 
 /* qsort with an empty (maybe NULL) array is undefined: sort only two or more */

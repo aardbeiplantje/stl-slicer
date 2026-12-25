@@ -426,6 +426,7 @@ sub plan (%o) {
         job => $job->{name}, engine => $STLSlicer::VERSION, created => $job->{created},
         printer => $job->{printer}, resin => $job->{resin}, layer_mm => $job->{layer_mm},
         ($p->{bottom_xy_comp_mm} ? (bottom_xy_comp_mm => $p->{bottom_xy_comp_mm}) : ()),
+        ($p->{hole_comp_mm} ? (hole_comp => { mm => $p->{hole_comp_mm}, max_d_mm => $p->{hole_comp_max_d_mm} }) : ()),
         ($p->{adaptive_lift} ? (adaptive_lift => $p->{adaptive_lift}) : ()),
         inputs => [map { { stl => $_->{stl}, sha256 => $_->{sha256} } } @{ $job->{parts} }],
         supports => $supports, hollow => $hollow, ($lattice ne 'auto' ? (lattice => $lattice) : ()), gap_mm => 0 + ($ch->{gap_mm} // STLSlicer::Plate::default_gap_mm()),
@@ -471,6 +472,9 @@ sub export (%o) {
     $p->{created} = $plan->{created};
     # the lift as planned (replay rebuilds it even if the profile changed since)
     if ($plan->{adaptive_lift}) { $p->{adaptive_lift} = $plan->{adaptive_lift} } else { delete $p->{adaptive_lift} }
+    # and the compensations as planned
+    if ($plan->{bottom_xy_comp_mm}) { $p->{bottom_xy_comp_mm} = $plan->{bottom_xy_comp_mm} } else { delete $p->{bottom_xy_comp_mm} }
+    if ($plan->{hole_comp}) { @$p{qw(hole_comp_mm hole_comp_max_d_mm)} = @{ $plan->{hole_comp} }{qw(mm max_d_mm)} } else { delete @$p{qw(hole_comp_mm hole_comp_max_d_mm)} }
     my $out = $o{out} // "$jd/$job->{name}.goo";
     my $st = STLSlicer::_slice_parts($out, $p, [map { { stl => $_->{stl}, ($_->{cuts} && @{ $_->{cuts} } ? (cuts => $_->{cuts}) : ()),
         ($p->{adaptive_lift} ? (loads => cup_loads($_)) : ()), place => {

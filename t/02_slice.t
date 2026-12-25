@@ -2,7 +2,7 @@ use v5.36;
 use Test::More;
 use lib 'blib/lib', 'blib/arch', 'lib', 't/lib';
 use File::Path qw(make_path remove_tree);
-use TestSTL qw(box_tris write_stl run_cli);
+use TestSTL qw(box_tris frame_tris write_stl run_cli);
 use STLSlicer;
 use STLSlicer::Goo;
 
@@ -101,6 +101,27 @@ is_deeply $j->{size_mm}, [10, 10, 10], 'info size';
     my $g0 = STLSlicer::Goo::read("$T/blk0.goo", layers => 1, rle => 1);
     my (undef, undef, $c0) = STLSlicer::Goo::rle_stats($g0->{layers}[0]{rle});
     cmp_ok abs($c0 * $px - 200), '<', 0.5, 'without it the bottom is the full 200 mm2';
+}
+
+# hole compensation: enclosed holes up to max_d grow in every layer; bigger air and the outside are left
+{
+    require STLSlicer::Profile;
+    my $q = STLSlicer::Profile->new(dir => 'profiles')->params('elegoo-saturn-4', 'default', 0.03);
+    $q->{created} = '2026-12-26T00:00:00Z';
+    write_stl("$T/holes.stl", frame_tris(0, 0, 20, 20, 9, 9, 11, 11, 0, 2), frame_tris(30, 0, 50, 20, 34, 4, 46, 16, 0, 2));
+    my $px = ($q->{size_x} / $q->{res_x}) * ($q->{size_y} / $q->{res_y});
+    my %c = (%$q, threads => 1);
+    STLSlicer::slice_goo("$T/holes.stl", "$T/h0.goo", \%c);
+    $c{hole_comp_mm} = 0.1; $c{hole_comp_max_d_mm} = 10;
+    my @goo;
+    for my $th (1, 4) { $c{threads} = $th; STLSlicer::slice_goo("$T/holes.stl", "$T/h$th.goo", \%c); push @goo, do { open my $f, '<:raw', "$T/h$th.goo" or die; local $/; <$f> } }
+    ok $goo[0] eq $goo[1], 'hole compensation: the same bytes with 1 and 4 threads';
+    my $area = sub ($f, $i) { my $g = STLSlicer::Goo::read($f, layers => 1, rle => 1); my (undef, undef, $cv) = STLSlicer::Goo::rle_stats($g->{layers}[$i]{rle}); $cv * $px };
+    for my $i (0, 20) {
+        my ($a0, $a1) = ($area->("$T/h0.goo", $i), $area->("$T/h1.goo", $i));
+        cmp_ok abs($a0 - $a1 - (2.2 * 2.2 - 4)), '<', 0.12, sprintf('layer %d: the 2 mm hole grows to about 2.2 mm (%.2f mm2 less solid; the 12 mm hole and the outside stay)', $i, $a0 - $a1);
+    }
+    ok !exists $q->{hole_comp_mm}, 'off unless the resin family has holes.comp_mm';
 }
 
 remove_tree($T);

@@ -139,6 +139,9 @@ sub params ($self, $printer_id, $resin_id, $layer_mm = undef) {
         threads => _threads(),
         # elephant foot: the bottom layers' solid shrinks by this much (resin family "bottom": "xy_comp_mm")
         (defined $bottom->{xy_comp_mm} ? (bottom_xy_comp_mm => _num($bottom->{xy_comp_mm}, 'bottom xy compensation', 0, 0.5)) : ()),
+        # hole compensation: enclosed holes up to max_d_mm grow by comp_mm in every layer (resin family "holes")
+        (($fam->{holes} // {})->{comp_mm} ? (hole_comp_mm => _num($fam->{holes}{comp_mm}, 'hole compensation', 0, 0.3),
+                                             hole_comp_max_d_mm => _num($fam->{holes}{max_d_mm} // 10, 'hole compensation max_d_mm', 1, 50)) : ()),
     );
     # adaptive lift (resin family "adaptive_lift"): off unless the family has it
     $p{adaptive_lift} = adaptive_lift($fam->{adaptive_lift}) if defined $fam->{adaptive_lift};

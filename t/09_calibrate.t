@@ -8,7 +8,7 @@ use STLSlicer::Profile;
 use STLSlicer::Calibrate;
 use STLSlicer::Prepare;
 use STLSlicer::Orient;
-use TestSTL qw(run_cli);
+use TestSTL qw(run_cli frame_tris write_stl);
 
 my $tmp = tempdir(CLEANUP => 1);
 local $ENV{STL2GOO_PROFILES} = "$tmp/prof";
@@ -149,5 +149,42 @@ is($rc, 2, 'v1 plate: no ramps to report');
 like($j->{error}{reason}, qr/unknown key 'slope_deg'/, '... unknown key');
 ($rc, $j) = run_cli('calibrate', '--job', $r->{job}, '--survived', '{"cantilever_mm":5,"pin_d_mm":0.5,"hole_d_mm":0.8,"plate":"ok"}');
 is($rc, 0, 'v1 plate applied') or diag explain $j;
+
+# a measured hole sets the hole compensation; a plate made with it adds what is still missing
+($rc, $r) = run_cli('calibrate', '--dir', "$tmp/slices", '--name', 'holes1', '--created', '2026-12-26T10:00:00Z');
+my $ok = '"cantilever_mm":4,"pin_d_mm":0.3,"hole_d_mm":0.8,"slope_deg":30,"island_mm2":36,"wall_mm":0.5,"plate":"ok"';
+($rc, $j) = run_cli('calibrate', '--job', $r->{job}, '--survived', qq({$ok,"hole_measured":{"d_mm":1.7,"measured_mm":1.5}}));
+is($rc, 2, 'hole_measured: a hole that is not on the plate is refused');
+is_deeply($j->{error}{options}, [0.5, 0.6, 0.8, 1.0, 1.2, 1.5, 2.0, 2.5, 'none'], '... the options are the holes');
+($rc, $j) = run_cli('calibrate', '--job', $r->{job}, '--survived', qq({$ok,"hole_measured":{"d_mm":2.0,"measured_mm":"x"}}));
+is($rc, 2, '... and a measurement that is not a number');
+($rc, $j) = run_cli('calibrate', '--job', $r->{job}, '--survived', qq({$ok,"hole_measured":{"d_mm":2.0,"measured_mm":1.84}}));
+is($rc, 0, 'the 2 mm hole measured 1.84 mm') or diag explain $j;
+like(join("\n", @{ $j->{changes} }), qr/hole compensation: 0\.08 mm \(the 2 mm hole measured 1\.84 mm; was none\)/, '... 0.08 mm a side');
+$rs = $J->decode(slurp("$tmp/prof/resins/default.json"));
+is($rs->{families}{'elegoo-saturn-4'}{holes}{comp_mm}, 0.08, '... stored in the resin family');
+$pp = STLSlicer::Profile->new->params('elegoo-saturn-4', 'default', 0.03);
+is_deeply([@$pp{qw(hole_comp_mm hole_comp_max_d_mm)}], [0.08, 10], '... and slicing gets it (holes up to 10 mm)');
+($rc, $r) = run_cli('calibrate', '--dir', "$tmp/slices", '--name', 'holes2', '--created', '2026-12-26T11:00:00Z');
+is($J->decode(slurp("$r->{job}/calib.json"))->{hole_comp_mm}, 0.08, 'the next plate records that its holes were grown');
+($rc, $j) = run_cli('calibrate', '--job', $r->{job}, '--survived', qq({$ok,"hole_measured":{"d_mm":2.0,"measured_mm":1.96}}));
+like(join("\n", @{ $j->{changes} }), qr/hole compensation: 0\.1 mm \(the 2 mm hole measured 1\.96 mm, with 0\.08 mm already applied; was 0\.08 mm\)/, '... and the rest is added');
+
+# a plan records the compensation, and export uses the plan's even when the profile changed since
+write_stl("$tmp/plate.stl", frame_tris(0, 0, 20, 20, 9, 9, 11, 11, 0, 2));
+($rc, $j) = run_cli('inspect', '--stl', "$tmp/plate.stl", '--name', 'hc', '--dir', "$tmp/slices", '--created', '2026-12-26T12:00:00Z');
+is($rc, 0, 'inspect a plate with a 2 mm hole') or diag explain $j;
+($rc, $j) = run_cli('plan', '--job', "$tmp/slices/hc", '--orient', 'c0', '--supports', 'none');
+is($rc, 0, 'plan') or diag explain $j;
+my $plan = $J->decode(slurp("$tmp/slices/hc/plan.json"));
+is_deeply($plan->{hole_comp}, { mm => 0.1, max_d_mm => 10 }, 'the plan records the hole compensation');
+like(slurp("$tmp/slices/hc/report.html"), qr/Holes up to 10 mm grow by 0\.10 mm/, '... and the report says so');
+($rc, $j) = run_cli('export', '--job', "$tmp/slices/hc", '--plan-hash', $plan->{plan_hash});
+is($rc, 0, 'export') or diag explain $j;
+$rs = $J->decode(slurp("$tmp/prof/resins/default.json"));
+$rs->{families}{'elegoo-saturn-4'}{holes}{comp_mm} = 0.25;
+{ open my $h, '>:raw', "$tmp/prof/resins/default.json" or die; print $h $J->encode($rs); close $h }
+($rc, $j) = run_cli('replay', '--job', "$tmp/slices/hc");
+ok($j->{identical}, 'replay after the profile changed: identical (the plan holds the value)') or diag explain $j;
 
 done_testing;

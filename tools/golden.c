@@ -128,6 +128,7 @@ int main(int argc, char **argv) {
     ss_mesh chk; memset(&chk, 0, sizeof chk);    /* read back: the STL writer is compared too */
     if (ss_mesh_load(&chk, path, err)) { fprintf(stderr, "%s\n", err); return 1; }
     snprintf(path, sizeof path, "%s/supported.goo", argv[2]);
+    p.hole_comp_mm = 0.08; p.bottom_xy_comp_mm = 0.05;       /* both compensations on this one */
     if (ss_slice_goo(&chk, &p, path, &st, err)) { fprintf(stderr, "slice: %s\n", err); return 1; }
     fprintf(f, "supported layers %u volume %a time %a\n", st.layers, st.volume_mm3, st.print_time_s);
     free(pts); ss_mesh_free(&sup); ss_mesh_free(&chk); ss_mesh_free(&t); ss_mesh_free(&m);

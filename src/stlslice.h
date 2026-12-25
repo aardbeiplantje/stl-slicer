@@ -65,6 +65,7 @@ typedef struct {
     int    progress;                    /* print "progress: layer i/n" lines on stderr */
     int    threads;                     /* rasterizer threads (1 = in the calling thread); the output does not depend on it */
     double bottom_xy_comp_mm;           /* elephant foot: the bottom layers' solid shrinks by this much in x and y (GOO output only) */
+    double hole_comp_mm, hole_comp_max_d_mm;   /* every layer: enclosed holes up to max_d (as a circle of the same area) grow by this much in x and y (GOO output only) */
     /* cuts: cylinders removed from every layer after the mesh is rasterized
      * (drain and vent holes): 7 doubles each, axis start xyz, axis end xyz,
      * radius; plate coordinates. Not owned. */
