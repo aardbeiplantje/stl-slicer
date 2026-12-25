@@ -42,6 +42,7 @@ is $j2->{plan_hash}, $hash, 'same choices give the same plan_hash';
     my @l = do { open my $f, '<', "$T/progress.txt" or die; grep { m/^progress: / } <$f> };
     is_deeply [grep { m/orientation|verify/ } @l], ["progress: part 1/2: orientation\n", "progress: part 2/2: orientation\n", "progress: verify 1/2\n", "progress: verify 2/2\n"],
               '... the stages on stderr' or diag explain \@l;
+    ok !(grep { m/\{/ } @l), '... none has a brace (aicli reads the JSON by its braces from the same pipe)';
 }
 my $html = do { open my $f, '<:raw', "$J/report.html" or die; local $/; <$f> };
 like $html, qr/One check before printing/, 'report has the human check';
