@@ -887,9 +887,9 @@ general VLMs.
 11. **M10 – ARM (aarch64) build**: **engine checked 2026-12-25** under
     qemu-user (`tools/cross-check.sh`): the whistle, the maze, its cover and
     two generated meshes give byte-identical numbers, supported STL and `.goo`
-    on x86_64 and aarch64. Open: the Perl/XS layer and the test suite on a
-    native ARM host (the Perl side formats numbers with glibc's sprintf, which
-    rounds the same on both).
+    on x86_64 and aarch64. The Perl/XS layer on ARM is not needed (user,
+    2026-12-26): stl2goo runs in the aicli harness on x86_64; the engine check
+    stays for the C core, which must not depend on the CPU anyway (rule 3).
 12. **M11 – design proposals for own designs** (user, 2026-12-23): a model
     that was downloaded is the designer's work. The engine never changes its
     geometry; it only adds supports, a raft, and drain holes where M5 allows
