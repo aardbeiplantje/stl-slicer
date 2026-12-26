@@ -42,13 +42,22 @@ sub write_stl ($path, @tris) {
 }
 
 # run bin/stl2goo, return (exit code, decoded JSON)
+# runs the CLI; a Perl warning on its stderr fails the calling test (the tool runner shows stderr to the user)
+my $ERRN = 0;
 sub run_cli (@args) {
     my $out = '';
+    my $errf = "/tmp/stl2goo-test-$$-" . $ERRN++ . '.err';
     my $pid = open(my $fh, '-|') // die "fork: $!";
-    if (!$pid) { open STDERR, '>', '/dev/null'; exec $^X, 'bin/stl2goo', @args or exit 127 }
+    if (!$pid) { open STDERR, '>', $errf or exit 127; exec $^X, 'bin/stl2goo', @args or exit 127 }
     { local $/; $out = <$fh> }
     close $fh;
     my $code = $? >> 8;
+    if (open my $e, '<', $errf) {
+        my @w = grep { m/ at \S+ line \d+\.?$/ && !m/^stl2goo: / } <$e>;
+        close $e;
+        if (@w) { require Test::More; Test::More::fail("no Perl warnings from stl2goo @args[0]"); Test::More::diag(@w) }
+    }
+    unlink $errf;
     my $j = eval { JSON::PP->new->utf8->decode($out) };     # the CLI prints UTF-8
     return ($code, $j // { raw => $out });
 }

@@ -204,7 +204,7 @@ code{background:#eef1f4;padding:0 4px;border-radius:3px} footer{margin-top:28px;
 </style></head><body>
 CSS
     $h .= '<h1>' . esc("Print plan: $job->{name}") . "</h1>\n";
-    $h .= '<p class="meta">' . esc(sprintf('%s, resin %s, %.3f mm layers, about %.1f h.%s%s Plan %s.', $plan->{printer}, $plan->{resin}, $plan->{layer_mm}, $plan->{hours},
+    $h .= '<p class="meta">' . esc(sprintf('%s, resin %s, %.3f mm layers, about %.1f h.%s%s%s Plan %s.', $plan->{printer}, $plan->{resin}, $plan->{layer_mm}, $plan->{hours},
         ($plan->{bottom_xy_comp_mm} ? sprintf(' The bottom layers shrink by %.2f mm in x and y (elephant-foot compensation).', $plan->{bottom_xy_comp_mm}) : ''),
         ($plan->{hole_comp} ? sprintf(' Holes up to %g mm grow by %.2f mm in x and y in every layer (hole compensation: the resin closes them that much).', $plan->{hole_comp}{max_d_mm}, $plan->{hole_comp}{mm}) : ''),
         ($plan->{adaptive_lift} ? sprintf(' Adaptive lift: layers up to %.0f mm2 (cured area plus suction cups) lift up to %.1fx faster (never past the second stage\'s speed), layers from %.0f mm2 %.1fx slower and %.1f mm higher%s; the time above is without it, the .goo has the time as printed.',

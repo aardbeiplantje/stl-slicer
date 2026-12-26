@@ -178,7 +178,7 @@ is($rc, 0, 'inspect a plate with a 2 mm hole') or diag explain $j;
 is($rc, 0, 'plan') or diag explain $j;
 my $plan = $J->decode(slurp("$tmp/slices/hc/plan.json"));
 is_deeply($plan->{hole_comp}, { mm => 0.1, max_d_mm => 10 }, 'the plan records the hole compensation');
-like(slurp("$tmp/slices/hc/report.html"), qr/Holes up to 10 mm grow by 0\.10 mm/, '... and the report says so');
+like(slurp("$tmp/slices/hc/report.html"), qr/Holes up to 10 mm grow by 0\.10 mm[^<]*Plan \Q$plan->{plan_hash}\E\./, '... and the report says so, before the plan hash');
 ($rc, $j) = run_cli('export', '--job', "$tmp/slices/hc", '--plan-hash', $plan->{plan_hash});
 is($rc, 0, 'export') or diag explain $j;
 $rs = $J->decode(slurp("$tmp/prof/resins/default.json"));
