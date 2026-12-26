@@ -936,6 +936,92 @@ general VLMs.
     else 0.6 mm. Open: a `thicken` proposal for own designs (it changes fits,
     so it waits for a measured limit).
 
+13. **M12 – strength check for printed parts (idea, 2026-12-26, not started)**:
+    a tool that answers "will this printed part hold the load I designed it
+    for?" for parts made in CAD (the user's own, or a downloaded part used
+    as a functional part). It is a check, not a design tool: it reports
+    numbers and where the part is weakest; it changes nothing (rule 5), and
+    for an own design it can back an M11 proposal (`thicken`) with numbers.
+
+    **Is it possible?** Yes for a useful subset, with honest limits:
+    - *Feasible*: linear static analysis of one part under a few loads:
+      small deformation, linear elastic material, fixed faces and forces on
+      faces. That covers clips, brackets, hooks, mounts, enclosures with a
+      screw boss, and gears without impact: most functional resin prints.
+    - *Rough only*: the material. Resin datasheets give tensile strength,
+      elongation, flexural strength and modulus, which `stl2goo datasheet`
+      already reads. They are for coupons cured by the maker's method; a
+      real print depends on exposure, post-cure, age, temperature and the
+      layer direction. A factor of safety of 2–3 is needed, and the result is
+      a comparison ("this rib is 4× more stressed than the rest"), not a
+      guarantee.
+    - *Not feasible here*: fatigue, creep (resins creep under constant load:
+      a clip that holds today relaxes in weeks), impact, snap-fit dynamics,
+      contact between parts, large deflection of flexible resins (e.g. the
+      70A flexible: hyperelastic, not linear), and failure prediction to
+      better than about ±30 %. The report must say so on every run.
+
+    **How**, with what the engine already has:
+    - *Mesh*: voxels, as hollowing and chamfers already use (cell 0.2–0.5 mm,
+      within the memory budget), each solid cell an 8-node hexahedron. No
+      tetrahedral mesher and no new dependency. All elements are the same
+      cube, so one 24×24 element stiffness serves the whole part, and the
+      solve is matrix-free: conjugate gradient with a Jacobi (later
+      multigrid) preconditioner, no global matrix. A 60 mm part at 0.4 mm is
+      about 1.5 M cells and 5 M unknowns, about 10 vectors of 40 MB: 400 MB,
+      within `--mem-max`; minutes on 4 threads, M8's GPU path when there.
+    - *Determinism* (rule 3): fixed element order, each thread sums a fixed
+      range, and the partial sums are combined in a fixed order; a fixed
+      tolerance and iteration cap. Same input, same stresses.
+    - *Surfaces*: voxel steps overstate stress at sloped surfaces and sharp
+      corners. Report the stress a cell or two below the surface, and the
+      peak with a note, and compare against a refined run (half the cell) in
+      the tests: the answer must converge, or the tool says it does not.
+    - *Layer direction*: resin prints are close to isotropic, but the bond
+      between layers is weaker. The orientation is known from the plan, so
+      the stress across the layers (normal to the layer plane) is checked
+      against a lower strength (`interlayer_factor`, default 0.7 until
+      calibrated); a part under bending can then favour a different
+      orientation, an input for M3's score.
+    - *Failure criterion*: resins are brittle (elongation 5–30 %), so use
+      the maximum principal stress against tensile strength, not von Mises.
+      Use von Mises for the tough or nylon-like resins with elongation above
+      about 20 %, and say which one was used.
+
+    **Inputs** (typed arguments, checked by the engine, rule 1): the part
+    (job and part id), `fix` = face ids (flat faces from
+    `ss_mesh_flat_faces`, or a box picking the cells in it), `loads` = face
+    id or box, force in N and direction (or a pressure, or the part's own
+    weight times g for a hanging part), the resin, a safety factor. The model
+    maps the user's words ("it hangs a 2 kg bag from this hook, screwed to
+    the wall here") to these and shows its mapping; the renders mark the
+    fixed and loaded faces so the user checks them before trusting a number.
+    Every argument has a default except the load, which the user must give.
+
+    **Outputs**: peak stress and where (mm, and the face it is near), the
+    factor of safety against the resin, the largest displacement, the
+    stress across the layers, the share of cells above half the strength,
+    a render coloured by stress (`renders/strength_*.png`), all in the report
+    with the limits above. A tool `stl2goo strength --job DIR --part N
+    --fix ... --load ...` and an aicli `slice_strength` (job => 1, progress
+    lines per CG block).
+
+    **Calibration** (M7): a tensile/bending coupon row on the calibration
+    plate (bars along x and z, broken by hand or with a known weight on a
+    lever) gives the printed strength and the interlayer factor for the
+    resin as the user prints it. Without it, the datasheet values with the
+    safety factor.
+
+    **Tests**: a cantilever beam against the textbook (σ = 6FL/bh²,
+    δ = FL³/3EI, within a few % at 4 cells across the thickness), a bar in
+    tension, a plate with a hole (stress concentration about 3), convergence
+    under refinement, the same numbers with 1 and 4 threads, and on aarch64.
+
+    **Order**: after the test prints of M3–M7, since the material numbers
+    come from those, and after M8 if the solve proves too slow on the CPU.
+    First the cantilever and the plate with a hole in C with tests, then the
+    CLI, the report and the aicli tool.
+
 ## 11. Risks and mitigations
 | Risk | Mitigation |
 |---|---|
