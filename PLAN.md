@@ -421,7 +421,7 @@ Schema-constrained tool arguments: not added to rocm-inference (decided 2026-12-
 | M9 | Saturn 4 Ultra profile complete (needs an Elegoo-made `.goo`), more printers, other encoders, MCP wrapper, upload | **deferred** (user, 2026-12-27) |
 | M10 | aarch64 check of the C engine under qemu-user | done for the engine; the Perl/XS layer on ARM is not needed (stl2goo runs in aicli on x86_64) |
 | M11 | Design proposals for own designs (`design: own`, accepted by id): `vent`, `flat`, `chamfer`; open: `thicken` | done except `thicken` (waits for a measured wall) |
-| M12 | Strength check for printed parts (idea, not started) | §M12 below |
+| M12 | Strength check for printed parts, `stl-strength` (core built, the rest open) | §M12 below |
 
 ### M11 rules (for own designs only)
 A downloaded model keeps its geometry (hard rule 5). For a part with
@@ -430,7 +430,19 @@ chamfer instead of an overhang, thicker walls where the resin's limit needs it.
 Each proposal names its reason and numbers, and is applied only when the user
 accepts it by id (a typed `accept`, recorded in `job.json`).
 
-### M12: strength check, `stl-strength` (planned)
+### M12: strength check, `stl-strength` (in progress)
+
+**Core built (2026-12-27)**: `src/strength.c` (solver: 8-node hexahedra on a voxel
+grid, 2×2×2 Gauss, matrix-free Jacobi-preconditioned CG, stresses at element
+centres), `tools/strength_test.c` and `t/20_strength.t` (15 checks). Measured:
+the bar in tension is exact (stress error 2e-11); the cantilever tip deflection is
+0.965 of beam theory at 40×4×4 and 0.991 at 80×8×8, and the root stress a quarter
+along reads 0.967 and 0.991; the plate with a hole peaks at 2.5× the net section
+at 80 cells (textbook about 2.7 for this size; the voxel hole reads a half cell in,
+so it is low). **Not built**: voxelising a mesh, the CLI `stl-strength`, the report,
+the aicli tool, threads, and a faster element product (the naive 24×24 product
+per element limits the solve to some 10⁵ cells for now; a 1.5 M-cell part needs
+the symmetric or stencil form first).
 A tool that answers "will this printed part hold the load I designed it for?"
 for CAD parts. It is a check, not a design tool: numbers and where the part is
 weakest. It changes nothing; for an own design it can back a `thicken` proposal.
