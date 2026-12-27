@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "../src/strength.h"
+#include "../src/internal.h"
 
 static int n_total = 0, n_fail = 0;
 static void check(int pass, const char *name)
@@ -32,7 +33,7 @@ static double cant_ratio_tip(int nL, int nb, int nt, double h, double *root_rati
     ss_material m = { E, 0.3 };
     ss_strength_result r;
     char err[SS_ERRLEN];
-    if (ss_strength_solve(&v, &m, &fix, 1, &ld, 1, 0, &r, err) != 0) { printf("# %s\n", err); return NAN; }
+    if (ss_strength_solve(&v, &m, &fix, 1, &ld, 1, NULL, &r, err) != 0) { printf("# %s\n", err); return NAN; }
     double I = b * t * t * t / 12.0;
     double sum = 0.0;
     int cnt = 0;
@@ -70,7 +71,10 @@ int main(void)
         ss_material m = { E, 0.3 };
         ss_strength_result r;
         char err[SS_ERRLEN];
-        int rc = ss_strength_solve(&v, &m, fix, 3, &ld, 1, 0, &r, err);
+        ss_strength_opts tight;
+        ss_strength_opts_default(&tight);
+        tight.tol = 1e-12;
+        int rc = ss_strength_solve(&v, &m, fix, 3, &ld, 1, &tight, &r, err);
         double sig = F / (nb * h * nt * h), exact_tip = sig / E * nL * h;
         double worst = 0.0;
         for (size_t c = 0; c < (size_t)nL * nb * nt; c++) {
@@ -112,7 +116,7 @@ int main(void)
         ss_material m = { 2000, 0.3 };
         ss_strength_result r;
         char err[SS_ERRLEN];
-        int rc = ss_strength_solve(&v, &m, &fix, 1, &ld, 1, 0, &r, err);
+        int rc = ss_strength_solve(&v, &m, &fix, 1, &ld, 1, NULL, &r, err);
         double D = 2 * R, net = 1000.0 / ((N - D) * 1.0), peak = 0.0;
         for (size_t c = 0; c < (size_t)N * N; c++) if (v.solid[c] && r.s1[c] > peak) peak = r.s1[c];
         double kt = peak / net;
@@ -129,8 +133,8 @@ int main(void)
         ss_material m = { 2000, 0.35 };
         ss_strength_result a, b;
         char err[SS_ERRLEN];
-        int ra = ss_strength_solve(&v, &m, &fix, 1, &ld, 1, 0, &a, err);
-        int rb = ss_strength_solve(&v, &m, &fix, 1, &ld, 1, 0, &b, err);
+        int ra = ss_strength_solve(&v, &m, &fix, 1, &ld, 1, NULL, &a, err);
+        int rb = ss_strength_solve(&v, &m, &fix, 1, &ld, 1, NULL, &b, err);
         int same = ra == 0 && rb == 0 && memcmp(a.u, b.u, sizeof(double) * 3 * 11 * 4 * 4) == 0
                    && memcmp(a.s1, b.s1, sizeof(double) * 10 * 3 * 3) == 0;
         check(same, "determinism: two solves give identical bits");
@@ -144,33 +148,36 @@ int main(void)
         char err[SS_ERRLEN];
         ss_material m = { 2000, 0.3 };
         ss_strength_result r;
+        ss_strength_opts cap;
+        ss_strength_opts_default(&cap);
+        cap.mem_max = 1024;
         ss_box fix = { { 0, 0, 0 }, { 0, 2, 2 }, 7, { 0, 0, 0 } };
         ss_box ld = { { 4, 0, 0 }, { 4, 2, 2 }, 0, { 0, 0, -1 } };
 
         ss_vox empty = grid(4, 2, 2, 1.0);
         memset(empty.solid, 0, 16);
-        check(ss_strength_solve(&empty, &m, &fix, 1, &ld, 1, 0, &r, err) != 0 && strstr(err, "no solid"),
+        check(ss_strength_solve(&empty, &m, &fix, 1, &ld, 1, NULL, &r, err) != 0 && strstr(err, "no solid"),
               "refuses a grid with no solid cell");
         free(empty.solid);
 
         ss_vox v = grid(4, 2, 2, 1.0);
         /* the x=0 layer of cells is void, so the fix box (x=0) touches no solid */
         for (int z = 0; z < 2; z++) for (int y = 0; y < 2; y++) v.solid[0 + 4 * (y + 2 * z)] = 0;
-        check(ss_strength_solve(&v, &m, &fix, 1, &ld, 1, 0, &r, err) != 0 && strstr(err, "nothing is fixed"),
+        check(ss_strength_solve(&v, &m, &fix, 1, &ld, 1, NULL, &r, err) != 0 && strstr(err, "nothing is fixed"),
               "refuses a fix box that touches no solid");
         free(v.solid);
 
         ss_vox w = grid(4, 2, 2, 1.0);
         ss_box none = { { 4, 0, 0 }, { 4, 2, 2 }, 0, { 0, 0, 0 } };
-        check(ss_strength_solve(&w, &m, &fix, 1, &none, 1, 0, &r, err) != 0 && strstr(err, "no load"),
+        check(ss_strength_solve(&w, &m, &fix, 1, &none, 1, NULL, &r, err) != 0 && strstr(err, "no load"),
               "refuses zero force");
-        check(ss_strength_solve(&w, &m, &fix, 1, &ld, 1, 1024, &r, err) != 0 && strstr(err, "memory cap"),
+        check(ss_strength_solve(&w, &m, &fix, 1, &ld, 1, &cap, &r, err) != 0 && strstr(err, "memory cap"),
               "refuses a grid over the memory cap");
         ss_box bad = { { 0, 0, 0 }, { 9, 2, 2 }, 7, { 0, 0, 0 } };
-        check(ss_strength_solve(&w, &m, &bad, 1, &ld, 1, 0, &r, err) != 0 && strstr(err, "outside"),
+        check(ss_strength_solve(&w, &m, &bad, 1, &ld, 1, NULL, &r, err) != 0 && strstr(err, "outside"),
               "refuses a box outside the grid");
         ss_material nu = { 2000, 0.5 };
-        check(ss_strength_solve(&w, &nu, &fix, 1, &ld, 1, 0, &r, err) != 0 && strstr(err, "nu"),
+        check(ss_strength_solve(&w, &nu, &fix, 1, &ld, 1, NULL, &r, err) != 0 && strstr(err, "nu"),
               "refuses nu of 0.5 or more");
         free(w.solid);
     }
@@ -188,7 +195,7 @@ int main(void)
         ss_material m = { E, 0.3 };
         ss_strength_result r;
         char err[SS_ERRLEN];
-        int rc = ss_strength_solve(&v, &m, &fix, 1, &ld, 1, 0, &r, err);
+        int rc = ss_strength_solve(&v, &m, &fix, 1, &ld, 1, NULL, &r, err);
         size_t w = nt, hh = nL;                          /* plane y = 2 */
         uint8_t *img = calloc(w * hh * 3, 1);
         int rr = rc == 0 && ss_strength_render_plane(&v, &r, 1, 2, SS_RENDER_S1, 0, img, w, hh, err) == 0;
@@ -203,6 +210,89 @@ int main(void)
               "render: refuses an image of the wrong size");
         free(img);
         ss_strength_result_free(&r);
+        free(v.solid);
+    }
+
+    /* 7. the Hadamard element product equals the dense 24x24 product (fixed pseudo-random input) */
+    {
+        const double nus[3] = { 0.0, 0.3, 0.45 };
+        const char *names[3] = { "element: Hadamard product equals the dense product (nu 0)",
+                                 "element: Hadamard product equals the dense product (nu 0.3)",
+                                 "element: Hadamard product equals the dense product (nu 0.45)" };
+        for (int i = 0; i < 3; i++) {
+            double u[24], yf[24], yd[24], scale = 0.0, diff = 0.0;
+            uint64_t s = 0x9E3779B97F4A7C15ull + (uint64_t)i;
+            for (int k = 0; k < 24; k++) {
+                s ^= s << 13; s ^= s >> 7; s ^= s << 17;
+                u[k] = (double)(s >> 11) / 9007199254740992.0 * 2.0 - 1.0;
+            }
+            char err[SS_ERRLEN];
+            int rc = ss_strength_test_elem(nus[i], u, yf, yd, err);
+            for (int k = 0; k < 24; k++) {
+                if (fabs(yd[k]) > scale) scale = fabs(yd[k]);
+                if (fabs(yf[k] - yd[k]) > diff) diff = fabs(yf[k] - yd[k]);
+            }
+            check(rc == 0 && scale > 0.0 && diff <= 1e-12 * scale, names[i]);
+        }
+    }
+
+    /* 8. threads 1, 2, 3, 4 and 7 give the same bits, on a grid with void cells */
+    {
+        int nx = 9, ny = 6, nz = 5;
+        double h = 0.7;
+        ss_vox v = grid(nx, ny, nz, h);
+        for (int z = 0; z < nz; z++)
+        for (int y = 0; y < ny; y++)
+        for (int x = 2; x <= nx - 2; x++)
+            if ((x + 2 * y + 3 * z) % 5 == 0) v.solid[x + (size_t)nx * (y + (size_t)ny * z)] = 0;
+        ss_box fix = { { 0, 0, 0 }, { 0, ny, nz }, 7, { 0, 0, 0 } };
+        ss_box ld = { { nx, 0, 0 }, { nx, ny, nz }, 0, { 0.5, 0, -1 } };
+        ss_material m = { 2000, 0.3 };
+        int T[5] = { 1, 2, 3, 4, 7 };
+        ss_strength_result R[5];
+        int ok = 1;
+        for (int i = 0; i < 5; i++) {
+            ss_strength_opts o;
+        ss_strength_opts_default(&o);
+            o.threads = T[i];
+            char err[SS_ERRLEN];
+            if (ss_strength_solve(&v, &m, &fix, 1, &ld, 1, &o, &R[i], err) != 0) { printf("# %s\n", err); ok = 0; R[i].u = NULL; }
+        }
+        size_t nn = (size_t)(nx + 1) * (ny + 1) * (nz + 1), nc = (size_t)nx * ny * nz;
+        for (int i = 1; i < 5 && ok; i++)
+            if (memcmp(R[0].u, R[i].u, sizeof(double) * 3 * nn) != 0 || memcmp(R[0].vm, R[i].vm, sizeof(double) * nc) != 0 ||
+                memcmp(R[0].s1, R[i].s1, sizeof(double) * nc) != 0 || R[0].iters != R[i].iters)
+                ok = 0;
+        check(ok && R[0].vmmax > 0.0, "threads 1, 2, 3, 4 and 7 give identical u, vm, s1 and iterations");
+        for (int i = 0; i < 5; i++) if (R[i].u) ss_strength_result_free(&R[i]);
+        free(v.solid);
+    }
+
+    /* 9. bad options are refused */
+    {
+        char err[SS_ERRLEN];
+        ss_material m = { 2000, 0.3 };
+        ss_vox v = grid(4, 2, 2, 1.0);
+        ss_box fix = { { 0, 0, 0 }, { 0, 2, 2 }, 7, { 0, 0, 0 } };
+        ss_box ld = { { 4, 0, 0 }, { 4, 2, 2 }, 0, { 0, 0, -1 } };
+        ss_strength_result r;
+        ss_strength_opts o;
+        ss_strength_opts_default(&o);
+        int bad_threads = 1;
+        o.threads = 0;
+        bad_threads = bad_threads && ss_strength_solve(&v, &m, &fix, 1, &ld, 1, &o, &r, err) != 0 && strstr(err, "threads");
+        o.threads = SS_MAX_THREADS + 1;
+        bad_threads = bad_threads && ss_strength_solve(&v, &m, &fix, 1, &ld, 1, &o, &r, err) != 0 && strstr(err, "threads");
+        check(bad_threads, "refuses threads outside 1..SS_MAX_THREADS");
+        ss_strength_opts_default(&o);
+        int bad_tol = 1;
+        o.tol = 0.0;
+        bad_tol = bad_tol && ss_strength_solve(&v, &m, &fix, 1, &ld, 1, &o, &r, err) != 0 && strstr(err, "tol");
+        o.tol = 0.02;
+        bad_tol = bad_tol && ss_strength_solve(&v, &m, &fix, 1, &ld, 1, &o, &r, err) != 0 && strstr(err, "tol");
+        o.tol = NAN;
+        bad_tol = bad_tol && ss_strength_solve(&v, &m, &fix, 1, &ld, 1, &o, &r, err) != 0 && strstr(err, "tol");
+        check(bad_tol, "refuses tol outside (0, 1e-2]");
         free(v.solid);
     }
 

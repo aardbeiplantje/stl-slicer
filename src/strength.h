@@ -1,8 +1,9 @@
 /* stl-strength core (PLAN M12): linear static stress of a voxel solid.
  * 8-node hexahedra on a grid of equal cubes, full 2x2x2 Gauss integration,
- * matrix-free preconditioned conjugate gradients (Jacobi), fixed order so the
- * numbers do not depend on anything but the input. Units: mm, N, MPa.
- * No global state. The caller owns every buffer. */
+ * matrix-free preconditioned conjugate gradients (Jacobi). The element product
+ * is done in Hadamard form (see strength.c). Threads split the work by z planes
+ * but every sum runs in a fixed order, so the bits do not depend on the thread
+ * count. Units: mm, N, MPa. No global state. The caller owns every buffer. */
 #ifndef SS_STRENGTH_H
 #define SS_STRENGTH_H
 
@@ -31,6 +32,18 @@ typedef struct {
     double f[3];        /* load: total force, N, spread over the box's solid nodes */
 } ss_box;
 
+/* solver options. threads 1..SS_MAX_THREADS (internal.h), tol in (0, 1e-2] (relative residual),
+ * max_iter >= 1, mem_max bytes (0 = no cap). */
+typedef struct {
+    int threads;
+    double tol;
+    int max_iter;
+    size_t mem_max;
+} ss_strength_opts;
+
+/* threads 4, tol 1e-8, max_iter 20000, mem_max 0 */
+void ss_strength_opts_default(ss_strength_opts *o);
+
 typedef struct {
     double *u;          /* 3 per node: displacement, mm (node = x + (nx+1)*(y + (ny+1)*z)) */
     double *vm;         /* per cell: von Mises stress, MPa (0 for void) */
@@ -42,20 +55,25 @@ typedef struct {
     double rel_res;     /* final relative residual */
 } ss_strength_result;
 
-#define SS_STRENGTH_MAX_ITER 200000
-#define SS_STRENGTH_TOL 1e-10
-
-/* bytes the solve needs for this grid (nodes, cells, vectors); for --mem-max */
+/* upper bound, in bytes, of what ss_strength_solve allocates for this grid (every heap array it
+ * holds at once, result arrays included; the caller's solid array is not counted). SIZE_MAX when
+ * the grid is too large to represent. */
 size_t ss_strength_bytes(const ss_vox *v);
 
-/* solve: fixes and loads are boxes of nodes. Returns 0, or -1 with err set
- * (no solid cell, nothing fixed, a bad box, the memory cap, no convergence). */
+/* solve: fixes and loads are boxes of nodes. opts NULL means the defaults. Returns 0, or -1 with
+ * err set (a bad option, no solid cell, nothing fixed, a bad box, the memory cap, no convergence,
+ * a thread failure). */
 int ss_strength_solve(const ss_vox *v, const ss_material *m,
                       const ss_box *fix, size_t nfix,
                       const ss_box *load, size_t nload,
-                      size_t mem_max, ss_strength_result *out, char *err);
+                      const ss_strength_opts *opts, ss_strength_result *out, char *err);
 
 void ss_strength_result_free(ss_strength_result *r);
+
+/* test only: the fast element product (Hadamard form) and the dense 24x24 product K*u of the unit
+ * cube (E = 1, h = 1) for one nu. u and the outputs hold 24 values in local order (corner a,
+ * component k) at index 3a+k. Returns 0, or -1 with err set. */
+int ss_strength_test_elem(double nu, const double u[24], double y_fast[24], double y_dense[24], char *err);
 
 /* colour render of one cutting plane: the plane perpendicular to axis (0 x, 1 y, 2 z) at cell index.
  * Image x runs along the first remaining axis (x, y or z order), image y runs up from the second.

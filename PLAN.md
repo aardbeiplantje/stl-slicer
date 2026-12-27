@@ -434,17 +434,22 @@ accepts it by id (a typed `accept`, recorded in `job.json`).
 
 **Core built (2026-12-27)**: `src/strength.c` (solver: 8-node hexahedra on a voxel
 grid, 2×2×2 Gauss, matrix-free Jacobi-preconditioned CG, stresses at element
-centres), `tools/strength_test.c` and `t/20_strength.t` (19 checks). Measured:
-the bar in tension is exact (stress error 2e-11); the cantilever tip deflection is
-0.965 of beam theory at 40×4×4 and 0.991 at 80×8×8, and the root stress a quarter
-along reads 0.967 and 0.991; the plate with a hole peaks at 2.5× the net section
-at 80 cells (textbook about 2.7 for this size; the voxel hole reads a half cell in,
-so it is low). The colour render of one cutting plane (blue at 0, green at half the
+centres; the element product is in Hadamard form, eight 3×3 blocks; threads split
+the work by z planes with identical bits for any thread count),
+`tools/strength_test.c` and `t/20_strength.t` (25 checks). Measured: the bar in
+tension is exact (stress error 2e-11); the cantilever tip reads 1.026 of beam theory
+for a 300×70×70 beam at h 0.2 (1.47 M cells, 4 threads, tol 1e-8: 134 s, 1497
+iterations, 216 MB peak); the same beam at h 2.0, 1.0 and 0.5 reads 1.011, 1.022 and
+1.025, so it converges (shear adds to pure bending in a stocky beam). One CG
+iteration on a 60³ cube takes 0.055 s before the Hadamard form and 0.031 s after on
+one thread, and 0.018 s on four. The 40×4×4 and 80×8×8 tip readings (0.965, 0.991)
+and the plate with a hole (peak 2.5× the net section at 80 cells; a voxel hole reads
+low) stand. The colour render of one cutting plane (blue at 0, green at half the
 maximum, red at the maximum; void white) is built as `ss_strength_render_plane`; the PNG
 file comes from the Perl writer with the CLI. **Not built**: voxelising a mesh, the CLI
-`stl-strength`, the report, the aicli tool, threads, and a faster element product (the naive 24×24 product
-per element limits the solve to some 10⁵ cells for now; a 1.5 M-cell part needs
-the symmetric or stencil form first).
+`stl-strength`, the report, the aicli tool. **Open**: a better preconditioner
+(multigrid) to cut the iterations; the aarch64 comparison (strength is not in
+`tools/golden.c`).
 A tool that answers "will this printed part hold the load I designed it for?"
 for CAD parts. It is a check, not a design tool: numbers and where the part is
 weakest. It changes nothing; for an own design it can back a `thicken` proposal.
@@ -468,7 +473,7 @@ golden tests and `.goo` bytes are unaffected.
   prediction better than about ±30 %. Every report says so.
 - **How**: voxels (0.2–0.5 mm) as 8-node hexahedra, one element stiffness for all
   cells, matrix-free conjugate gradient with a Jacobi preconditioner. A 60 mm part
-  at 0.4 mm is about 1.5 M cells and 400 MB. Deterministic sums (fixed order,
+  at 0.4 mm is about 1.5 M cells; measured: 216 MB peak for 1.47 M cells (300×70×70 at 0.2 mm). Deterministic sums (fixed order,
   fixed tolerance, fixed iteration cap). Stresses near sloped surfaces are read a
   cell or two inside; convergence is checked against a half-cell run.
 - **Layer direction**: the bond between layers is weaker; the stress normal to

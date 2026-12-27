@@ -4,26 +4,79 @@
  * Stiffness Ke = E * h * K1(nu), where K1 is the unit cube at E = 1 (for a cube,
  * B scales with 1/h and the volume with h^3). K1 is integrated with 2x2x2 Gauss
  * points in a fixed order. Strains and stresses are read at the element centre.
- * The solve is matrix-free: a loop over the solid cells in index order, then
- * preconditioned conjugate gradients with the Jacobi (diagonal) preconditioner.
- * Everything runs in one thread, so the result is the same run to run. */
+ *
+ * Element product, Hadamard form. Let H be the 8-point Walsh-Hadamard matrix
+ * (H[m][a] = (-1)^popcount(m & a)) applied to each displacement component. With
+ * M = H K H / 64 (K the 24x24 unit stiffness, dofs in corner-major order), the
+ * product K u equals H (M (H u)). By the reflection symmetry of the cube, M
+ * couples transformed mode (c, m) only to modes (c', m') with m ^ (1<<c) equal
+ * to m' ^ (1<<c'): eight independent 3x3 blocks. build_blocks() takes M from the
+ * numerical K (K stays the source of truth) and checks that everything outside
+ * the blocks is below 1e-12 of the largest entry.
+ *
+ * Solve: matrix-free preconditioned conjugate gradients (Jacobi). The solid
+ * cells are listed once, grouped by z layer, so the product has no division and
+ * skips void cells. Threads (pthread, created once per solve) take contiguous
+ * blocks of z layers and z node planes. Cell layers of one parity share no
+ * nodes, so the even layers run, a barrier, then the odd layers; each layer is
+ * done by one thread in index order. Every dot product is one partial sum per z
+ * node plane, added in plane order by every thread. So the bits do not depend
+ * on the thread count. If a thread cannot be created, the solve runs with fewer. A failing
+ * mutex or condition call inside the barrier is reported as an error, but the threads
+ * already waiting on it cannot be released: such a failure can hang the solve. These calls
+ * do not fail on a live object, so this is a known, unhandled case. */
+#include <errno.h>
+#include <limits.h>
 #include <math.h>
+#include <pthread.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "internal.h"
 #include "strength.h"
 
 #define NODES_PER_EL 8
 #define DOFS_PER_EL 24
+#define BLOCKS 8
+#define BLOCK_TOL 1e-12
 
-static size_t ncells_of(const ss_vox *v) { return (size_t)v->nx * (size_t)v->ny * (size_t)v->nz; }
-static size_t nnodes_of(const ss_vox *v) { return (size_t)(v->nx + 1) * (size_t)(v->ny + 1) * (size_t)(v->nz + 1); }
+void ss_strength_opts_default(ss_strength_opts *o)
+{
+    o->threads = 4;
+    o->tol = 1e-8;
+    o->max_iter = 20000;
+    o->mem_max = 0;
+}
+
+/* grid sizes with overflow checks; 0 on success */
+static int sizes(const ss_vox *v, size_t *nn, size_t *nc, size_t *sz)
+{
+    if (v->nx < 1 || v->ny < 1 || v->nz < 1) return -1;
+    size_t a = (size_t)v->nx + 1, b = (size_t)v->ny + 1, c = (size_t)v->nz + 1;
+    if (a > SIZE_MAX / b) return -1;
+    *sz = a * b;
+    if (*sz > SIZE_MAX / c) return -1;
+    *nn = *sz * c;
+    if (*nn > UINT32_MAX) return -1;     /* cell lists hold 32-bit node indices */
+    size_t t = (size_t)v->nx * (size_t)v->ny;
+    if ((size_t)v->nx > SIZE_MAX / (size_t)v->ny || t > SIZE_MAX / (size_t)v->nz) return -1;
+    *nc = t * (size_t)v->nz;
+    return 0;
+}
 
 size_t ss_strength_bytes(const ss_vox *v)
 {
-    size_t nn = nnodes_of(v), nc = ncells_of(v);
-    /* u, b, diag, x, r, z, p, Ap as doubles per dof; cons flags; per-cell vm, s1 and solid */
-    return nn * 3 * sizeof(double) * 8 + nn * 3 + nc * (2 * sizeof(double) + 1);
+    size_t nn, nc, sz;
+    if (!v || sizes(v, &nn, &nc, &sz) != 0) return SIZE_MAX;
+    size_t np = (size_t)v->nz + 1;
+    /* per node: x r p Ap invd (3 doubles each), cons (3 bytes), wcnt (1 byte);
+     * per solid cell (bounded by all cells): cell list (uint32), vm, s1;
+     * per node plane: layer offsets and three partial-sum arrays; per thread: its state */
+    return nn * (15 * sizeof(double) + 4)
+         + nc * (sizeof(uint32_t) + 2 * sizeof(double))
+         + np * (sizeof(size_t) + 3 * sizeof(double))
+         + (size_t)SS_MAX_THREADS * 128;
 }
 
 /* K1: the unit cube at E = 1, nu given. Voigt order xx yy zz yz xz xy (engineering shear). */
@@ -80,6 +133,120 @@ static void unit_stiffness(double nu, double K[DOFS_PER_EL][DOFS_PER_EL])
     }
 }
 
+/* in-place unnormalised Walsh-Hadamard transform of 8 values, natural order:
+ * out[m] = sum_a (-1)^popcount(m & a) in[a] */
+static void wht8(double *f)
+{
+    for (int h = 1; h < 8; h <<= 1)
+        for (int i = 0; i < 8; i += 2 * h)
+            for (int j = i; j < i + h; j++) {
+                double a = f[j], b = f[j + h];
+                f[j] = a + b;
+                f[j + h] = a - b;
+            }
+}
+
+/* transformed index of (component c, mode m) is 3m + c; block s holds the modes
+ * m_c = s ^ (1<<c), so its three indices are 3(s^(1<<c)) + c */
+static void block_ids(int s, int id[3])
+{
+    id[0] = 3 * (s ^ 1) + 0;
+    id[1] = 3 * (s ^ 2) + 1;
+    id[2] = 3 * (s ^ 4) + 2;
+}
+
+static int in_block(int t, int t2)
+{
+    return ((t / 3) ^ (1 << (t % 3))) == ((t2 / 3) ^ (1 << (t2 % 3)));
+}
+
+/* Bs[s][3c + c'] = scale * M[id_s[c]][id_s[c']], M = H K H / 64. 0, or -1 if the blocks do not hold. */
+static int build_blocks(const double K[DOFS_PER_EL][DOFS_PER_EL], double scale, double Bs[BLOCKS][9], char *err)
+{
+    double H[DOFS_PER_EL][DOFS_PER_EL], KH[DOFS_PER_EL][DOFS_PER_EL], M[DOFS_PER_EL][DOFS_PER_EL];
+    for (int t = 0; t < DOFS_PER_EL; t++)
+        for (int p = 0; p < DOFS_PER_EL; p++) {
+            int ct = t % 3, cp = p % 3, m = t / 3, a = p / 3;
+            int v = m & a;
+            v ^= v >> 2;
+            v ^= v >> 1;
+            H[t][p] = (ct == cp) ? ((v & 1) ? -1.0 : 1.0) : 0.0;
+        }
+    for (int t = 0; t < DOFS_PER_EL; t++)
+        for (int q = 0; q < DOFS_PER_EL; q++) {
+            double s = 0.0;
+            for (int p = 0; p < DOFS_PER_EL; p++) s += H[t][p] * K[p][q];
+            KH[t][q] = s;
+        }
+    double maxall = 0.0, maxout = 0.0;
+    for (int t = 0; t < DOFS_PER_EL; t++)
+        for (int t2 = 0; t2 < DOFS_PER_EL; t2++) {
+            double s = 0.0;
+            for (int q = 0; q < DOFS_PER_EL; q++) s += KH[t][q] * H[q][t2];
+            M[t][t2] = s / 64.0;
+            double aa = fabs(M[t][t2]);
+            if (aa > maxall) maxall = aa;
+            if (!in_block(t, t2) && aa > maxout) maxout = aa;
+        }
+    if (!(maxout <= BLOCK_TOL * maxall)) {
+        snprintf(err, SS_ERRLEN, "element: the Hadamard blocks do not hold (%g outside against %g)", maxout, maxall);
+        return -1;
+    }
+    for (int s = 0; s < BLOCKS; s++) {
+        int id[3];
+        block_ids(s, id);
+        for (int c = 0; c < 3; c++)
+            for (int c2 = 0; c2 < 3; c2++) Bs[s][3 * c + c2] = scale * M[id[c]][id[c2]];
+    }
+    return 0;
+}
+
+/* ye = K ue (with the scale in Bs): forward transform, eight 3x3 blocks, backward transform */
+static void elem_product(const double Bs[BLOCKS][9], const double ue[DOFS_PER_EL], double ye[DOFS_PER_EL])
+{
+    double uh[DOFS_PER_EL], yh[DOFS_PER_EL];
+    for (int c = 0; c < 3; c++) {
+        double f[8];
+        for (int a = 0; a < 8; a++) f[a] = ue[3 * a + c];
+        wht8(f);
+        for (int m = 0; m < 8; m++) uh[3 * m + c] = f[m];
+    }
+    for (int s = 0; s < BLOCKS; s++) {
+        int id[3];
+        block_ids(s, id);
+        const double *B = Bs[s];
+        double i0 = uh[id[0]], i1 = uh[id[1]], i2 = uh[id[2]];
+        yh[id[0]] = B[0] * i0 + B[1] * i1 + B[2] * i2;
+        yh[id[1]] = B[3] * i0 + B[4] * i1 + B[5] * i2;
+        yh[id[2]] = B[6] * i0 + B[7] * i1 + B[8] * i2;
+    }
+    for (int c = 0; c < 3; c++) {
+        double f[8];
+        for (int m = 0; m < 8; m++) f[m] = yh[3 * m + c];
+        wht8(f);
+        for (int a = 0; a < 8; a++) ye[3 * a + c] = f[a];
+    }
+}
+
+int ss_strength_test_elem(double nu, const double u[DOFS_PER_EL], double yf[DOFS_PER_EL],
+                          double yd[DOFS_PER_EL], char *err)
+{
+    if (!(nu >= 0.0) || !(nu < 0.5)) {
+        snprintf(err, SS_ERRLEN, "element: nu must be 0 <= nu < 0.5");
+        return -1;
+    }
+    double K[DOFS_PER_EL][DOFS_PER_EL], Bs[BLOCKS][9];
+    unit_stiffness(nu, K);
+    if (build_blocks(K, 1.0, Bs, err) != 0) return -1;
+    elem_product(Bs, u, yf);
+    for (int p = 0; p < DOFS_PER_EL; p++) {
+        double s = 0.0;
+        for (int q = 0; q < DOFS_PER_EL; q++) s += K[p][q] * u[q];
+        yd[p] = s;
+    }
+    return 0;
+}
+
 /* largest principal stress of the symmetric tensor (closed form, fixed order) */
 static double max_principal(double sxx, double syy, double szz, double txy, double txz, double tyz)
 {
@@ -112,16 +279,6 @@ static double von_mises(double sxx, double syy, double szz, double txy, double t
     return sqrt(v);
 }
 
-/* the solver state, all sized once */
-typedef struct {
-    const ss_vox *v;
-    size_t nn, nc;
-    double K[DOFS_PER_EL][DOFS_PER_EL];   /* unit stiffness, scaled by E*h at use */
-    double scale;
-    uint8_t *cons;      /* per dof: 1 = fixed (or in no solid cell) */
-    uint8_t *used;      /* per node: 1 = in a solid cell */
-} ctx_t;
-
 /* node index of corner a of cell (x, y, z) */
 static size_t corner_node(const ss_vox *v, int x, int y, int z, int a)
 {
@@ -136,236 +293,197 @@ static void cell_xyz(const ss_vox *v, size_t c, int *x, int *y, int *z)
     *z = (int)(c / ((size_t)v->nx * (size_t)v->ny));
 }
 
-/* y = A x for free dofs (x is zero on constrained dofs; y is zero there too) */
-static void apply_A(const ctx_t *s, const double *x, double *y)
+/* ---- threads: a barrier with a start gate, all built on one mutex and condition ---- */
+
+typedef struct {
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+    int n;              /* threads taking part */
+    int waiting;
+    unsigned long gen;
+    int go;             /* workers may start */
+} bar_t;
+
+static int bar_wait(bar_t *b)
 {
-    const ss_vox *v = s->v;
-    memset(y, 0, sizeof(double) * 3 * s->nn);
-    for (size_t c = 0; c < s->nc; c++) {
-        if (!v->solid[c]) continue;
-        int cx, cy, cz;
-        cell_xyz(v, c, &cx, &cy, &cz);
-        double ue[DOFS_PER_EL], ye[DOFS_PER_EL];
-        size_t nd[NODES_PER_EL];
-        for (int a = 0; a < NODES_PER_EL; a++) {
-            nd[a] = corner_node(v, cx, cy, cz, a);
-            for (int k = 0; k < 3; k++) ue[3 * a + k] = x[3 * nd[a] + k];
-        }
-        for (int p = 0; p < DOFS_PER_EL; p++) {
-            double t = 0.0;
-            for (int q = 0; q < DOFS_PER_EL; q++) t += s->K[p][q] * ue[q];
-            ye[p] = t * s->scale;
-        }
-        for (int a = 0; a < NODES_PER_EL; a++)
-            for (int k = 0; k < 3; k++) y[3 * nd[a] + k] += ye[3 * a + k];
+    if (pthread_mutex_lock(&b->mu) != 0) return -1;
+    int rc = 0;
+    unsigned long g = b->gen;
+    if (++b->waiting == b->n) {
+        b->waiting = 0;
+        b->gen++;
+        if (pthread_cond_broadcast(&b->cv) != 0) rc = -1;
+    } else {
+        while (g == b->gen)
+            if (pthread_cond_wait(&b->cv, &b->mu) != 0) { rc = -1; break; }
     }
-    for (size_t d = 0; d < 3 * s->nn; d++)
-        if (s->cons[d]) y[d] = 0.0;
+    if (pthread_mutex_unlock(&b->mu) != 0) rc = -1;
+    return rc;
 }
 
-static double dot(const double *a, const double *b, size_t n)
+static int bar_open(bar_t *b)
+{
+    if (pthread_mutex_lock(&b->mu) != 0) return -1;
+    b->go = 1;
+    int rc = pthread_cond_broadcast(&b->cv) != 0 ? -1 : 0;
+    if (pthread_mutex_unlock(&b->mu) != 0) rc = -1;
+    return rc;
+}
+
+static int bar_go_wait(bar_t *b)
+{
+    if (pthread_mutex_lock(&b->mu) != 0) return -1;
+    int rc = 0;
+    while (!b->go)
+        if (pthread_cond_wait(&b->cv, &b->mu) != 0) { rc = -1; break; }
+    if (pthread_mutex_unlock(&b->mu) != 0) rc = -1;
+    return rc;
+}
+
+/* ---- the solver state, sized once ---- */
+
+typedef struct shared shared_t;
+
+typedef struct {
+    shared_t *sh;
+    int tid;
+    int rc;             /* 0, or -1 when a barrier failed */
+    int code;           /* 1 converged, 2 no convergence, 3 breakdown (same in every thread) */
+    int it;
+    double rel;
+    double pap;
+    double umax, vmmax, s1max;
+    pthread_t th;
+} wk_t;
+
+struct shared {
+    const ss_vox *v;
+    size_t nn, sz, np;          /* nodes, nodes per z plane, z node planes (= nz + 1) */
+    uint32_t *cells;            /* first node of each solid cell, grouped by z layer */
+    size_t *lstart;             /* np entries: cells of layer z are cells[lstart[z] .. lstart[z+1]) */
+    size_t off[NODES_PER_EL];   /* corner offsets from the first node of a cell */
+    double Bs[BLOCKS][9];
+    double D1[6][6];            /* stress from strain, per unit E */
+    double E;
+    uint8_t *cons;              /* per dof: 1 = fixed (or in no solid cell) */
+    uint8_t *wcnt;              /* per node: solid cells touching it */
+    double *invd;               /* per dof: 1 / diagonal (1 for fixed dofs) */
+    double *x, *r, *p, *Ap;     /* x is the answer */
+    double *pa, *pb, *pc;       /* per node plane: p.Ap, r.r, r.z partial sums */
+    double *vm, *s1;
+    double bnorm, rz0, tol;
+    int max_iter;
+    int nth;
+    bar_t bar;
+};
+
+#define BAR() do { if (bar_wait(&sh->bar) != 0) return -1; } while (0)
+
+static double plane_sum(const double *part, size_t np)
 {
     double s = 0.0;
-    for (size_t i = 0; i < n; i++) s += a[i] * b[i];
+    for (size_t k = 0; k < np; k++) s += part[k];
     return s;
 }
 
-static int box_ok(const ss_vox *v, const ss_box *b, char *err, const char *what)
+/* Ap = 0 on node planes [k0, k1) */
+static void k_zero(shared_t *sh, size_t k0, size_t k1)
 {
-    int n[3] = { v->nx, v->ny, v->nz };
-    for (int k = 0; k < 3; k++) {
-        if (b->lo[k] < 0 || b->hi[k] > n[k] || b->lo[k] > b->hi[k]) {
-            snprintf(err, SS_ERRLEN, "%s box: node range %d..%d on axis %d is outside 0..%d",
-                     what, b->lo[k], b->hi[k], k, n[k]);
-            return -1;
-        }
-    }
-    return 0;
+    size_t d0 = 3 * sh->sz * k0, d1 = 3 * sh->sz * k1;
+    memset(sh->Ap + d0, 0, sizeof(double) * (d1 - d0));
 }
 
-int ss_strength_solve(const ss_vox *v, const ss_material *m,
-                      const ss_box *fix, size_t nfix,
-                      const ss_box *load, size_t nload,
-                      size_t mem_max, ss_strength_result *out, char *err)
+/* Ap += K p for the solid cells of the z layers [z0, z1) with parity `parity` */
+static void k_apply(shared_t *sh, size_t z0, size_t z1, size_t parity)
 {
-    memset(out, 0, sizeof *out);
-    if (!v || !m || !out || !err) return -1;
-    if (v->nx < 1 || v->ny < 1 || v->nz < 1 || !(v->h > 0.0) || !isfinite(v->h) || !v->solid) {
-        snprintf(err, SS_ERRLEN, "grid: sizes must be at least 1 and the cell size above 0");
-        return -1;
-    }
-    if (!(m->E > 0.0) || !isfinite(m->E) || !(m->nu >= 0.0) || !(m->nu < 0.5)) {
-        snprintf(err, SS_ERRLEN, "material: E must be above 0 and 0 <= nu < 0.5");
-        return -1;
-    }
-    size_t mem = ss_strength_bytes(v);
-    if (mem_max && mem > mem_max) {
-        snprintf(err, SS_ERRLEN, "grid needs about %zu MB, over the memory cap of %zu MB (coarser cells or a smaller box)",
-                 mem >> 20, mem_max >> 20);
-        return -1;
-    }
-
-    ctx_t s;
-    memset(&s, 0, sizeof s);
-    s.v = v;
-    s.nn = nnodes_of(v);
-    s.nc = ncells_of(v);
-    size_t nc_solid = 0;
-    for (size_t c = 0; c < s.nc; c++) if (v->solid[c]) nc_solid++;
-    if (!nc_solid) {
-        snprintf(err, SS_ERRLEN, "no solid cell in the grid");
-        return -1;
-    }
-    unit_stiffness(m->nu, s.K);
-    s.scale = m->E * v->h;
-
-    s.cons = calloc(3 * s.nn, 1);
-    s.used = calloc(s.nn, 1);
-    double *u = calloc(3 * s.nn, sizeof(double)), *b = calloc(3 * s.nn, sizeof(double));
-    double *diag = calloc(3 * s.nn, sizeof(double));
-    double *x = calloc(3 * s.nn, sizeof(double)), *r = calloc(3 * s.nn, sizeof(double));
-    double *z = calloc(3 * s.nn, sizeof(double)), *p = calloc(3 * s.nn, sizeof(double));
-    double *Ap = calloc(3 * s.nn, sizeof(double));
-    double *vm = calloc(s.nc, sizeof(double)), *s1 = calloc(s.nc, sizeof(double));
-    double *wsum = calloc(s.nn, sizeof(double));
-    if (!s.cons || !s.used || !u || !b || !diag || !x || !r || !z || !p || !Ap || !vm || !s1 || !wsum) {
-        snprintf(err, SS_ERRLEN, "out of memory for %zu nodes", s.nn);
-        goto fail;
-    }
-
-    /* used nodes, the diagonal, and tributary weights (solid cells touching a node) */
-    for (size_t c = 0; c < s.nc; c++) {
-        if (!v->solid[c]) continue;
-        int cx, cy, cz;
-        cell_xyz(v, c, &cx, &cy, &cz);
-        for (int a = 0; a < NODES_PER_EL; a++) s.used[corner_node(v, cx, cy, cz, a)] = 1;
-    }
-    for (size_t c = 0; c < s.nc; c++) {
-        if (!v->solid[c]) continue;
-        int cx, cy, cz;
-        cell_xyz(v, c, &cx, &cy, &cz);
-        for (int a = 0; a < NODES_PER_EL; a++) {
-            size_t n = corner_node(v, cx, cy, cz, a);
-            wsum[n] += 1.0;
-            for (int k = 0; k < 3; k++) diag[3 * n + k] += s.scale * s.K[3 * a + k][3 * a + k];
+    for (size_t z = z0; z < z1; z++) {
+        if ((z & 1) != parity) continue;
+        for (size_t i = sh->lstart[z]; i < sh->lstart[z + 1]; i++) {
+            size_t n0 = sh->cells[i];
+            size_t nd[NODES_PER_EL];
+            double ue[DOFS_PER_EL], ye[DOFS_PER_EL];
+            for (int a = 0; a < NODES_PER_EL; a++) {
+                nd[a] = n0 + sh->off[a];
+                for (int k = 0; k < 3; k++) ue[3 * a + k] = sh->p[3 * nd[a] + k];
+            }
+            elem_product(sh->Bs, ue, ye);
+            for (int a = 0; a < NODES_PER_EL; a++)
+                for (int k = 0; k < 3; k++) sh->Ap[3 * nd[a] + k] += ye[3 * a + k];
         }
     }
+}
 
-    /* constraints: fixed boxes, plus every dof of a node no solid cell uses */
-    size_t nfixed_nodes = 0;
-    for (size_t i = 0; i < nfix; i++) {
-        if (box_ok(v, &fix[i], err, "fix") != 0) goto fail;
-        if (fix[i].dofs < 1 || fix[i].dofs > 7) {
-            snprintf(err, SS_ERRLEN, "fix box %zu: dofs must be 1..7 (bit 0 x, bit 1 y, bit 2 z)", i);
-            goto fail;
+/* fixed dofs of Ap set to 0; pa[k] = p.Ap over plane k */
+static void k_pap(shared_t *sh, size_t k0, size_t k1)
+{
+    size_t per = 3 * sh->sz;
+    for (size_t k = k0; k < k1; k++) {
+        double s = 0.0;
+        for (size_t d = k * per; d < (k + 1) * per; d++) {
+            if (sh->cons[d]) sh->Ap[d] = 0.0;
+            s += sh->p[d] * sh->Ap[d];
         }
-        for (int zz = fix[i].lo[2]; zz <= fix[i].hi[2]; zz++)
-        for (int yy = fix[i].lo[1]; yy <= fix[i].hi[1]; yy++)
-        for (int xx = fix[i].lo[0]; xx <= fix[i].hi[0]; xx++) {
-            size_t n = (size_t)xx + (size_t)(v->nx + 1) * ((size_t)yy + (size_t)(v->ny + 1) * (size_t)zz);
-            if (!s.used[n]) continue;
-            nfixed_nodes++;
-            for (int k = 0; k < 3; k++) if (fix[i].dofs & (1 << k)) s.cons[3 * n + k] = 1;
-        }
+        sh->pa[k] = s;
     }
-    if (!nfixed_nodes) {
-        snprintf(err, SS_ERRLEN, "nothing is fixed: a fix box must touch the solid");
-        goto fail;
-    }
-    for (size_t n = 0; n < s.nn; n++)
-        if (!s.used[n]) for (int k = 0; k < 3; k++) s.cons[3 * n + k] = 1;
+}
 
-    /* loads: each box's total force, split by tributary weight over its solid nodes */
-    for (size_t i = 0; i < nload; i++) {
-        if (box_ok(v, &load[i], err, "load") != 0) goto fail;
-        for (int k = 0; k < 3; k++)
-            if (!isfinite(load[i].f[k])) { snprintf(err, SS_ERRLEN, "load box %zu: force is not finite", i); goto fail; }
-        double W = 0.0;
-        for (int zz = load[i].lo[2]; zz <= load[i].hi[2]; zz++)
-        for (int yy = load[i].lo[1]; yy <= load[i].hi[1]; yy++)
-        for (int xx = load[i].lo[0]; xx <= load[i].hi[0]; xx++) {
-            size_t n = (size_t)xx + (size_t)(v->nx + 1) * ((size_t)yy + (size_t)(v->ny + 1) * (size_t)zz);
-            if (s.used[n]) W += wsum[n];
+/* x += alpha p; r -= alpha Ap; pb[k] = r.r and pc[k] = r.z (z = invd r) over plane k */
+static void k_update(shared_t *sh, size_t k0, size_t k1, double alpha)
+{
+    size_t per = 3 * sh->sz;
+    for (size_t k = k0; k < k1; k++) {
+        double sb = 0.0, sc = 0.0;
+        for (size_t d = k * per; d < (k + 1) * per; d++) {
+            sh->x[d] += alpha * sh->p[d];
+            sh->r[d] -= alpha * sh->Ap[d];
+            double z = sh->r[d] * sh->invd[d];
+            sb += sh->r[d] * sh->r[d];
+            sc += sh->r[d] * z;
         }
-        if (!(W > 0.0)) {
-            snprintf(err, SS_ERRLEN, "load box %zu touches no solid", i);
-            goto fail;
-        }
-        for (int zz = load[i].lo[2]; zz <= load[i].hi[2]; zz++)
-        for (int yy = load[i].lo[1]; yy <= load[i].hi[1]; yy++)
-        for (int xx = load[i].lo[0]; xx <= load[i].hi[0]; xx++) {
-            size_t n = (size_t)xx + (size_t)(v->nx + 1) * ((size_t)yy + (size_t)(v->ny + 1) * (size_t)zz);
-            if (!s.used[n]) continue;
-            for (int k = 0; k < 3; k++) b[3 * n + k] += load[i].f[k] * wsum[n] / W;
-        }
+        sh->pb[k] = sb;
+        sh->pc[k] = sc;
     }
-    for (size_t d = 0; d < 3 * s.nn; d++) if (s.cons[d]) b[d] = 0.0;
-    double bnorm = sqrt(dot(b, b, 3 * s.nn));
-    if (!(bnorm > 0.0)) {
-        snprintf(err, SS_ERRLEN, "no load: the load boxes give zero force");
-        goto fail;
-    }
+}
 
-    /* Jacobi-preconditioned CG on the free dofs; the diagonal of constrained dofs is 1 */
-    for (size_t d = 0; d < 3 * s.nn; d++) {
-        if (s.cons[d]) diag[d] = 1.0;
-        else if (!(diag[d] > 0.0)) { snprintf(err, SS_ERRLEN, "singular stiffness at dof %zu", d); goto fail; }
-    }
-    for (size_t d = 0; d < 3 * s.nn; d++) {
-        r[d] = s.cons[d] ? 0.0 : b[d];
-        z[d] = r[d] / diag[d];
-        p[d] = z[d];
-    }
-    double rz = dot(r, z, 3 * s.nn);
-    int it = 0;
-    double rel = 1.0;
-    while (it < SS_STRENGTH_MAX_ITER) {
-        apply_A(&s, p, Ap);
-        double pAp = dot(p, Ap, 3 * s.nn);
-        if (!(pAp > 0.0)) { snprintf(err, SS_ERRLEN, "the stiffness is not positive (pAp %g)", pAp); goto fail; }
-        double alpha = rz / pAp;
-        for (size_t d = 0; d < 3 * s.nn; d++) {
-            x[d] += alpha * p[d];
-            r[d] -= alpha * Ap[d];
-        }
-        it++;
-        rel = sqrt(dot(r, r, 3 * s.nn)) / bnorm;
-        if (rel <= SS_STRENGTH_TOL) break;
-        for (size_t d = 0; d < 3 * s.nn; d++) z[d] = r[d] / diag[d];
-        double rz_new = dot(r, z, 3 * s.nn);
-        double beta = rz_new / rz;
-        rz = rz_new;
-        for (size_t d = 0; d < 3 * s.nn; d++) p[d] = z[d] + beta * p[d];
-    }
-    if (!(rel <= SS_STRENGTH_TOL)) {
-        snprintf(err, SS_ERRLEN, "no convergence after %d iterations (relative residual %g)", it, rel);
-        goto fail;
-    }
+/* p = invd r + beta p */
+static void k_precond(shared_t *sh, size_t k0, size_t k1, double beta)
+{
+    size_t per = 3 * sh->sz;
+    for (size_t d = k0 * per; d < k1 * per; d++) sh->p[d] = sh->r[d] * sh->invd[d] + beta * sh->p[d];
+}
 
-    /* stresses at the element centres, in cell order */
-    memcpy(u, x, sizeof(double) * 3 * s.nn);
-    double umax = 0.0, vmmax = 0.0, s1max = 0.0;
-    for (size_t n = 0; n < s.nn; n++) {
-        double q = sqrt(u[3 * n] * u[3 * n] + u[3 * n + 1] * u[3 * n + 1] + u[3 * n + 2] * u[3 * n + 2]);
-        if (q > umax) umax = q;
+/* start: p = z = invd r; pa[k] = r.r, pc[k] = r.z over plane k */
+static void k_init(shared_t *sh, size_t k0, size_t k1)
+{
+    size_t per = 3 * sh->sz;
+    for (size_t k = k0; k < k1; k++) {
+        double sa = 0.0, sc = 0.0;
+        for (size_t d = k * per; d < (k + 1) * per; d++) {
+            double z = sh->r[d] * sh->invd[d];
+            sh->p[d] = z;
+            sa += sh->r[d] * sh->r[d];
+            sc += sh->r[d] * z;
+        }
+        sh->pa[k] = sa;
+        sh->pc[k] = sc;
     }
-    double D1[6][6];
-    {
-        double lam = m->nu / ((1.0 + m->nu) * (1.0 - 2.0 * m->nu));
-        double mu = 1.0 / (2.0 * (1.0 + m->nu));
-        memset(D1, 0, sizeof D1);
-        for (int i = 0; i < 3; i++)
-            for (int j = 0; j < 3; j++) D1[i][j] = (i == j) ? lam + 2.0 * mu : lam;
-        D1[3][3] = D1[4][4] = D1[5][5] = mu;
-    }
-    for (size_t c = 0; c < s.nc; c++) {
+}
+
+/* stresses at the element centres of the cells in layers [z0, z1); umax over planes [k0, k1) */
+static void stress_range(shared_t *sh, wk_t *w, size_t z0, size_t z1, size_t k0, size_t k1)
+{
+    const ss_vox *v = sh->v;
+    size_t per = (size_t)v->nx * (size_t)v->ny;
+    double vmmax = 0.0, s1max = 0.0, umax = 0.0;
+    for (size_t z = z0; z < z1; z++)
+    for (size_t c = z * per; c < (z + 1) * per; c++) {
         if (!v->solid[c]) continue;
         int cx, cy, cz;
         cell_xyz(v, c, &cx, &cy, &cz);
         double ue[DOFS_PER_EL];
         for (int a = 0; a < NODES_PER_EL; a++) {
             size_t n = corner_node(v, cx, cy, cz, a);
-            for (int k = 0; k < 3; k++) ue[3 * a + k] = u[3 * n + k];
+            for (int k = 0; k < 3; k++) ue[3 * a + k] = sh->x[3 * n + k];
         }
         /* strain at the centre (xi = eta = zeta = 0): dN/dx = s/(4h) */
         double eps[6] = { 0, 0, 0, 0, 0, 0 };
@@ -383,30 +501,359 @@ int ss_strength_solve(const ss_vox *v, const ss_material *m,
         double sig[6];
         for (int i = 0; i < 6; i++) {
             double t = 0.0;
-            for (int j = 0; j < 6; j++) t += D1[i][j] * eps[j];
-            sig[i] = m->E * t;
+            for (int j = 0; j < 6; j++) t += sh->D1[i][j] * eps[j];
+            sig[i] = sh->E * t;
         }
-        vm[c] = von_mises(sig[0], sig[1], sig[2], sig[5], sig[4], sig[3]);
-        s1[c] = max_principal(sig[0], sig[1], sig[2], sig[5], sig[4], sig[3]);
-        if (vm[c] > vmmax) vmmax = vm[c];
-        if (s1[c] > s1max) s1max = s1[c];
+        sh->vm[c] = von_mises(sig[0], sig[1], sig[2], sig[5], sig[4], sig[3]);
+        sh->s1[c] = max_principal(sig[0], sig[1], sig[2], sig[5], sig[4], sig[3]);
+        if (sh->vm[c] > vmmax) vmmax = sh->vm[c];
+        if (sh->s1[c] > s1max) s1max = sh->s1[c];
+    }
+    size_t per_n = 3 * sh->sz;
+    for (size_t k = k0; k < k1; k++)
+        for (size_t d = k * per_n; d < (k + 1) * per_n; d += 3) {
+            double q = sqrt(sh->x[d] * sh->x[d] + sh->x[d + 1] * sh->x[d + 1] + sh->x[d + 2] * sh->x[d + 2]);
+            if (q > umax) umax = q;
+        }
+    w->vmmax = vmmax;
+    w->s1max = s1max;
+    w->umax = umax;
+}
+
+/* the CG loop for one thread; every thread runs it and takes the same decisions */
+static int run_cg(shared_t *sh, wk_t *w)
+{
+    size_t np = sh->np, nz = np - 1, nth = (size_t)sh->nth, t = (size_t)w->tid;
+    size_t k0 = t * np / nth, k1 = (t + 1) * np / nth;
+    size_t z0 = t * nz / nth, z1 = (t + 1) * nz / nth;
+    double rz = sh->rz0;
+    int it = 0, code = 0;
+    double rel = 1.0;
+    for (;;) {
+        if (it >= sh->max_iter) { code = 2; break; }
+        k_zero(sh, k0, k1);                    BAR();
+        k_apply(sh, z0, z1, 0);                BAR();
+        k_apply(sh, z0, z1, 1);                BAR();
+        k_pap(sh, k0, k1);                     BAR();
+        double pAp = plane_sum(sh->pa, np);
+        w->pap = pAp;
+        if (!(pAp > 0.0)) { code = 3; break; }
+        double alpha = rz / pAp;
+        k_update(sh, k0, k1, alpha);           BAR();
+        it++;
+        rel = sqrt(plane_sum(sh->pb, np)) / sh->bnorm;
+        if (rel <= sh->tol) { code = 1; break; }
+        double rzn = plane_sum(sh->pc, np);
+        double beta = rzn / rz;
+        rz = rzn;
+        k_precond(sh, k0, k1, beta);           /* read by the next zero + barrier */
+    }
+    w->code = code;
+    w->it = it;
+    w->rel = rel;
+    if (code == 1) stress_range(sh, w, z0, z1, k0, k1);
+    return 0;
+}
+
+static void *worker(void *arg)
+{
+    wk_t *w = arg;
+    if (bar_go_wait(&w->sh->bar) != 0) { w->rc = -1; return NULL; }
+    w->rc = run_cg(w->sh, w);
+    return NULL;
+}
+
+static int box_ok(const ss_vox *v, const ss_box *b, char *err, const char *what)
+{
+    int n[3] = { v->nx, v->ny, v->nz };
+    for (int k = 0; k < 3; k++) {
+        if (b->lo[k] < 0 || b->hi[k] > n[k] || b->lo[k] > b->hi[k]) {
+            snprintf(err, SS_ERRLEN, "%s box: node range %d..%d on axis %d is outside 0..%d",
+                     what, b->lo[k], b->hi[k], k, n[k]);
+            return -1;
+        }
+    }
+    return 0;
+}
+
+static int opts_ok(const ss_strength_opts *o, char *err)
+{
+    if (o->threads < 1 || o->threads > SS_MAX_THREADS) {
+        snprintf(err, SS_ERRLEN, "threads: %d is outside 1..%d", o->threads, SS_MAX_THREADS);
+        return 0;
+    }
+    if (!(o->tol > 0.0) || !(o->tol <= 1e-2)) {
+        snprintf(err, SS_ERRLEN, "tol: %g is outside (0, 1e-2]", o->tol);
+        return 0;
+    }
+    if (o->max_iter < 1) {
+        snprintf(err, SS_ERRLEN, "max_iter: %d must be at least 1", o->max_iter);
+        return 0;
+    }
+    return 1;
+}
+
+static void release(shared_t *sh, wk_t *wk, int keep)
+{
+    free(wk);
+    free(sh->cells);
+    free(sh->lstart);
+    free(sh->cons);
+    free(sh->wcnt);
+    free(sh->invd);
+    free(sh->r);
+    free(sh->p);
+    free(sh->Ap);
+    free(sh->pa);
+    free(sh->pb);
+    free(sh->pc);
+    if (!keep) {
+        free(sh->x);
+        free(sh->vm);
+        free(sh->s1);
+    }
+}
+
+int ss_strength_solve(const ss_vox *v, const ss_material *m,
+                      const ss_box *fix, size_t nfix,
+                      const ss_box *load, size_t nload,
+                      const ss_strength_opts *opts, ss_strength_result *out, char *err)
+{
+    if (!v || !m || !out || !err) return -1;
+    memset(out, 0, sizeof *out);
+    ss_strength_opts def;
+    ss_strength_opts_default(&def);
+    const ss_strength_opts *o = opts ? opts : &def;
+    if (!opts_ok(o, err)) return -1;
+    if (v->nx < 1 || v->ny < 1 || v->nz < 1 || !(v->h > 0.0) || !isfinite(v->h) || !v->solid) {
+        snprintf(err, SS_ERRLEN, "grid: sizes must be at least 1 and the cell size above 0");
+        return -1;
+    }
+    if (!(m->E > 0.0) || !isfinite(m->E) || !(m->nu >= 0.0) || !(m->nu < 0.5)) {
+        snprintf(err, SS_ERRLEN, "material: E must be above 0 and 0 <= nu < 0.5");
+        return -1;
+    }
+    size_t nn, nc, sz;
+    if (sizes(v, &nn, &nc, &sz) != 0) {
+        snprintf(err, SS_ERRLEN, "grid: too large (nodes must stay below 2^32)");
+        return -1;
+    }
+    size_t mem = ss_strength_bytes(v);
+    if (o->mem_max && mem > o->mem_max) {
+        snprintf(err, SS_ERRLEN, "grid needs about %zu MB, over the memory cap of %zu MB (coarser cells or a smaller box)",
+                 mem >> 20, o->mem_max >> 20);
+        return -1;
+    }
+    size_t nc_solid = 0;
+    for (size_t c = 0; c < nc; c++) if (v->solid[c]) nc_solid++;
+    if (!nc_solid) {
+        snprintf(err, SS_ERRLEN, "no solid cell in the grid");
+        return -1;
     }
 
-    out->u = u;
-    out->vm = vm;
-    out->s1 = s1;
+    shared_t sh;
+    memset(&sh, 0, sizeof sh);
+    sh.v = v;
+    sh.nn = nn;
+    sh.sz = sz;
+    sh.np = (size_t)v->nz + 1;
+    sh.E = m->E;
+    sh.tol = o->tol;
+    sh.max_iter = o->max_iter;
+
+    double K[DOFS_PER_EL][DOFS_PER_EL];
+    unit_stiffness(m->nu, K);
+    double scale = m->E * v->h;
+    if (build_blocks(K, scale, sh.Bs, err) != 0) return -1;
+    {
+        double lam = m->nu / ((1.0 + m->nu) * (1.0 - 2.0 * m->nu));
+        double mu = 1.0 / (2.0 * (1.0 + m->nu));
+        memset(sh.D1, 0, sizeof sh.D1);
+        for (int i = 0; i < 3; i++)
+            for (int j = 0; j < 3; j++) sh.D1[i][j] = (i == j) ? lam + 2.0 * mu : lam;
+        sh.D1[3][3] = sh.D1[4][4] = sh.D1[5][5] = mu;
+    }
+    size_t ny1 = (size_t)v->ny + 1;
+    sh.off[0] = 0;
+    for (int a = 1; a < NODES_PER_EL; a++)
+        sh.off[a] = (size_t)(a & 1) + (size_t)((a >> 1) & 1) * (size_t)(v->nx + 1) + (size_t)((a >> 2) & 1) * sz;
+
+    wk_t *wk = NULL;
+    int threads = o->threads;
+    sh.cons = calloc(3 * nn, 1);
+    sh.wcnt = calloc(nn, 1);
+    sh.invd = calloc(3 * nn, sizeof(double));
+    sh.x = calloc(3 * nn, sizeof(double));
+    sh.r = calloc(3 * nn, sizeof(double));
+    sh.p = calloc(3 * nn, sizeof(double));
+    sh.Ap = calloc(3 * nn, sizeof(double));
+    sh.cells = calloc(nc_solid, sizeof(uint32_t));
+    sh.lstart = calloc(sh.np, sizeof(size_t));
+    sh.vm = calloc(nc, sizeof(double));
+    sh.s1 = calloc(nc, sizeof(double));
+    sh.pa = calloc(sh.np, sizeof(double));
+    sh.pb = calloc(sh.np, sizeof(double));
+    sh.pc = calloc(sh.np, sizeof(double));
+    wk = calloc((size_t)threads, sizeof *wk);
+    if (!sh.cons || !sh.wcnt || !sh.invd || !sh.x || !sh.r || !sh.p || !sh.Ap || !sh.cells || !sh.lstart ||
+        !sh.vm || !sh.s1 || !sh.pa || !sh.pb || !sh.pc || !wk) {
+        snprintf(err, SS_ERRLEN, "out of memory for %zu nodes", nn);
+        release(&sh, wk, 0);
+        return -1;
+    }
+
+    /* solid cells in z order: first node, tributary counts, the diagonal */
+    size_t lcount = 0;
+    int nx = v->nx, ny = v->ny, nz = v->nz;
+    for (int z = 0; z < nz; z++) {
+        sh.lstart[z] = lcount;
+        for (int y = 0; y < ny; y++)
+        for (int x = 0; x < nx; x++) {
+            size_t c = (size_t)x + (size_t)nx * ((size_t)y + (size_t)ny * (size_t)z);
+            if (!v->solid[c]) continue;
+            size_t n0 = (size_t)x + (size_t)(nx + 1) * ((size_t)y + ny1 * (size_t)z);
+            sh.cells[lcount++] = (uint32_t)n0;
+            for (int a = 0; a < NODES_PER_EL; a++) {
+                size_t n = n0 + sh.off[a];
+                sh.wcnt[n]++;
+                for (int k = 0; k < 3; k++) sh.invd[3 * n + k] += scale * K[3 * a + k][3 * a + k];
+            }
+        }
+    }
+    sh.lstart[nz] = lcount;
+
+    /* constraints: fixed boxes, plus every dof of a node no solid cell uses */
+    size_t nfixed_nodes = 0;
+    for (size_t i = 0; i < nfix; i++) {
+        if (box_ok(v, &fix[i], err, "fix") != 0) goto fail;
+        if (fix[i].dofs < 1 || fix[i].dofs > 7) {
+            snprintf(err, SS_ERRLEN, "fix box %zu: dofs must be 1..7 (bit 0 x, bit 1 y, bit 2 z)", i);
+            goto fail;
+        }
+        for (int zz = fix[i].lo[2]; zz <= fix[i].hi[2]; zz++)
+        for (int yy = fix[i].lo[1]; yy <= fix[i].hi[1]; yy++)
+        for (int xx = fix[i].lo[0]; xx <= fix[i].hi[0]; xx++) {
+            size_t n = (size_t)xx + (size_t)(nx + 1) * ((size_t)yy + ny1 * (size_t)zz);
+            if (!sh.wcnt[n]) continue;
+            nfixed_nodes++;
+            for (int k = 0; k < 3; k++) if (fix[i].dofs & (1 << k)) sh.cons[3 * n + k] = 1;
+        }
+    }
+    if (!nfixed_nodes) {
+        snprintf(err, SS_ERRLEN, "nothing is fixed: a fix box must touch the solid");
+        goto fail;
+    }
+    for (size_t n = 0; n < nn; n++)
+        if (!sh.wcnt[n]) for (int k = 0; k < 3; k++) sh.cons[3 * n + k] = 1;
+
+    /* loads: each box's total force, split by tributary weight over its solid nodes */
+    double *b = sh.r;   /* the right-hand side starts in r (x = 0) */
+    for (size_t i = 0; i < nload; i++) {
+        if (box_ok(v, &load[i], err, "load") != 0) goto fail;
+        for (int k = 0; k < 3; k++)
+            if (!isfinite(load[i].f[k])) { snprintf(err, SS_ERRLEN, "load box %zu: force is not finite", i); goto fail; }
+        double W = 0.0;
+        for (int zz = load[i].lo[2]; zz <= load[i].hi[2]; zz++)
+        for (int yy = load[i].lo[1]; yy <= load[i].hi[1]; yy++)
+        for (int xx = load[i].lo[0]; xx <= load[i].hi[0]; xx++) {
+            size_t n = (size_t)xx + (size_t)(nx + 1) * ((size_t)yy + ny1 * (size_t)zz);
+            W += (double)sh.wcnt[n];
+        }
+        if (!(W > 0.0)) {
+            snprintf(err, SS_ERRLEN, "load box %zu touches no solid", i);
+            goto fail;
+        }
+        for (int zz = load[i].lo[2]; zz <= load[i].hi[2]; zz++)
+        for (int yy = load[i].lo[1]; yy <= load[i].hi[1]; yy++)
+        for (int xx = load[i].lo[0]; xx <= load[i].hi[0]; xx++) {
+            size_t n = (size_t)xx + (size_t)(nx + 1) * ((size_t)yy + ny1 * (size_t)zz);
+            if (!sh.wcnt[n]) continue;
+            for (int k = 0; k < 3; k++) b[3 * n + k] += load[i].f[k] * (double)sh.wcnt[n] / W;
+        }
+    }
+    for (size_t d = 0; d < 3 * nn; d++) if (sh.cons[d]) b[d] = 0.0;
+    for (size_t k = 0; k < sh.np; k++) {
+        double s = 0.0;
+        for (size_t d = 3 * sz * k; d < 3 * sz * (k + 1); d++) s += b[d] * b[d];
+        sh.pa[k] = s;
+    }
+    sh.bnorm = sqrt(plane_sum(sh.pa, sh.np));
+    if (!(sh.bnorm > 0.0)) {
+        snprintf(err, SS_ERRLEN, "no load: the load boxes give zero force");
+        goto fail;
+    }
+
+    /* Jacobi: the inverse diagonal; fixed dofs get 1 */
+    for (size_t d = 0; d < 3 * nn; d++) {
+        if (sh.cons[d]) { sh.invd[d] = 1.0; continue; }
+        if (!(sh.invd[d] > 0.0)) { snprintf(err, SS_ERRLEN, "singular stiffness at dof %zu", d); goto fail; }
+        sh.invd[d] = 1.0 / sh.invd[d];
+    }
+    k_init(&sh, 0, sh.np);
+    sh.rz0 = plane_sum(sh.pc, sh.np);
+
+    /* threads: create them once; a failed create leaves fewer, with the same numbers */
+    if (pthread_mutex_init(&sh.bar.mu, NULL) != 0) { snprintf(err, SS_ERRLEN, "mutex init failed"); goto fail; }
+    if (pthread_cond_init(&sh.bar.cv, NULL) != 0) {
+        pthread_mutex_destroy(&sh.bar.mu);
+        snprintf(err, SS_ERRLEN, "condition init failed");
+        goto fail;
+    }
+    sh.bar.n = 1; sh.bar.waiting = 0; sh.bar.gen = 0; sh.bar.go = 0;
+    int started = 0;
+    for (int t = 1; t < threads; t++) {
+        wk[t].sh = &sh;
+        wk[t].tid = t;
+        if (pthread_create(&wk[t].th, NULL, worker, &wk[t]) != 0) break;
+        started = t;
+    }
+    sh.nth = started + 1;
+    sh.bar.n = sh.nth;
+    wk[0].sh = &sh;
+    wk[0].tid = 0;
+    int gate_bad = bar_open(&sh.bar) != 0;
+
+    int run_bad = 0;
+    if (!gate_bad) run_bad = run_cg(&sh, &wk[0]) != 0;
+    int join_bad = 0;
+    for (int t = 1; t <= started; t++) {
+        if (pthread_join(wk[t].th, NULL) != 0) join_bad = 1;
+        if (wk[t].rc != 0) run_bad = 1;
+    }
+    if (pthread_cond_destroy(&sh.bar.cv) != 0) join_bad = 1;
+    if (pthread_mutex_destroy(&sh.bar.mu) != 0) join_bad = 1;
+    if (gate_bad || run_bad || join_bad) {
+        snprintf(err, SS_ERRLEN, "thread failure in the solve (barrier, start or join)");
+        goto fail;
+    }
+    if (wk[0].code == 2) {
+        snprintf(err, SS_ERRLEN, "no convergence after %d iterations (relative residual %g)", wk[0].it, wk[0].rel);
+        goto fail;
+    }
+    if (wk[0].code == 3) {
+        snprintf(err, SS_ERRLEN, "the stiffness is not positive (pAp %g)", wk[0].pap);
+        goto fail;
+    }
+    double umax = 0.0, vmmax = 0.0, s1max = 0.0;
+    for (int t = 0; t < sh.nth; t++) {
+        if (wk[t].umax > umax) umax = wk[t].umax;
+        if (wk[t].vmmax > vmmax) vmmax = wk[t].vmmax;
+        if (wk[t].s1max > s1max) s1max = wk[t].s1max;
+    }
+
+    out->u = sh.x;
+    out->vm = sh.vm;
+    out->s1 = sh.s1;
     out->umax = umax;
     out->vmmax = vmmax;
     out->s1max = s1max;
-    out->iters = it;
-    out->rel_res = rel;
-
-    free(s.cons); free(s.used); free(b); free(diag); free(x); free(r); free(z); free(p); free(Ap); free(wsum);
+    out->iters = wk[0].it;
+    out->rel_res = wk[0].rel;
+    release(&sh, wk, 1);
     return 0;
 
 fail:
-    free(s.cons); free(s.used); free(u); free(b); free(diag); free(x); free(r); free(z); free(p); free(Ap);
-    free(vm); free(s1); free(wsum);
+    release(&sh, wk, 0);
     return -1;
 }
 
@@ -457,9 +904,10 @@ int ss_strength_render_plane(const ss_vox *v, const ss_strength_result *r, int a
         return -1;
     }
     const double *f = field == SS_RENDER_VM ? r->vm : r->s1;
+    size_t ncells = (size_t)n[0] * (size_t)n[1] * (size_t)n[2];
     if (!(smax > 0.0)) {
         smax = 0.0;
-        for (size_t c = 0; c < ncells_of(v); c++) if (v->solid[c] && f[c] > smax) smax = f[c];
+        for (size_t c = 0; c < ncells; c++) if (v->solid[c] && f[c] > smax) smax = f[c];
     }
     for (size_t py = 0; py < h; py++)
         for (size_t px = 0; px < w; px++) {
