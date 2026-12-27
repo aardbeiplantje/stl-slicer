@@ -56,6 +56,97 @@ static double cant_ratio_tip(int nL, int nb, int nt, double h, double *root_rati
     return ratio_tip;
 }
 
+/* ---- mesh helpers: closed boxes with outward triangles, built in memory ---- */
+static ss_mesh mesh_new(void)
+{
+    ss_mesh m;
+    memset(&m, 0, sizeof m);
+    return m;
+}
+
+/* adds the closed box [x0,x1] x [y0,y1] x [z0,z1] (12 triangles, outward) to m */
+static void add_box(ss_mesh *m, double x0, double y0, double z0, double x1, double y1, double z1)
+{
+    /* corner i: bit 0 x, bit 1 y, bit 2 z */
+    const double c[8][3] = { { x0, y0, z0 }, { x1, y0, z0 }, { x0, y1, z0 }, { x1, y1, z0 },
+                             { x0, y0, z1 }, { x1, y0, z1 }, { x0, y1, z1 }, { x1, y1, z1 } };
+    /* quads, counter-clockwise seen from outside: -x, +x, -y, +y, -z, +z */
+    static const int quad[6][4] = { { 0, 4, 6, 2 }, { 1, 3, 7, 5 }, { 0, 1, 5, 4 },
+                                    { 2, 6, 7, 3 }, { 0, 2, 3, 1 }, { 4, 5, 7, 6 } };
+    size_t n0 = m->ntri;
+    double *v = realloc(m->v, (n0 + 12) * 9 * sizeof *v);
+    if (!v) abort();
+    m->v = v;
+    for (int f = 0; f < 6; f++) {
+        const int tri[2][3] = { { quad[f][0], quad[f][1], quad[f][2] }, { quad[f][0], quad[f][2], quad[f][3] } };
+        for (int t = 0; t < 2; t++)
+            for (int k = 0; k < 3; k++)
+                for (int d = 0; d < 3; d++)
+                    m->v[(n0 + 2 * (size_t)f + (size_t)t) * 9 + 3 * k + d] = c[tri[t][k]][d];
+    }
+    m->ntri = n0 + 12;
+    ss_mesh_bounds(m);
+}
+
+static size_t count_solid(const ss_vox *v)
+{
+    size_t n = 0, nc = (size_t)v->nx * v->ny * v->nz;
+    for (size_t c = 0; c < nc; c++) n += v->solid[c] ? 1 : 0;
+    return n;
+}
+
+/* a fix or load box covering a whole side of the grid */
+static ss_box side_box(const ss_vox *v, int axis, int positive, int dofs, double fz)
+{
+    ss_box b;
+    memset(&b, 0, sizeof b);
+    ss_strength_side(v, axis, positive, &b);
+    b.dofs = dofs;
+    b.f[2] = fz;
+    return b;
+}
+
+/* the beam of the checks: 60 x 14 x 14 mm at h 2 (30 x 7 x 7 cells), fixed on -x, 1 N down at +x.
+ * (sx, sy, sz) moves the whole beam. Returns the tip ratio to beam theory, the sn ratio at the top
+ * row a quarter along, and the solve's return code. The result stays in r (free it) and v (free). */
+static int beam_solve(double sx, double sy, double sz, ss_vox *v, ss_strength_result *r,
+                      double *tip_ratio, double *sn_ratio, char *err)
+{
+    ss_mesh m = mesh_new();
+    add_box(&m, sx, sy, sz, sx + 60, sy + 14, sz + 14);
+    double org[3], mm3 = 0, vmm3 = 0;
+    v->solid = NULL;
+    int rc = ss_strength_voxels(&m, 2.0, v, org, &mm3, &vmm3, err);
+    free(m.v);
+    if (rc != 0) return -1;
+    ss_box fix = side_box(v, 0, 0, 7, 0.0), ld = side_box(v, 0, 1, 0, -1.0);
+    ss_material mt = { 2000, 0.3 };
+    ss_strength_opts o;
+    ss_strength_opts_default(&o);
+    o.tol = 1e-10;
+    o.layer_dir[0] = 1; o.layer_dir[1] = 0; o.layer_dir[2] = 0;
+    rc = ss_strength_solve(v, &mt, &fix, 1, &ld, 1, &o, r, err);
+    if (rc != 0) return -1;
+    int nx = v->nx, ny = v->ny, nz = v->nz;
+    double sum = 0.0;
+    int cnt = 0;
+    for (int k = 0; k <= nz; k++)
+        for (int j = 0; j <= ny; j++) {
+            size_t n = (size_t)nx + (size_t)(nx + 1) * ((size_t)j + (size_t)(ny + 1) * (size_t)k);
+            sum += r->u[3 * n + 2];
+            cnt++;
+        }
+    double E = 2000, F = 1.0, L = 60, b = 14, t = 14, I = b * t * t * t / 12.0;
+    *tip_ratio = (-sum / cnt) / (F * L * L * L / (3 * E * I));
+    /* the cell a quarter along (x = 15 mm), the middle of the width, the top row */
+    int i = nx / 4, j = ny / 2, k = nz - 1;
+    size_t c = (size_t)i + (size_t)nx * ((size_t)j + (size_t)ny * (size_t)k);
+    double x = (i + 0.5) * v->h, zc = (nz - 0.5) * v->h - t / 2.0;
+    double th = F * (L - x) * zc / I;
+    *sn_ratio = r->sn[c] / th;
+    return 0;
+}
+
 int main(void)
 {
     /* 1. patch test: uniform axial stress in a bar is exact (only the axial dof on the end face,
@@ -294,6 +385,272 @@ int main(void)
         bad_tol = bad_tol && ss_strength_solve(&v, &m, &fix, 1, &ld, 1, &o, &r, err) != 0 && strstr(err, "tol");
         check(bad_tol, "refuses tol outside (0, 1e-2]");
         free(v.solid);
+    }
+
+    /* 10. voxelising: a 10.01 mm cube at 1 mm is 10 cells per axis, all solid; a 9.99 mm side keeps
+     * all its layers (the sample sits at each cell centre, so nothing is lost at a face) */
+    {
+        char err[SS_ERRLEN];
+        ss_mesh m = mesh_new();
+        add_box(&m, 0, 0, 0, 10.01, 10.01, 10.01);
+        ss_vox v = { 0, 0, 0, 0, NULL };
+        double org[3], mm3 = 0, vmm3 = 0;
+        int rc = ss_strength_voxels(&m, 1.0, &v, org, &mm3, &vmm3, err);
+        check(rc == 0 && v.nx == 10 && v.ny == 10 && v.nz == 10 && count_solid(&v) == 1000 && fabs(vmm3 - 1000.0) < 1e-9,
+              "voxels: a 10.01 mm cube at 1 mm is 10 cells per axis, all solid, 1000 mm^3");
+        check(rc == 0 && fabs(mm3 - 10.01 * 10.01 * 10.01) < 1e-6, "voxels: mesh_mm3 is the cube's volume");
+        free(v.solid);
+        free(m.v);
+
+        ss_mesh t = mesh_new();
+        add_box(&t, 0, 0, 0, 7.3, 9.99, 9.6);
+        ss_vox w = { 0, 0, 0, 0, NULL };
+        rc = ss_strength_voxels(&t, 1.0, &w, org, &mm3, &vmm3, err);
+        check(rc == 0 && w.nx == 7 && w.ny == 10 && w.nz == 10 && count_solid(&w) == 700,
+              "voxels: a 9.99 mm side keeps all 10 layers, a 9.6 mm side gives 10 cells (centred)");
+        free(w.solid);
+        free(t.v);
+
+        ss_mesh big = mesh_new();
+        add_box(&big, 0, 0, 0, 1e5, 1e5, 1e5);
+        ss_vox u = { 0, 0, 0, 0, NULL };
+        rc = ss_strength_voxels(&big, 1.0, &u, org, &mm3, &vmm3, err);
+        check(rc != 0 && u.solid == NULL && strstr(err, "node limit"), "voxels: refuses a grid over the node limit");
+        free(big.v);
+
+        ss_mesh e = mesh_new();
+        ss_vox z = { 0, 0, 0, 0, NULL };
+        check(ss_strength_voxels(&e, 1.0, &z, org, &mm3, &vmm3, err) != 0 && strstr(err, "empty"),
+              "voxels: refuses an empty mesh");
+        add_box(&e, 0, 0, 0, 2, 2, 2);
+        check(ss_strength_voxels(&e, 0.0, &z, org, &mm3, &vmm3, err) != 0 && strstr(err, "cell size") &&
+              ss_strength_voxels(&e, NAN, &z, org, &mm3, &vmm3, err) != 0 && z.solid == NULL,
+              "voxels: refuses a cell size of 0 or NaN");
+        free(e.v);
+    }
+
+    /* 11. auto cell: the bounding box holds about max_cells cells, rounded up to 0.01 mm, at least 0.1 */
+    {
+        ss_mesh m = mesh_new(), s = mesh_new(), t = mesh_new();
+        add_box(&m, 0, 0, 0, 10, 10, 10);
+        add_box(&s, 0, 0, 0, 0.01, 0.01, 0.01);
+        add_box(&t, 0, 0, 0, 10.01, 10.01, 10.01);
+        double a = ss_strength_auto_cell(&m, 1000), b = ss_strength_auto_cell(&t, 1000), c = ss_strength_auto_cell(&s, 1000);
+        check(fabs(a - 1.0) < 1e-9 && fabs(b - 1.01) < 1e-9 && fabs(c - 0.1) < 1e-9,
+              "auto cell: 10 mm cube at 1000 cells is 1.00 mm, 10.01 mm rounds up to 1.01, tiny parts 0.1 mm");
+        free(m.v); free(s.v); free(t.v);
+    }
+
+    /* 12. node boxes from model mm, and the sides of the solid */
+    {
+        char err[SS_ERRLEN];
+        ss_vox v = grid(4, 4, 4, 1.0);
+        double org[3] = { 0, 0, 0 };
+        double lo[3] = { 1.3, 0, 0 }, hi[3] = { 1.3, 4, 4 };
+        ss_box b;
+        int rc = ss_strength_box_mm(&v, org, lo, hi, &b, err);
+        check(rc == 0 && b.lo[0] == 1 && b.hi[0] == 1 && b.lo[1] == 0 && b.hi[1] == 4 && b.lo[2] == 0 && b.hi[2] == 4,
+              "box_mm: a zero-thickness box picks the nearest node plane (1.3 -> 1)");
+        double lo2[3] = { 0.6, 0, 0 }, hi2[3] = { 1.4, 4, 4 };
+        rc = ss_strength_box_mm(&v, org, lo2, hi2, &b, err);
+        check(rc == 0 && b.lo[0] == 1 && b.hi[0] == 1, "box_mm: nodes within [lo - h/2, hi + h/2] only");
+        double lo3[3] = { -5, 0, 0 }, hi3[3] = { -5, 4, 4 };
+        check(ss_strength_box_mm(&v, org, lo3, hi3, &b, err) != 0 && strstr(err, "outside") && strstr(err, "axis x"),
+              "box_mm: refuses a box outside the grid, naming the axis");
+        double lo4[3] = { 2, 0, 0 }, hi4[3] = { 1, 4, 4 };
+        check(ss_strength_box_mm(&v, org, lo4, hi4, &b, err) != 0 && strstr(err, "lo above hi"),
+              "box_mm: refuses lo above hi");
+        free(v.solid);
+
+        /* the solid in layers x = 1 and 2 only: the sides are the outer layers, planes 3 and 1 */
+        ss_vox s = grid(4, 4, 4, 1.0);
+        for (int z = 0; z < 4; z++) for (int y = 0; y < 4; y++) {
+            s.solid[0 + 4 * (y + 4 * z)] = 0;
+            s.solid[3 + 4 * (y + 4 * z)] = 0;
+        }
+        ss_box p, q;
+        int r1 = ss_strength_side(&s, 0, 1, &p);
+        int r2 = ss_strength_side(&s, 0, 0, &q);
+        check(r1 == 0 && r2 == 0 && p.lo[0] == 3 && p.hi[0] == 3 && q.lo[0] == 1 && q.hi[0] == 1 &&
+              p.lo[1] == 0 && p.hi[1] == 4 && p.lo[2] == 0 && p.hi[2] == 4,
+              "side: the outermost solid layer's far face (planes 3 and 1), the whole plane");
+        free(s.solid);
+    }
+
+    /* 13. pieces: two boxes, fix the first. A load on the second is refused; a load on the first drops the second */
+    {
+        char err[SS_ERRLEN];
+        ss_mesh m = mesh_new();
+        add_box(&m, 0, 0, 0, 10, 10, 10);
+        add_box(&m, 20, 0, 0, 30, 10, 10);
+        ss_strength_setup info;
+        ss_vox v = { 0, 0, 0, 0, NULL };
+        double org[3], mm3 = 0, vmm3 = 0;
+        int rc = ss_strength_voxels(&m, 1.0, &v, org, &mm3, &vmm3, err);
+        ss_box fix = side_box(&v, 0, 0, 7, 0.0), ld = side_box(&v, 0, 1, 0, -1.0);
+        if (rc == 0) {
+            int bad = ss_strength_prepare(&v, &fix, 1, &ld, 1, &info, err) != 0;
+            check(bad && strstr(err, "a loaded piece is not held by any fixed face"),
+                  "pieces: a load on the piece with no fixed face is refused");
+            free(v.solid);
+            v.solid = NULL;
+            rc = ss_strength_voxels(&m, 1.0, &v, org, &mm3, &vmm3, err);
+        }
+        ss_box ld2 = { { 10, 0, 0 }, { 10, 10, 10 }, 0, { 0, 0, -1 } };
+        int ok = rc == 0 && ss_strength_prepare(&v, &fix, 1, &ld2, 1, &info, err) == 0;
+        check(ok && info.pieces == 2 && info.dropped == 1 && fabs(info.dropped_mm3 - 1000.0) < 1e-9 && info.cells == 1000,
+              "pieces: a load on the held piece drops the other (dropped 1, 1000 mm^3)");
+        free(v.solid);
+        free(m.v);
+    }
+
+    /* 14. pieces: a fix box that holds only an edge line of nodes is refused; two cubes touching
+     * along an edge are two pieces */
+    {
+        char err[SS_ERRLEN];
+        ss_strength_setup info;
+        ss_vox v = grid(4, 4, 4, 1.0);
+        ss_box line = { { 0, 0, 0 }, { 0, 0, 4 }, 7, { 0, 0, 0 } };
+        check(ss_strength_prepare(&v, &line, 1, NULL, 0, &info, err) != 0 && strstr(err, "nothing is fixed firmly"),
+              "pieces: a fix box that holds only an edge line of nodes is refused");
+        free(v.solid);
+
+        ss_vox e = grid(4, 4, 2, 1.0);
+        memset(e.solid, 0, 4 * 4 * 2);
+        for (int z = 0; z < 2; z++) for (int y = 0; y < 2; y++) for (int x = 0; x < 2; x++) e.solid[x + 4 * (y + 4 * z)] = 1;
+        for (int z = 0; z < 2; z++) for (int y = 2; y < 4; y++) for (int x = 2; x < 4; x++) e.solid[x + 4 * (y + 4 * z)] = 1;
+        ss_box face = { { 0, 0, 0 }, { 0, 4, 2 }, 7, { 0, 0, 0 } };
+        int rc = ss_strength_prepare(&e, &face, 1, NULL, 0, &info, err);
+        check(rc == 0 && info.pieces == 2 && info.dropped == 1 && info.cells == 8,
+              "pieces: two cubes touching only along an edge are two pieces (the unfixed one dropped)");
+        free(e.solid);
+    }
+
+    /* 15. marks and the view: fixed side orange from its side, loaded end purple from the other */
+    {
+        char err[SS_ERRLEN];
+        ss_vox v = grid(6, 2, 2, 1.0);
+        ss_box fix = side_box(&v, 0, 0, 7, 0.0), ld = side_box(&v, 0, 1, 0, -1.0);
+        uint8_t *mark = malloc(24), rgb[2 * 2 * 3];
+        int rm = ss_strength_marks(&v, &fix, 1, &ld, 1, mark);
+        int rn = ss_strength_render_view(&v, NULL, mark, 0, 0, 0, rgb, 2, 2, err);
+        int orange = 1;
+        for (int p = 0; p < 4; p++)
+            if (!(rgb[3 * p] == 230 && rgb[3 * p + 1] == 120 && rgb[3 * p + 2] == 0)) orange = 0;
+        check(rm == 0 && rn == 0 && orange, "render: the fixed side is orange when seen from that side");
+        int rp = ss_strength_render_view(&v, NULL, mark, 0, 1, 0, rgb, 2, 2, err);
+        int purple = 1;
+        for (int p = 0; p < 4; p++)
+            if (!(rgb[3 * p] == 150 && rgb[3 * p + 1] == 0 && rgb[3 * p + 2] == 200)) purple = 0;
+        check(rp == 0 && purple, "render: seen from the opposite side the loaded end is purple");
+        check(ss_strength_render_view(&v, NULL, mark, 0, 1, 0, rgb, 3, 2, err) != 0 && strstr(err, "image"),
+              "render: refuses an image of the wrong size");
+        free(mark);
+        free(v.solid);
+    }
+
+    /* 16. an L-shaped solid (extruded along y) seen from +y and from -y: mirror images */
+    {
+        char err[SS_ERRLEN];
+        int nx = 4, ny = 3, nz = 4;
+        ss_vox v = grid(nx, ny, nz, 1.0);
+        size_t nc = (size_t)nx * ny * nz;
+        double *val = malloc(nc * sizeof *val);
+        for (int z = 0; z < nz; z++) for (int y = 0; y < ny; y++) for (int x = 0; x < nx; x++) {
+            size_t c = (size_t)x + (size_t)nx * ((size_t)y + (size_t)ny * (size_t)z);
+            v.solid[c] = (x < 2 || z < 2);
+            val[c] = x + 1;
+        }
+        /* axis y: image x runs along z (w = nz), image y along x (h = nx) */
+        size_t w = (size_t)nz, h = (size_t)nx;
+        uint8_t *pos = malloc(w * h * 3), *neg = malloc(w * h * 3);
+        int rp = ss_strength_render_view(&v, val, NULL, 1, 1, 0, pos, w, h, err);
+        int rn = ss_strength_render_view(&v, val, NULL, 1, 0, 0, neg, w, h, err);
+        int mirror = rp == 0 && rn == 0, differ = 0;
+        for (size_t py = 0; py < h && mirror; py++)
+            for (size_t px = 0; px < w; px++)
+                for (int k = 0; k < 3; k++) {
+                    if (neg[3 * (py * w + px) + k] != pos[3 * (py * w + (w - 1 - px)) + k]) mirror = 0;
+                    if (neg[3 * (py * w + px) + k] != pos[3 * (py * w + px) + k]) differ = 1;
+                }
+        check(mirror && differ, "render: the L seen from +y and from -y are mirror images (and not the same image)");
+        free(pos); free(neg); free(val); free(v.solid);
+    }
+
+    /* 17. peaks and sn: identical for 1, 2, 4 and 7 threads; layer_dir is normalised */
+    {
+        char err[SS_ERRLEN];
+        int nx = 9, ny = 6, nz = 5;
+        ss_vox v = grid(nx, ny, nz, 0.7);
+        for (int z = 0; z < nz; z++) for (int y = 0; y < ny; y++) for (int x = 2; x <= nx - 2; x++)
+            if ((x + 2 * y + 3 * z) % 5 == 0) v.solid[x + (size_t)nx * (y + (size_t)ny * z)] = 0;
+        ss_box fix = { { 0, 0, 0 }, { 0, ny, nz }, 7, { 0, 0, 0 } };
+        ss_box ld = { { nx, 0, 0 }, { nx, ny, nz }, 0, { 0.5, 0, -1 } };
+        ss_material m = { 2000, 0.3 };
+        int T[4] = { 1, 2, 4, 7 };
+        ss_strength_result R[4];
+        int ok = 1;
+        for (int i = 0; i < 4; i++) {
+            ss_strength_opts o;
+            ss_strength_opts_default(&o);
+            o.threads = T[i];
+            o.layer_dir[0] = 1; o.layer_dir[1] = 1; o.layer_dir[2] = 0.5;
+            R[i].u = NULL;
+            if (ss_strength_solve(&v, &m, &fix, 1, &ld, 1, &o, &R[i], err) != 0) { printf("# %s\n", err); ok = 0; }
+        }
+        size_t nc = (size_t)nx * ny * nz;
+        for (int i = 1; i < 4 && ok; i++)
+            if (R[0].peak_vm_cell != R[i].peak_vm_cell || R[0].peak_s1_cell != R[i].peak_s1_cell ||
+                R[0].peak_sn_cell != R[i].peak_sn_cell || memcmp(&R[0].snmax, &R[i].snmax, sizeof(double)) != 0 ||
+                memcmp(R[0].sn, R[i].sn, sizeof(double) * nc) != 0)
+                ok = 0;
+        check(ok && R[0].snmax > 0.0 && v.solid[R[0].peak_sn_cell] && R[0].sn[R[0].peak_sn_cell] == R[0].snmax,
+              "peaks and sn: the same cells and bits for 1, 2, 4 and 7 threads");
+        /* the layer direction (1, 1, 0.5) and its unit vector give the same sn to rounding */
+        ss_strength_opts o;
+        ss_strength_opts_default(&o);
+        double L = sqrt(1.0 + 1.0 + 0.25);
+        o.layer_dir[0] = 1.0 / L; o.layer_dir[1] = 1.0 / L; o.layer_dir[2] = 0.5 / L;
+        ss_strength_result U;
+        int rc = ss_strength_solve(&v, &m, &fix, 1, &ld, 1, &o, &U, err);
+        double worst = 0.0, scale = 0.0;
+        for (size_t c = 0; c < nc && rc == 0; c++) {
+            double d = fabs(U.sn[c] - R[0].sn[c]);
+            if (d > worst) worst = d;
+            if (fabs(R[0].sn[c]) > scale) scale = fabs(R[0].sn[c]);
+        }
+        check(rc == 0 && worst <= 1e-9 * scale, "layer_dir: (1, 1, 0.5) and its unit vector give the same sn");
+        if (rc == 0) ss_strength_result_free(&U);
+        ss_strength_opts zl;
+        ss_strength_opts_default(&zl);
+        zl.layer_dir[0] = zl.layer_dir[1] = zl.layer_dir[2] = 0.0;
+        check(ss_strength_solve(&v, &m, &fix, 1, &ld, 1, &zl, &U, err) != 0 && strstr(err, "layer_dir"),
+              "layer_dir: refuses the zero vector");
+        for (int i = 0; i < 4; i++) ss_strength_result_free(&R[i]);
+        free(v.solid);
+    }
+
+    /* 18. the beam: tip against beam theory, sn a quarter along the top row, and the same beam moved
+     * in space gives the same solid and the same bits */
+    {
+        char err[SS_ERRLEN];
+        ss_vox v0 = { 0, 0, 0, 0, NULL }, v1 = { 0, 0, 0, 0, NULL };
+        ss_strength_result r0, r1;
+        double tip0 = NAN, sn0 = NAN, tip1 = NAN, sn1 = NAN;
+        int rc0 = beam_solve(0, 0, 0, &v0, &r0, &tip0, &sn0, err);
+        int rc1 = beam_solve(100.3, -7.7, 5, &v1, &r1, &tip1, &sn1, err);
+        check(rc0 == 0 && fabs(tip0 - 1.011) < 0.002, "beam 60x14x14 at h 2: mean tip deflection is 1.011 of FL^3/3EI (within 0.002)");
+        check(rc0 == 0 && fabs(sn0 - 1.0) < 0.04 && r0.sn[v0.nx / 4 + (size_t)v0.nx * ((size_t)(v0.ny / 2) + (size_t)v0.ny * (size_t)(v0.nz - 1))] > 0.0,
+              "beam: sn along x a quarter along, top row, within 4 % of beam theory");
+        int same_mask = rc0 == 0 && rc1 == 0 && v0.nx == v1.nx && v0.ny == v1.ny && v0.nz == v1.nz &&
+                        memcmp(v0.solid, v1.solid, (size_t)v0.nx * v0.ny * v0.nz) == 0;
+        int same_bits = same_mask && memcmp(r0.u, r1.u, sizeof(double) * 3 * (size_t)(v0.nx + 1) * (v0.ny + 1) * (v0.nz + 1)) == 0;
+        check(same_mask && same_bits, "beam moved by (100.3, -7.7, 5): the same solid mask and bit-identical u");
+        printf("# beam: tip ratio %.6f, sn ratio %.6f, shifted tip %.6f, shifted sn %.6f\n", tip0, sn0, tip1, sn1);
+        if (rc0 == 0) ss_strength_result_free(&r0);
+        if (rc1 == 0) ss_strength_result_free(&r1);
+        free(v0.solid);
+        free(v1.solid);
     }
 
     printf("1..%d\n", n_total);

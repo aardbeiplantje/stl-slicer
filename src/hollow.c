@@ -57,31 +57,6 @@ static double grid_cell(const ss_mesh *m, double want, size_t max_cells, double 
     return c < min_cell ? min_cell : c;
 }
 
-/* voxelize: cell (0,0,0) starts at (ox, oy, oz); gw x gh x nz cells */
-static int voxelize(const ss_mesh *m0, double c, double ox, double oy, double oz, int gw, int gh, int nz,
-                    uint8_t *g, char *err) {
-    ss_mesh m; memset(&m, 0, sizeof m);
-    if (ss_mesh_append(&m, m0, err)) return -1;
-    ss_mesh_translate(&m, -ox, -oy, -oz);
-    ss_params p; ss_params_default_saturn4(&p);
-    p.res_x = gw; p.res_y = gh; p.size_x = gw * c; p.size_y = gh * c;
-    p.flip_rows = p.flip_cols = 0; p.aa_level = 1; p.layer_mm = c;
-    size_t plane = (size_t)gw * gh;
-    ss_raster *r = ss_raster_new(&m, &p, err);
-    int rc = -1;
-    if (!r) goto done;
-    for (int z = 0; z < nz; z++) {
-        const uint8_t *rle; size_t len;
-        if (ss_raster_layer(r, (z + 1) * c, &rle, &len, NULL, err)) goto done;
-        if (ss_decode_binary(rle, len, g + (size_t)z * plane, plane)) { snprintf(err, SS_ERRLEN, "voxelize: bad layer %d", z); goto done; }
-    }
-    rc = 0;
-done:
-    if (r) ss_raster_free(r);
-    ss_mesh_free(&m);
-    return rc;
-}
-
 int ss_mesh_cured_mm3(const ss_mesh *m0, double cell_mm, double *out, char *err) {
     *out = 0;
     double dx = m0->max[0] - m0->min[0], dy = m0->max[1] - m0->min[1], dz = m0->max[2] - m0->min[2];
@@ -246,7 +221,7 @@ int ss_hollow(const ss_mesh *m, const ss_hollow_opts *o, ss_mesh *cavity, ss_hol
     int rc = -1;
     if (!g || !f || !d || !v || !zb) { snprintf(err, SS_ERRLEN, "out of memory (hollow grid)"); goto done; }
     /* the grid starts at oz: shift the mesh so its bottom is 2 cells up; layer z covers oz + [z, z+1) c */
-    if (voxelize(m, c, ox, oy, oz, gw, gh, gd, g, err)) goto done;
+    if (ss_voxelize(m, c, ox, oy, oz, gw, gh, gd, g, err)) goto done;
     const int32_t INF = 1 << 30;
     for (size_t i = 0; i < N; i++) f[i] = g[i] ? INF : 0;
     for (int z = 0; z < gd; z++) for (int y = 0; y < gh; y++) edt1(f + (size_t)z * plane + (size_t)y * gw, 1, gw, d, v, zb);
@@ -485,7 +460,7 @@ int ss_drain_plan(const ss_mesh *m, const ss_drain_opts *o, double *cuts, size_t
     uint8_t *hang = NULL; int32_t *heads = NULL;          /* pockets while the part hangs (closed pieces) */
     int rc = -1;
     if (!g || !out || !stack || !lab) { snprintf(err, SS_ERRLEN, "out of memory (drain grid)"); goto done; }
-    if (voxelize(m, c, ox, oy, 0, gw, gh, nz, g, err)) goto done;
+    if (ss_voxelize(m, c, ox, oy, 0, gw, gh, nz, g, err)) goto done;
     hang = calloc(N, 1); heads = malloc((size_t)gd * sizeof *heads);
     if (!hang || !heads) { snprintf(err, SS_ERRLEN, "out of memory (drain grid)"); goto done; }
     static const int dx6[6] = {1, -1, 0, 0, 0, 0}, dy6[6] = {0, 0, 1, -1, 0, 0}, dz6[6] = {0, 0, 0, 0, 1, -1};
@@ -722,7 +697,7 @@ int ss_chamfer_fill(const ss_mesh *m, const ss_chamfer_opts *o, ss_mesh *added, 
     double *tri = NULL; size_t ntri = 0, cap = 0;
     int rc = -1;
     if (!g || !a) { snprintf(err, SS_ERRLEN, "out of memory (chamfer grid)"); goto done; }
-    if (voxelize(m, c, ox, oy, oz, gw, gh, gd, g, err)) goto done;
+    if (ss_voxelize(m, c, ox, oy, oz, gw, gh, gd, g, err)) goto done;
     int zlow = -1;
     for (int z = 0; z < gd && zlow < 0; z++) for (size_t q = 0; q < plane; q++) if (g[(size_t)z * plane + q]) { zlow = z; break; }
     if (zlow < 0) { rc = 0; goto done; }

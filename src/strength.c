@@ -47,6 +47,10 @@ void ss_strength_opts_default(ss_strength_opts *o)
     o->tol = 1e-8;
     o->max_iter = 20000;
     o->mem_max = 0;
+    o->layer_dir[0] = 0.0;
+    o->layer_dir[1] = 0.0;
+    o->layer_dir[2] = 1.0;
+    o->progress = 0;
 }
 
 /* grid sizes with overflow checks; 0 on success */
@@ -71,10 +75,10 @@ size_t ss_strength_bytes(const ss_vox *v)
     if (!v || sizes(v, &nn, &nc, &sz) != 0) return SIZE_MAX;
     size_t np = (size_t)v->nz + 1;
     /* per node: x r p Ap invd (3 doubles each), cons (3 bytes), wcnt (1 byte);
-     * per solid cell (bounded by all cells): cell list (uint32), vm, s1;
+     * per solid cell (bounded by all cells): cell list (uint32), vm, s1, sn;
      * per node plane: layer offsets and three partial-sum arrays; per thread: its state */
     return nn * (15 * sizeof(double) + 4)
-         + nc * (sizeof(uint32_t) + 2 * sizeof(double))
+         + nc * (sizeof(uint32_t) + 3 * sizeof(double))
          + np * (sizeof(size_t) + 3 * sizeof(double))
          + (size_t)SS_MAX_THREADS * 128;
 }
@@ -352,7 +356,8 @@ typedef struct {
     int it;
     double rel;
     double pap;
-    double umax, vmmax, s1max;
+    double umax, vmmax, s1max, snmax;
+    size_t pvm, ps1, psn;       /* cell of each maximum in this thread's layers (SIZE_MAX if none) */
     pthread_t th;
 } wk_t;
 
@@ -370,7 +375,9 @@ struct shared {
     double *invd;               /* per dof: 1 / diagonal (1 for fixed dofs) */
     double *x, *r, *p, *Ap;     /* x is the answer */
     double *pa, *pb, *pc;       /* per node plane: p.Ap, r.r, r.z partial sums */
-    double *vm, *s1;
+    double *vm, *s1, *sn;
+    double dir[3];              /* unit layer direction */
+    int progress;
     double bnorm, rz0, tol;
     int max_iter;
     int nth;
@@ -474,7 +481,8 @@ static void stress_range(shared_t *sh, wk_t *w, size_t z0, size_t z1, size_t k0,
 {
     const ss_vox *v = sh->v;
     size_t per = (size_t)v->nx * (size_t)v->ny;
-    double vmmax = 0.0, s1max = 0.0, umax = 0.0;
+    double vmmax = 0.0, s1max = 0.0, snmax = 0.0, umax = 0.0;
+    size_t pvm = SIZE_MAX, ps1 = SIZE_MAX, psn = SIZE_MAX;
     for (size_t z = z0; z < z1; z++)
     for (size_t c = z * per; c < (z + 1) * per; c++) {
         if (!v->solid[c]) continue;
@@ -506,8 +514,15 @@ static void stress_range(shared_t *sh, wk_t *w, size_t z0, size_t z1, size_t k0,
         }
         sh->vm[c] = von_mises(sig[0], sig[1], sig[2], sig[5], sig[4], sig[3]);
         sh->s1[c] = max_principal(sig[0], sig[1], sig[2], sig[5], sig[4], sig[3]);
-        if (sh->vm[c] > vmmax) vmmax = sh->vm[c];
-        if (sh->s1[c] > s1max) s1max = sh->s1[c];
+        /* normal stress along the unit layer direction d: d.sigma.d */
+        const double *d = sh->dir;
+        sh->sn[c] = d[0] * d[0] * sig[0] + d[1] * d[1] * sig[1] + d[2] * d[2] * sig[2]
+                  + 2.0 * (d[0] * d[1] * sig[5] + d[0] * d[2] * sig[4] + d[1] * d[2] * sig[3]);
+        /* the first solid cell of the range starts each maximum; later cells need a strict excess,
+         * so the lowest index wins ties (the ranges are visited in index order) */
+        if (pvm == SIZE_MAX || sh->vm[c] > vmmax) { vmmax = sh->vm[c]; pvm = c; }
+        if (ps1 == SIZE_MAX || sh->s1[c] > s1max) { s1max = sh->s1[c]; ps1 = c; }
+        if (psn == SIZE_MAX || sh->sn[c] > snmax) { snmax = sh->sn[c]; psn = c; }
     }
     size_t per_n = 3 * sh->sz;
     for (size_t k = k0; k < k1; k++)
@@ -517,6 +532,10 @@ static void stress_range(shared_t *sh, wk_t *w, size_t z0, size_t z1, size_t k0,
         }
     w->vmmax = vmmax;
     w->s1max = s1max;
+    w->snmax = snmax;
+    w->pvm = pvm;
+    w->ps1 = ps1;
+    w->psn = psn;
     w->umax = umax;
 }
 
@@ -542,6 +561,8 @@ static int run_cg(shared_t *sh, wk_t *w)
         k_update(sh, k0, k1, alpha);           BAR();
         it++;
         rel = sqrt(plane_sum(sh->pb, np)) / sh->bnorm;
+        if (sh->progress && w->tid == 0 && it % 200 == 0)
+            fprintf(stderr, "progress: solve, iteration %d, residual %.3e\n", it, rel);
         if (rel <= sh->tol) { code = 1; break; }
         double rzn = plane_sum(sh->pc, np);
         double beta = rzn / rz;
@@ -590,6 +611,12 @@ static int opts_ok(const ss_strength_opts *o, char *err)
         snprintf(err, SS_ERRLEN, "max_iter: %d must be at least 1", o->max_iter);
         return 0;
     }
+    const double *d = o->layer_dir;
+    double L2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+    if (!isfinite(d[0]) || !isfinite(d[1]) || !isfinite(d[2]) || !(L2 > 0.0) || !isfinite(L2)) {
+        snprintf(err, SS_ERRLEN, "layer_dir: (%g, %g, %g) must be a finite, non-zero vector", d[0], d[1], d[2]);
+        return 0;
+    }
     return 1;
 }
 
@@ -611,6 +638,7 @@ static void release(shared_t *sh, wk_t *wk, int keep)
         free(sh->x);
         free(sh->vm);
         free(sh->s1);
+        free(sh->sn);
     }
 }
 
@@ -660,6 +688,12 @@ int ss_strength_solve(const ss_vox *v, const ss_material *m,
     sh.E = m->E;
     sh.tol = o->tol;
     sh.max_iter = o->max_iter;
+    sh.progress = o->progress != 0;
+    {
+        double L = sqrt(o->layer_dir[0] * o->layer_dir[0] + o->layer_dir[1] * o->layer_dir[1]
+                        + o->layer_dir[2] * o->layer_dir[2]);
+        for (int k = 0; k < 3; k++) sh.dir[k] = o->layer_dir[k] / L;
+    }
 
     double K[DOFS_PER_EL][DOFS_PER_EL];
     unit_stiffness(m->nu, K);
@@ -691,12 +725,13 @@ int ss_strength_solve(const ss_vox *v, const ss_material *m,
     sh.lstart = calloc(sh.np, sizeof(size_t));
     sh.vm = calloc(nc, sizeof(double));
     sh.s1 = calloc(nc, sizeof(double));
+    sh.sn = calloc(nc, sizeof(double));
     sh.pa = calloc(sh.np, sizeof(double));
     sh.pb = calloc(sh.np, sizeof(double));
     sh.pc = calloc(sh.np, sizeof(double));
     wk = calloc((size_t)threads, sizeof *wk);
     if (!sh.cons || !sh.wcnt || !sh.invd || !sh.x || !sh.r || !sh.p || !sh.Ap || !sh.cells || !sh.lstart ||
-        !sh.vm || !sh.s1 || !sh.pa || !sh.pb || !sh.pc || !wk) {
+        !sh.vm || !sh.s1 || !sh.sn || !sh.pa || !sh.pb || !sh.pc || !wk) {
         snprintf(err, SS_ERRLEN, "out of memory for %zu nodes", nn);
         release(&sh, wk, 0);
         return -1;
@@ -834,19 +869,27 @@ int ss_strength_solve(const ss_vox *v, const ss_material *m,
         snprintf(err, SS_ERRLEN, "the stiffness is not positive (pAp %g)", wk[0].pap);
         goto fail;
     }
-    double umax = 0.0, vmmax = 0.0, s1max = 0.0;
+    /* maxima in thread order: the ranges ascend in cell index, so a strict excess keeps the lowest index */
+    double umax = 0.0, vmmax = 0.0, s1max = 0.0, snmax = 0.0;
+    size_t pvm = SIZE_MAX, ps1 = SIZE_MAX, psn = SIZE_MAX;
     for (int t = 0; t < sh.nth; t++) {
         if (wk[t].umax > umax) umax = wk[t].umax;
-        if (wk[t].vmmax > vmmax) vmmax = wk[t].vmmax;
-        if (wk[t].s1max > s1max) s1max = wk[t].s1max;
+        if (wk[t].pvm != SIZE_MAX && (pvm == SIZE_MAX || wk[t].vmmax > vmmax)) { vmmax = wk[t].vmmax; pvm = wk[t].pvm; }
+        if (wk[t].ps1 != SIZE_MAX && (ps1 == SIZE_MAX || wk[t].s1max > s1max)) { s1max = wk[t].s1max; ps1 = wk[t].ps1; }
+        if (wk[t].psn != SIZE_MAX && (psn == SIZE_MAX || wk[t].snmax > snmax)) { snmax = wk[t].snmax; psn = wk[t].psn; }
     }
 
     out->u = sh.x;
     out->vm = sh.vm;
     out->s1 = sh.s1;
+    out->sn = sh.sn;
     out->umax = umax;
     out->vmmax = vmmax;
     out->s1max = s1max;
+    out->snmax = snmax;
+    out->peak_vm_cell = pvm;
+    out->peak_s1_cell = ps1;
+    out->peak_sn_cell = psn;
     out->iters = wk[0].it;
     out->rel_res = wk[0].rel;
     release(&sh, wk, 1);
@@ -863,11 +906,12 @@ void ss_strength_result_free(ss_strength_result *r)
     free(r->u);
     free(r->vm);
     free(r->s1);
+    free(r->sn);
     memset(r, 0, sizeof *r);
 }
 
 /* blue (0) - green (0.5) - red (1), integer arithmetic on the fraction (no fast-math surprises) */
-static void colour_of(double t, uint8_t *c)
+void ss_strength_colour_of(double t, uint8_t *c)
 {
     if (!(t > 0.0)) t = 0.0;
     if (t > 1.0) t = 1.0;
@@ -918,7 +962,7 @@ int ss_strength_render_plane(const ss_vox *v, const ss_strength_result *r, int a
             size_t c = (size_t)c3[0] + (size_t)n[0] * ((size_t)c3[1] + (size_t)n[1] * (size_t)c3[2]);
             uint8_t *o = rgb + 3 * (py * w + px);
             if (!v->solid[c]) { o[0] = o[1] = o[2] = 255; continue; }
-            colour_of(f[c] / smax, o);
+            ss_strength_colour_of(f[c] / smax, o);
         }
     return 0;
 }

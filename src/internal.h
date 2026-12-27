@@ -11,6 +11,13 @@ int ss_chamfer(int32_t *dist, int gw, int gh);
 #include "stlslice.h"
 void ss_raster_bottom_comp(ss_raster *r, double mm);
 void ss_raster_hole_comp(ss_raster *r, double mm, double max_d_mm);
+/* shared voxelizer (voxel.c): the raster of m0 on cells of c mm, cell (0,0,0) at (ox, oy, oz), gw x gh x nz
+ * cells, one sample at each cell centre. g holds gw*gh*nz bytes, index x + gw*(y + gh*z), 1 = solid.
+ * 0, or -1 with err set. */
+int ss_voxelize(const ss_mesh *m0, double c, double ox, double oy, double oz, int gw, int gh, int nz,
+                uint8_t *g, char *err);
+/* blue-green-red colour of t (clamped to 0..1) into rgb (strength.c, shared with strength_mesh.c) */
+void ss_strength_colour_of(double t, uint8_t *c);
 #define SS_MAX_THREADS 64   /* worker threads at most (slicing, orientation) */
 
 /* qsort with an empty (maybe NULL) array is undefined: sort only two or more */
