@@ -72,8 +72,8 @@ between the steps. Rules below apply to both tools unless a rule names one.
   Run `make` after editing `lib/*.pm` or `src/*`. After adding a new `.pm` or C
   source, run `perl Makefile.PL` first, or the new file is not built.
 - Layout: `src/` (C: mesh, check, orient, hollow, support, openings, walls,
-  raster, goo, rle, ...), `STLSlicer.xs` (XS glue), `lib/STLSlicer/` (Perl:
-  Mesh, Orient, Openings, Prepare, Support, Walls, Job, Profile, Report,
+  raster, goo, preview, strength), `STLSlicer.xs` (XS glue), `lib/STLSlicer/` (Perl:
+  Mesh, Orient, Openings, Prepare, Walls, Job, Profile, Report,
   Calibrate, Plate, Goo, Datasheet), `bin/stl2goo` (the CLI), `aicli/` (the aicli
   tool patch and its tests), `profiles/printers`, `profiles/resins`, `t/`
   (`prove -lr t`), `t/data/` (tiny fixtures only), `docs/` (`goo-format.md` is the
@@ -124,6 +124,16 @@ between the steps. Rules below apply to both tools unless a rule names one.
   `kerst_puzzle_dooske.goo`. Do not commit them, do not decode the `.lys` (it is
   proprietary), and do not commit vendor TDS text or PDFs.
 
+## Who does the work (user, 2026-12-27)
+
+- Programming, commits, pushes and maintenance (docs upkeep, cleanup, test
+  runs) go to **Haiku subagents** (Agent tool, `model: haiku`).
+- The main session writes the specification (files, interfaces, numbers to
+  reach, tests), reviews the diff and checks the reported results itself
+  before anything is committed. An agent's "tests pass" is not a review.
+- One agent at a time in this working tree. Each agent is told to read this
+  file, and commits only when its task says so.
+
 ## Git
 
 - Commit to the branch that is checked out (`main`, pushed to
@@ -133,9 +143,9 @@ between the steps. Rules below apply to both tools unless a rule names one.
 - Never `git push --force` or `git reset --hard` (denied by the auto-mode
   rules).
 - Don't run `git stash` while tests run.
-- Commit messages end with the attribution line
-  `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`. That is the only
-  place a model name goes: no model ids in code, PLAN.md, docs or test output.
+- Commit messages end with the attribution line the harness gives for the
+  session. That is the only place the assistant's own model name goes: not in
+  code, docs or test output.
 - Send a commit id to another session only after reading it from git
   (`git rev-parse` or `git log`). Two wrong ids were sent to aicli once.
 

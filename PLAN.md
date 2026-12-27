@@ -111,7 +111,7 @@ answers "ok" or adjusts in plain words.
    `plan_hash`, and the model ends its turn before exporting.
 
 **Layout.** `src/` (C), `STLSlicer.xs` (XS), `lib/STLSlicer/` (Perl: Mesh,
-Orient, Openings, Prepare, Support, Walls, Job, Profile, Report, Calibrate),
+Orient, Openings, Prepare, Walls, Job, Profile, Report, Calibrate),
 `bin/stl2goo`, `profiles/printers`, `profiles/resins`, `t/` (`prove -lr t`),
 `t/data/` (tiny fixtures only), `docs/`, `tools/` (golden, fuzz, cross-check,
 goo-dump, goo-compare), `aicli/` (the tool patch and its tests), `proto/`
