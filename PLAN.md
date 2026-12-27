@@ -5,8 +5,8 @@ aicli gate and tool names:
 - **`stl2goo`** (built): `.stl` → `.goo` for Elegoo MSLA printers. aicli tools
   `slice_inspect`, `slice_plan`, `slice_export`, `slice_profile`,
   `slice_calibrate`; gate `AI_STL2GOO`.
-- **`stl-strength`** (planned, M12): a strength check of a printed part under
-  loads. aicli tool `strength_check`; gate `AI_STL_STRENGTH`.
+- **`stl-strength`** (built as a CLI, M12; the aicli tool `strength_check` is open): a
+  strength check of a printed part under loads. Gate `AI_STL_STRENGTH`.
 
 The GitHub repository is still `stl-slicer`. Sections below use "the slicer"
 for `stl2goo` and name the strength check where it differs.
@@ -421,7 +421,7 @@ Schema-constrained tool arguments: not added to rocm-inference (decided 2026-12-
 | M9 | Saturn 4 Ultra profile complete (needs an Elegoo-made `.goo`), more printers, other encoders, MCP wrapper, upload | **deferred** (user, 2026-12-27) |
 | M10 | aarch64 check of the C engine under qemu-user | done for the engine; the Perl/XS layer on ARM is not needed (stl2goo runs in aicli on x86_64) |
 | M11 | Design proposals for own designs (`design: own`, accepted by id): `vent`, `flat`, `chamfer`; open: `thicken` | done except `thicken` (waits for a measured wall) |
-| M12 | Strength check for printed parts, `stl-strength` (core built, the rest open) | §M12 below |
+| M12 | Strength check for printed parts, `stl-strength` (core and CLI built; report and aicli tool open) | §M12 below |
 
 ### M11 rules (for own designs only)
 A downloaded model keeps its geometry (hard rule 5). For a part with
@@ -436,7 +436,7 @@ accepts it by id (a typed `accept`, recorded in `job.json`).
 grid, 2×2×2 Gauss, matrix-free Jacobi-preconditioned CG, stresses at element
 centres; the element product is in Hadamard form, eight 3×3 blocks; threads split
 the work by z planes with identical bits for any thread count),
-`tools/strength_test.c` and `t/20_strength.t` (25 checks). Measured: the bar in
+`tools/strength_test.c` and `t/20_strength.t` (56 checks after the review fixes). Measured: the bar in
 tension is exact (stress error 2e-11); the cantilever tip reads 1.026 of beam theory
 for a 300×70×70 beam at h 0.2 (1.47 M cells, 4 threads, tol 1e-8: 134 s, 1497
 iterations, 216 MB peak); the same beam at h 2.0, 1.0 and 0.5 reads 1.011, 1.022 and
@@ -446,8 +446,8 @@ one thread, and 0.018 s on four. The 40×4×4 and 80×8×8 tip readings (0.965, 
 and the plate with a hole (peak 2.5× the net section at 80 cells; a voxel hole reads
 low) stand. The colour render of one cutting plane (blue at 0, green at half the
 maximum, red at the maximum; void white) is built as `ss_strength_render_plane`; the PNG
-file comes from the Perl writer with the CLI. **Not built**: voxelising a mesh, the CLI
-`stl-strength`, the report, the aicli tool. **Open**: a better preconditioner
+file comes from the Perl writer with the CLI. Voxelising, the CLI, the two-cell-size
+check and the PNG sheets are built since (below). **Open**: a better preconditioner
 (multigrid) to cut the iterations; the aarch64 comparison (strength is not in
 `tools/golden.c`).
 A tool that answers "will this printed part hold the load I designed it for?"
@@ -494,6 +494,26 @@ golden tests and `.goo` bytes are unaffected.
 - **Order**: after the test prints (M3–M7), since the material numbers come from
   them, and after M8 if the CPU solve is too slow. First the C core and tests, then
   the CLI `stl-strength`, its report, and the aicli tool `strength_check`.
+
+**Built (2026-12-27, step 1 and 2)**: mesh to voxels (`src/strength_mesh.c`, shared
+voxeliser `src/voxel.c`, one sample per cell centre, a grid centred on the mesh;
+`hollow.c` uses the same voxeliser), held pieces (a piece is held by three fixed nodes
+not on one line; loose pieces are dropped, a loaded loose piece is refused), faces and
+boxes in model mm, the layer-direction stress, the cutting-plane and side renders,
+the XS calls (`_strength_run`: one solve at one cell size), `lib/STLSlicer/Strength.pm`
+(the policy: cell and memory fit, criterion, safety, risks, PNG sheets) and
+`bin/stl-strength`. Tests: `tools/strength_test.c` (56 checks, C) and
+`t/21_strength_cli.t` (112 checks, CLI). The CLI compares the peak at 1.5 × the cell and
+says how far it moved. Numbers: the 60×14×14 beam at 2 mm reads 1.026 of beam theory
+at the largest node (mean tip 1.011), and its principal peak sits at the clamp corner,
+where the risk line says so. Review fixes (2026-12-27): an unheld loaded piece under 0.5 % of the solid is a crumb, dropped (each load box must still touch a held piece); the safety verdict is true, false or null, with `safety.note` whenever it is null or uncertain (a peak moved more than 15 % by a 1.5 × cell divides the factor by 1 + |change|/100; with no usable coarser run a factor under 2 × wanted is null); the y views and the y section are drawn z up (mapped in Perl, the engine axes unchanged); the datasheet tensile strength, elongation and flexural modulus are kept in the resin (`data.datasheet`, checked by `profiles --new`) and `--resin` uses them (a range: the lower end, named in the sources); small holes are a limit, not a risk of the run; the JSON rounds positions to 0.001 mm and stresses to 4 places, with the factors from the unrounded values.
+**Open**: the report (HTML), the aicli tool `strength_check`, gravity loads, pressure
+loads (see Ideas: not planned), a better preconditioner (multigrid), the aarch64
+comparison.
+
+**Ideas (user, 2026-12-27, not planned)**
+- Pressure loads on inner surfaces (a whistle being blown, a small tank): blowing is about 1-10 kPa, so stresses stay far below a hard resin's strength; drops and bites matter more.
+- Pitch estimate for whistles and other wind parts: chamber volume, opening area and neck length measured from the mesh, Helmholtz f = c/2pi * sqrt(A/(V*L)); a rough guide only. Simulating the sound itself (turbulent jet coupled to acoustics) is out of scope.
 
 ## 11. Risks
 

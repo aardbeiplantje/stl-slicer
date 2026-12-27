@@ -13,7 +13,7 @@ WriteMakefile(
     ABSTRACT      => 'STL to GOO slicer for resin printers',
     LICENSE       => 'mit',
     MIN_PERL_VERSION => '5.036',
-    EXE_FILES     => ['bin/stl2goo'],
+    EXE_FILES     => ['bin/stl2goo', 'bin/stl-strength'],
     INC           => '-Isrc',
     LIBS          => ['-lm -lpthread'],
     MYEXTLIB      => 'src/libstlslice$(LIB_EXT)',
@@ -21,7 +21,7 @@ WriteMakefile(
     TEST_REQUIRES => { 'Test::More' => 0 },
     clean         => { FILES => 'src/*.o src/libstlslice$(LIB_EXT) tools/goo-compare t/tmp' },
     test          => { TESTS => 't/*.t' },
-    depend        => { '$(OBJECT)' => 'src/stlslice.h' },   # the XS glue sees the engine's structs
+    depend        => { '$(OBJECT)' => 'src/stlslice.h src/strength.h' },   # the XS glue sees the engine's structs
 );
 
 sub MY::postamble {

@@ -2,7 +2,7 @@ package TestSTL;
 # Write small binary STL test meshes.
 use v5.36;
 use Exporter 'import';
-our @EXPORT_OK = qw(box_tris frame_tris sphere_tris write_stl run_cli read_stl_tris);
+our @EXPORT_OK = qw(box_tris frame_tris sphere_tris write_stl run_cli run_bin read_stl_tris);
 use JSON::PP ();
 
 # 12 triangles of an axis-aligned box, outward normals (CCW seen from outside); $inward flips them
@@ -44,18 +44,21 @@ sub write_stl ($path, @tris) {
 # run bin/stl2goo, return (exit code, decoded JSON)
 # runs the CLI; a Perl warning on its stderr fails the calling test (the tool runner shows stderr to the user)
 my $ERRN = 0;
-sub run_cli (@args) {
+sub run_cli (@args) { run_bin('bin/stl2goo', @args) }
+
+# runs another bin/ script (the same guard and decoding); returns (exit code, decoded JSON)
+sub run_bin ($bin, @args) {
     my $out = '';
     my $errf = "/tmp/stl2goo-test-$$-" . $ERRN++ . '.err';
     my $pid = open(my $fh, '-|') // die "fork: $!";
-    if (!$pid) { open STDERR, '>', $errf or exit 127; exec $^X, 'bin/stl2goo', @args or exit 127 }
+    if (!$pid) { open STDERR, '>', $errf or exit 127; exec $^X, $bin, @args or exit 127 }
     { local $/; $out = <$fh> }
     close $fh;
     my $code = $? >> 8;
     if (open my $e, '<', $errf) {
         my @w = grep { m/ at \S+ line \d+\.?$/ && !m/^stl2goo: / } <$e>;
         close $e;
-        if (@w) { require Test::More; Test::More::fail("no Perl warnings from stl2goo $args[0]"); Test::More::diag(@w) }
+        if (@w) { require Test::More; Test::More::fail("no Perl warnings from $bin $args[0]"); Test::More::diag(@w) }
     }
     unlink $errf;
     my $j = eval { JSON::PP->new->utf8->decode($out) };     # the CLI prints UTF-8

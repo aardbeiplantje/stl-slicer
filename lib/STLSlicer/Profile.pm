@@ -194,6 +194,23 @@ sub _merge ($a, $b) {
 }
 
 # new_resin($id, base => ID, data => {...}, replace => 0) -> { path, profile, warnings, changed }
+# the mechanical values of a resin's datasheet (stl-strength reads them): a number, or [low, high]
+my %MECH = (tensile_mpa => [1, 200], elongation_pct => [0, 1000], flexural_modulus_mpa => [1, 20000]);
+sub _datasheet_check ($ds) {
+    for my $k (sort keys %MECH) {
+        next unless exists $ds->{$k};
+        my ($min, $max) = @{ $MECH{$k} };
+        my $v = $ds->{$k};
+        if (ref $v eq 'ARRAY') {
+            die { reason => "datasheet.$k must be a number or [low, high]" } unless @$v == 2;
+            my @r = map { _num($_, "datasheet.$k", $min, $max) } @$v;
+            die { reason => "datasheet.$k: low ($r[0]) must not be above high ($r[1])" } if $r[0] > $r[1];
+        } else {
+            _num($v, "datasheet.$k", $min, $max);
+        }
+    }
+}
+
 sub new_resin ($self, $id, %o) {
     die { reason => "profile id must be a lower-case word (a-z 0-9 . _ -), such as 'elegoo-abs-like-grey'" } unless _id_ok($id);
     my $data = $o{data} // {};
@@ -208,6 +225,7 @@ sub new_resin ($self, $id, %o) {
         elsif ($t eq 'range') { die { reason => "$k must be [low, high]" } unless ref $v eq 'ARRAY' && @$v == 2 && !grep { !defined || ref || !m/\A\d+(?:\.\d+)?\z/ } @$v }
         else { _num($v, $k, @$t) }
     }
+    _datasheet_check($data->{datasheet}) if ref $data->{datasheet} eq 'HASH';
     my $existing = $self->path('resins', $id);
     die { reason => "resin profile '$id' exists ($existing); give replace to overwrite it, or another id", options => [$self->list('resins')] }
         if $existing && !$o{replace};

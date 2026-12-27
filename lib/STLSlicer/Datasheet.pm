@@ -137,6 +137,11 @@ sub extract (%o) {
         $ds{$_} = $r->[0] == $r->[1] ? $r->[0] : $r;
     }
     $ds{post_cure} = $v->('post_cure') if defined $v->('post_cure');
+    # the mechanical values (a number, or the range given): kept for stl-strength --resin
+    for (qw(tensile_mpa elongation_pct flexural_modulus_mpa)) {
+        my $x = $v->($_) // next;
+        $ds{$_} = ref $x eq 'ARRAY' ? [sort { $a <=> $b } @$x] : $x;
+    }
     my $src = join ', ', grep { defined && length } ($o{url} // $o{file}), (defined $v->('date') ? "dated " . $v->('date') : undef);
     $ds{source} = "TDS" . ($src ne '' ? ": $src" : '') if %ds;
     my %data;

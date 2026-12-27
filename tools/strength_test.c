@@ -653,6 +653,73 @@ int main(void)
         free(v1.solid);
     }
 
+    /* 16. crumbs: an unheld piece under 0.5 % of the solid cells that a load touches is dropped (and
+     * counted in crumbs_loaded), and the solve is then bit-identical to the same part without it. A
+     * load box that touches only a crumb is refused, and so is a loaded unheld piece of 0.5 % or more.
+     * Block x 0..29 (3000 cells, 10 x 10 section), fixed on the x = 0 face. */
+    {
+        char err[SS_ERRLEN];
+        const int NX = 40, NY = 10, NZ = 10;
+        ss_material mat = { 2000.0, 0.3 };
+        ss_box fix = { { 0, 0, 0 }, { 0, NY, NZ }, 7, { 0, 0, 0 } };
+        ss_box both = { { 25, 0, 0 }, { 34, NY, NZ }, 0, { 0, 0, -10.0 } };
+        ss_box crumb_only = { { 32, 0, 0 }, { 34, 4, NZ }, 0, { 0, 0, -10.0 } };
+        ss_vox with = grid(NX, NY, NZ, 1.0), without = grid(NX, NY, NZ, 1.0), big = grid(NX, NY, NZ, 1.0);
+        memset(with.solid, 0, (size_t)NX * NY * NZ);
+        memset(without.solid, 0, (size_t)NX * NY * NZ);
+        memset(big.solid, 0, (size_t)NX * NY * NZ);
+        for (int z = 0; z < NZ; z++) for (int y = 0; y < NY; y++) for (int x = 0; x < 30; x++) {
+            size_t c = (size_t)x + (size_t)NX * ((size_t)y + (size_t)NY * (size_t)z);
+            with.solid[c] = without.solid[c] = big.solid[c] = 1;
+        }
+        /* crumb: x 33..34, y 0..4, z 0 = 10 cells; big loaded piece: x 33..35, y 0..9, z 0 = 30 cells */
+        for (int y = 0; y <= 4; y++) for (int x = 33; x <= 34; x++) with.solid[(size_t)x + (size_t)NX * (size_t)y] = 1;
+        for (int y = 0; y < NY; y++) for (int x = 33; x <= 35; x++) big.solid[(size_t)x + (size_t)NX * (size_t)y] = 1;
+
+        ss_strength_setup info;
+        uint8_t *keep = malloc((size_t)NX * NY * NZ);   /* the crumb grid before prepare, for the refusals */
+        if (!keep) abort();
+        memcpy(keep, with.solid, (size_t)NX * NY * NZ);
+        int rc = ss_strength_prepare(&with, &fix, 1, &both, 1, &info, err);
+        check(rc == 0 && info.pieces == 2 && info.dropped == 1 && info.crumbs_loaded == 1 && info.cells == 3000 &&
+              fabs(info.dropped_mm3 - 10.0) < 1e-9,
+              "crumbs: a loaded 10-cell piece beside a held block is dropped (crumbs_loaded 1, 3000 cells left)");
+        ss_strength_setup info0;
+        int rc0 = ss_strength_prepare(&without, &fix, 1, &both, 1, &info0, err);
+        ss_strength_result r1, r0;
+        int s1 = rc == 0 && ss_strength_solve(&with, &mat, &fix, 1, &both, 1, NULL, &r1, err) == 0;
+        int s0 = rc0 == 0 && ss_strength_solve(&without, &mat, &fix, 1, &both, 1, NULL, &r0, err) == 0;
+        int same = s1 && s0 && r1.umax == r0.umax && r1.umax > 0.0 &&
+                   memcmp(r1.u, r0.u, sizeof(double) * 3 * (size_t)(NX + 1) * (NY + 1) * (NZ + 1)) == 0;
+        check(same, "crumbs: the solve with the dropped crumb is bit-identical to the part without it (the force is unchanged)");
+        if (s1) ss_strength_result_free(&r1);
+        if (s0) ss_strength_result_free(&r0);
+
+        ss_vox v2 = grid(NX, NY, NZ, 1.0);
+        memcpy(v2.solid, keep, (size_t)NX * NY * NZ);
+        int bad = ss_strength_prepare(&v2, &fix, 1, &crumb_only, 1, &info, err) != 0 &&
+                  strstr(err, "touches only pieces that are not held") != NULL;
+        check(bad, "crumbs: a load box that touches only a crumb is refused");
+        memcpy(v2.solid, keep, (size_t)NX * NY * NZ);
+        ss_box two[2] = { both, crumb_only };
+        bad = ss_strength_prepare(&v2, &fix, 1, two, 2, &info, err) != 0 &&
+              strstr(err, "touches only pieces that are not held") != NULL;
+        check(bad, "crumbs: with two load boxes, one touching only a crumb, the run is refused");
+
+        ss_box across = { { 32, 0, 0 }, { 36, NY, NZ }, 0, { 0, 0, -10.0 } };
+        ss_vox v3 = grid(NX, NY, NZ, 1.0);
+        memcpy(v3.solid, big.solid, (size_t)NX * NY * NZ);
+        check(ss_strength_prepare(&v3, &fix, 1, &across, 1, &info, err) != 0 &&
+              strstr(err, "a loaded piece is not held by any fixed face") != NULL,
+              "crumbs: a loaded unheld piece of 30 cells (0.5 % or more of the solid) is refused");
+        free(keep);
+        free(v2.solid);
+        free(v3.solid);
+        free(with.solid);
+        free(without.solid);
+        free(big.solid);
+    }
+
     printf("1..%d\n", n_total);
     return n_fail ? 1 : 0;
 }

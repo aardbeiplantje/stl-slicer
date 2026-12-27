@@ -8,7 +8,7 @@ chat model served by rocm-inference. The GitHub repository is still named
 | tool | binary | aicli tool | gate | state |
 |---|---|---|---|---|
 | slicing: `.stl` → `.goo` for Elegoo MSLA printers | `stl2goo` | `slice_inspect`, `slice_plan`, `slice_export`, `slice_profile`, `slice_calibrate` | `AI_STL2GOO` | built |
-| strength check of a printed part (M12) | `stl-strength` | `strength_check` | `AI_STL_STRENGTH` | planned |
+| strength check of a printed part (M12) | `stl-strength` | `strength_check` (not yet) | `AI_STL_STRENGTH` | built (CLI) |
 
 Both use the same C library (`libstlslice`) and the same mesh and voxel code.
 Each has its own aicli gate, so either can be switched off on its own.
@@ -39,9 +39,13 @@ Headless, mostly unattended toolchain that turns an `.stl` into a ready-to-print
 Printers: **Elegoo Saturn 4** first, with the **Saturn 4 Ultra** as a second
 profile. Printers and resins are JSON profiles.
 
-The strength check (`stl-strength`, PLAN §10 M12) is planned, not built: linear
-static analysis of a part under loads, with the numbers and the weakest places,
-for CAD parts. It changes no geometry and is not a design tool.
+The strength check (`stl-strength`, PLAN §10 M12) is built as a CLI: linear static
+analysis of a part under loads (fixed faces or boxes, forces in N), with the peak
+stress and where it is, the safety factor against the resin's strength when one is
+given, the stress across the layers, displacement, the two-cell-size check and PNG
+sheets of the setup, the stress and the sections. It changes no geometry and is not a
+design tool. Values that are not given (strength, modulus, elongation) are reported
+as null and listed in `missing`; nothing is invented. `--resin` takes the tensile strength, elongation at break and flexural modulus from the resin's datasheet (a range: the lower end; the source is named in the JSON).
 
 ## Status
 
@@ -130,6 +134,7 @@ bin/stl2goo calibrate --matrix --resin my-abs --layer 0.05                  # ex
 bin/stl2goo calibrate --job slices/matrix-my-abs-0.05 --survived '{"tile":"T4","plate":"ok"}'
 bin/stl2goo calibrate --job slices/calib-my-abs-0.05 --survived '{"cantilever_mm":4,"pin_d_mm":0.5,"hole_d_mm":0.8,"slope_deg":30,"island_mm2":36,"wall_mm":0.5,"plate":"ok"}'
 bin/stl2goo datasheet --pdf slices/tds/abs-like.pdf --url URL           # values + the lines they came from
+bin/stl-strength --stl part.stl --fix -z --load +z=0,0,-10 --strength-mpa 50 --elongation-pct 5 --modulus-mpa 2000 --dir out/part   # JSON; setup/stress/section PNGs in out/part
 bin/stl2goo profiles --new my-abs --from default --data '{"name":"My ABS","tds":"URL","density_g_ml":1.08,
     "families":{"elegoo-saturn-4":{"layers":{"0.05":{"exposure_s":2.4}}}}}'   # or --data-file F, --replace
 ```

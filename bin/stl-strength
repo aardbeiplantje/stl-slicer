@@ -1,0 +1,71 @@
+#!/usr/bin/perl
+# stl-strength: linear static stress and safety factors of a printed part (PLAN M12).
+# One JSON object on stdout; human messages on stderr. Exit 0 = ok, 2 = refused (JSON error with
+# reason and options), 1 = failure. The policy is in lib/STLSlicer/Strength.pm.
+use v5.36;
+use FindBin;
+use lib "$FindBin::RealBin/../lib", "$FindBin::RealBin/../blib/lib", "$FindBin::RealBin/../blib/arch";
+use Getopt::Long qw(GetOptionsFromArray);
+use JSON::PP ();
+use POSIX ();
+
+my $JSON = JSON::PP->new->canonical->pretty->utf8;
+
+sub out ($obj) { print $JSON->encode($obj); }
+sub refuse ($reason, $options = undef) {
+    out({ error => { reason => $reason, (defined $options ? (options => $options) : ()) } });
+    exit 2;
+}
+
+sub usage {
+    print STDERR <<'USAGE';
+usage:
+  stl-strength --stl FILE --fix WHERE [--fix WHERE ...] --load WHERE=FX,FY,FZ [--load ...]
+               [--resin ID] [--modulus-mpa E] [--strength-mpa S] [--elongation-pct P] [--nu 0.35]
+               [--safety 2.5] [--layer-dir X,Y,Z] [--interlayer 0.7] [--cell MM] [--scale F]
+               [--dir DIR] [--threads N] [--mem-max MB] [--no-compare] [--progress]
+
+  WHERE: a side (-x +x -y +y -z +z) or box:x0,y0,z0,x1,y1,z1 in the model's own mm.
+  Forces in N, total per --load. --fix holds the part (a face, or a box of nodes that is not
+  just an edge). --dir writes setup.png, stress.png and section.png.
+  Without --strength-mpa (or a resin datasheet tensile value) there is no safety factor.
+  STL2GOO_THREADS sets the default threads (4). Output is the same for any thread count.
+USAGE
+    exit 2;
+}
+
+# share the machine with inference, as stl2goo
+{
+    my $n = $ENV{STL2GOO_NICE} // 10;
+    POSIX::nice($n) if $n =~ m/\A\d+\z/ && $n > 0 && $n <= 19;
+}
+
+usage() unless @ARGV;
+my %o;
+GetOptionsFromArray(\@ARGV, \%o, 'stl=s', 'fix=s@', 'load=s@', 'resin=s', 'modulus-mpa=f', 'strength-mpa=f',
+    'elongation-pct=f', 'nu=f', 'safety=f', 'layer-dir=s', 'interlayer=f', 'cell=f', 'scale=f', 'dir=s', 'threads=i',
+    'mem-max=f', 'no-compare!', 'progress!') or usage();
+refuse('stray arguments: ' . join(' ', @ARGV)) if @ARGV;
+
+my %run = (stl => $o{stl}, fix => $o{fix} // [], load => $o{load} // [], resin => $o{resin},
+           modulus_mpa => $o{'modulus-mpa'}, strength_mpa => $o{'strength-mpa'}, elongation_pct => $o{'elongation-pct'},
+           nu => $o{nu}, safety => $o{safety}, interlayer => $o{interlayer}, cell => $o{cell}, scale => $o{scale},
+           dir => $o{dir}, threads => $o{threads}, mem_max_mb => $o{'mem-max'}, compare => !$o{'no-compare'},
+           progress => $o{progress});
+if (defined $o{'layer-dir'}) {
+    my @d = split /,/, $o{'layer-dir'}, -1;
+    refuse("--layer-dir must be X,Y,Z", ['--layer-dir 0,0,1']) unless @d == 3 && !grep { !m/\A[-+]?(?:\d+\.?\d*|\.\d+)\z/ } @d;
+    $run{layer_dir} = [@d];
+}
+
+require STLSlicer::Strength;
+my $r = eval { STLSlicer::Strength::run(%run) };
+if (my $e = $@) {
+    if (ref $e eq 'HASH') { refuse($e->{reason}, $e->{options}) }
+    chomp $e;
+    print STDERR "stl-strength: $e\n";
+    print $JSON->encode({ error => { reason => "internal error: $e" } });
+    exit 1;
+}
+out($r);
+exit 0;

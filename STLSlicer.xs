@@ -6,6 +6,7 @@
 #include "perl.h"
 #include "XSUB.h"
 #include "src/stlslice.h"
+#include "src/strength.h"
 
 static SV **fetch(pTHX_ HV *h, const char *k) {
     SV **sv = hv_fetch(h, k, (I32)strlen(k), 0);
@@ -236,6 +237,194 @@ static void orient_opts_hv(pTHX_ HV *opts, ss_orient_opts *o) {
     o->base_zone_mm = h_num(aTHX_ opts, "base_zone_mm", o->base_zone_mm);
     o->slope_deg = h_num(aTHX_ opts, "slope_deg", o->slope_deg);
     o->slope_window_mm = h_num(aTHX_ opts, "slope_window_mm", o->slope_window_mm);
+}
+
+/* ---- stl-strength (PLAN M12): one cell size per call, the policy in lib/STLSlicer/Strength.pm ---- */
+static double av_num(pTHX_ AV *av, SSize_t i) { SV **sv = av_fetch(av, i, 0); return (sv && SvOK(*sv)) ? SvNV(*sv) : 0.0; }
+static int av_int(pTHX_ AV *av, SSize_t i) { SV **sv = av_fetch(av, i, 0); return (sv && SvOK(*sv)) ? (int)SvIV(*sv) : 0; }
+
+/* WHERE specs, each [kind, axis, positive, x0,y0,z0, x1,y1,z1, fx,fy,fz]: kind 0 = a side (axis, positive),
+ * kind 1 = a box in model mm. Fix boxes get dofs 7; load boxes get the force. On error frees its own array. */
+static int spec_boxes(pTHX_ AV *list, const ss_vox *v, const double org[3], int fix, ss_box **out, size_t *nout, char *err)
+{
+    SSize_t n = av_len(list) + 1;
+    ss_box *b = calloc(n > 0 ? (size_t)n : 1, sizeof *b);
+    *out = NULL; *nout = (size_t)(n > 0 ? n : 0);
+    if (!b) { snprintf(err, SS_ERRLEN, "out of memory"); return -1; }
+    for (SSize_t i = 0; i < n; i++) {
+        SV **sv = av_fetch(list, i, 0);
+        if (!sv || !SvROK(*sv) || SvTYPE(SvRV(*sv)) != SVt_PVAV) { snprintf(err, SS_ERRLEN, "internal: bad WHERE spec"); free(b); return -1; }
+        AV *s = (AV *)SvRV(*sv);
+        ss_box *bx = &b[i];
+        if (av_int(aTHX_ s, 0) == 0) {
+            if (ss_strength_side(v, av_int(aTHX_ s, 1), av_int(aTHX_ s, 2), bx) != 0) {
+                snprintf(err, SS_ERRLEN, "the solid has no layer on that side");
+                free(b); return -1;
+            }
+        } else {
+            double lo[3] = { av_num(aTHX_ s, 3), av_num(aTHX_ s, 4), av_num(aTHX_ s, 5) };
+            double hi[3] = { av_num(aTHX_ s, 6), av_num(aTHX_ s, 7), av_num(aTHX_ s, 8) };
+            if (ss_strength_box_mm(v, org, lo, hi, bx, err) != 0) { free(b); return -1; }
+        }
+        if (fix) bx->dofs = 7;
+        else { bx->f[0] = av_num(aTHX_ s, 9); bx->f[1] = av_num(aTHX_ s, 10); bx->f[2] = av_num(aTHX_ s, 11); }
+    }
+    *out = b;
+    return 0;
+}
+
+typedef struct { int kind, axis, pos, index, w, h; uint8_t *rgb; } strength_view_t;   /* kind 0 setup, 1 stress, 2 section */
+
+/* model mm of the centre of cell c (the grid's origin and cell size); zeros for an index outside the grid */
+static void cell_centre(const ss_vox *v, const double org[3], size_t c, double p[3])
+{
+    size_t nx = (size_t)v->nx, ny = (size_t)v->ny, nc = nx * ny * (size_t)v->nz;
+    if (c >= nc) { p[0] = p[1] = p[2] = 0; return; }
+    size_t i = c % nx, j = (c / nx) % ny, k = c / (nx * ny);
+    p[0] = org[0] + ((double)i + 0.5) * v->h;
+    p[1] = org[1] + ((double)j + 0.5) * v->h;
+    p[2] = org[2] + ((double)k + 0.5) * v->h;
+}
+
+/* the whole solve for one cell size. On success *res holds the numbers and the RGB views; every buffer is freed
+ * on both paths. The stress field is vm (use_vm) or the largest principal (else). */
+static int strength_run(pTHX_ const char *stl, double hcell, HV *opts, AV *fix, AV *load, int use_vm, int render, HV **res, char *err)
+{
+    ss_mesh m; ss_vox v; ss_strength_result r; ss_strength_setup info; ss_strength_opts so; ss_material mat;
+    ss_box *fb = NULL, *lb = NULL; size_t nf = 0, nl = 0, nrv = 0;
+    uint8_t *mark = NULL;
+    strength_view_t rv[15];
+    double org[3] = { 0, 0, 0 }, mm3 = 0, vmm3 = 0, half;
+    int rc = -1;
+    memset(&m, 0, sizeof m); memset(&v, 0, sizeof v); memset(&r, 0, sizeof r); memset(&info, 0, sizeof info);
+    memset(rv, 0, sizeof rv);
+    *res = NULL;
+
+    ss_strength_opts_default(&so);
+    so.threads = h_int(aTHX_ opts, "threads", 4);
+    so.tol = h_num(aTHX_ opts, "tol", 1e-6);
+    so.mem_max = (size_t)h_num(aTHX_ opts, "mem_max", 2048.0 * 1048576.0);
+    so.progress = h_int(aTHX_ opts, "progress", 0);
+    so.layer_dir[0] = h_num(aTHX_ opts, "ldx", 0); so.layer_dir[1] = h_num(aTHX_ opts, "ldy", 0); so.layer_dir[2] = h_num(aTHX_ opts, "ldz", 1);
+    mat.E = h_num(aTHX_ opts, "E", 2000); mat.nu = h_num(aTHX_ opts, "nu", 0.35);
+    half = h_num(aTHX_ opts, "half", 0);
+
+    if (ss_mesh_load(&m, stl, err)) goto done;
+    if (ss_strength_voxels(&m, hcell, &v, org, &mm3, &vmm3, err)) goto done;
+    ss_mesh_free(&m);
+    m.v = NULL; m.ntri = 0;
+    if (spec_boxes(aTHX_ fix, &v, org, 1, &fb, &nf, err)) goto done;
+    if (spec_boxes(aTHX_ load, &v, org, 0, &lb, &nl, err)) goto done;
+    if (ss_strength_prepare(&v, fb, nf, lb, nl, &info, err)) goto done;
+    if (ss_strength_solve(&v, &mat, fb, nf, lb, nl, &so, &r, err)) goto done;
+
+    {
+        int nx = v.nx, ny = v.ny, nz = v.nz, n[3] = { nx, ny, nz };
+        size_t nc = (size_t)nx * ny * nz;
+        const double *carr = use_vm ? r.vm : r.s1;
+        double cpk = use_vm ? r.vmmax : r.s1max;
+        size_t ccell = use_vm ? r.peak_vm_cell : r.peak_s1_cell;
+        if (ccell >= nc) { snprintf(err, SS_ERRLEN, "no solid cell has a stress"); goto done; }
+        int cc[3] = { (int)(ccell % (size_t)nx), (int)((ccell / (size_t)nx) % (size_t)ny), (int)(ccell / ((size_t)nx * ny)) };
+        mark = malloc(nc ? nc : 1);
+        if (!mark) { snprintf(err, SS_ERRLEN, "out of memory"); goto done; }
+        if (ss_strength_marks(&v, fb, nf, lb, nl, mark)) { snprintf(err, SS_ERRLEN, "marks failed"); goto done; }
+
+        size_t over = 0;
+        double share = 0;
+        if (half > 0) {
+            for (size_t c = 0; c < nc; c++) if (v.solid[c] && carr[c] > half) over++;
+            share = info.cells ? (double)over / (double)info.cells : 0;
+        }
+        int edge_f = 0, edge_l = 0;
+        for (int dz = -2; dz <= 2; dz++) for (int dy = -2; dy <= 2; dy++) for (int dx = -2; dx <= 2; dx++) {
+            int x = cc[0] + dx, y = cc[1] + dy, z = cc[2] + dz;
+            if (x < 0 || y < 0 || z < 0 || x >= nx || y >= ny || z >= nz) continue;
+            uint8_t mk = mark[(size_t)x + (size_t)nx * ((size_t)y + (size_t)ny * (size_t)z)];
+            if (mk & 1) edge_f = 1;
+            if (mk & 2) edge_l = 1;
+        }
+
+        if (render) {
+            /* setup: fixed orange, loaded purple, grey elsewhere */
+            for (int axis = 0; axis < 3; axis++) for (int pos = 0; pos < 2; pos++) {
+                int a1 = (axis + 1) % 3, a2 = (axis + 2) % 3;
+                strength_view_t *q = &rv[nrv++];
+                q->kind = 0; q->axis = axis; q->pos = pos; q->index = 0; q->w = n[a1]; q->h = n[a2];
+                q->rgb = malloc((size_t)q->w * q->h * 3);
+                if (!q->rgb) { snprintf(err, SS_ERRLEN, "out of memory for the views"); goto done; }
+                if (ss_strength_render_view(&v, NULL, mark, axis, pos, 0, q->rgb, (size_t)q->w, (size_t)q->h, err)) goto done;
+            }
+            /* stress: the governing field, scale 0..peak */
+            for (int axis = 0; axis < 3; axis++) for (int pos = 0; pos < 2; pos++) {
+                int a1 = (axis + 1) % 3, a2 = (axis + 2) % 3;
+                strength_view_t *q = &rv[nrv++];
+                q->kind = 1; q->axis = axis; q->pos = pos; q->index = 0; q->w = n[a1]; q->h = n[a2];
+                q->rgb = malloc((size_t)q->w * q->h * 3);
+                if (!q->rgb) { snprintf(err, SS_ERRLEN, "out of memory for the views"); goto done; }
+                if (ss_strength_render_view(&v, carr, NULL, axis, pos, cpk, q->rgb, (size_t)q->w, (size_t)q->h, err)) goto done;
+            }
+            /* sections: the three planes through the peak cell */
+            for (int axis = 0; axis < 3; axis++) {
+                int a1 = (axis + 1) % 3, a2 = (axis + 2) % 3;
+                strength_view_t *q = &rv[nrv++];
+                q->kind = 2; q->axis = axis; q->pos = 0; q->index = cc[axis]; q->w = n[a1]; q->h = n[a2];
+                q->rgb = malloc((size_t)q->w * q->h * 3);
+                if (!q->rgb) { snprintf(err, SS_ERRLEN, "out of memory for the sections"); goto done; }
+                if (ss_strength_render_plane(&v, &r, axis, cc[axis], use_vm ? SS_RENDER_VM : SS_RENDER_S1, cpk,
+                                             q->rgb, (size_t)q->w, (size_t)q->h, err)) goto done;
+            }
+        }
+
+        /* the numbers: where each maximum is, in model mm (cell centres) */
+        double p[3];
+        HV *o = newHV();
+        hv_stores(o, "nx", newSViv(nx)); hv_stores(o, "ny", newSViv(ny)); hv_stores(o, "nz", newSViv(nz));
+        hv_stores(o, "cell_mm", newSVnv(hcell));
+        hv_stores(o, "origin_mm", vec3(aTHX_ org));
+        hv_stores(o, "mesh_mm3", newSVnv(mm3)); hv_stores(o, "vox_mm3", newSVnv(vmm3));
+        hv_stores(o, "cells", newSVuv(info.cells));
+        hv_stores(o, "pieces", newSVuv(info.pieces)); hv_stores(o, "dropped", newSVuv(info.dropped));
+        hv_stores(o, "dropped_mm3", newSVnv(info.dropped_mm3));
+        hv_stores(o, "crumbs_loaded", newSVuv(info.crumbs_loaded));
+        hv_stores(o, "fixed_nodes", newSVuv(info.fixed_nodes)); hv_stores(o, "load_nodes", newSVuv(info.load_nodes));
+        hv_stores(o, "thin_share", newSVnv(info.thin_share));
+        hv_stores(o, "iterations", newSViv(r.iters)); hv_stores(o, "rel_res", newSVnv(r.rel_res));
+        hv_stores(o, "umax_mm", newSVnv(r.umax));
+        hv_stores(o, "vm_peak_mpa", newSVnv(r.vmmax));
+        hv_stores(o, "s1_peak_mpa", newSVnv(r.s1max));
+        hv_stores(o, "sn_peak_mpa", newSVnv(r.snmax));
+        cell_centre(&v, org, r.peak_vm_cell, p); hv_stores(o, "vm_at_mm", vec3(aTHX_ p));
+        cell_centre(&v, org, r.peak_s1_cell, p); hv_stores(o, "s1_at_mm", vec3(aTHX_ p));
+        cell_centre(&v, org, r.peak_sn_cell, p); hv_stores(o, "sn_at_mm", vec3(aTHX_ p));
+        cell_centre(&v, org, ccell, p); hv_stores(o, "crit_at_mm", vec3(aTHX_ p));
+        hv_stores(o, "crit_peak_mpa", newSVnv(cpk));
+        hv_stores(o, "share_above_half", half > 0 ? newSVnv(share) : newSV(0));
+        hv_stores(o, "edge", newSVpv(edge_f && edge_l ? "both" : edge_f ? "fixed" : edge_l ? "loaded" : "none", 0));
+        if (render) {
+            AV *av = newAV();
+            for (size_t i = 0; i < nrv; i++) {
+                HV *q = newHV();
+                hv_stores(q, "view", newSVpv(rv[i].kind == 0 ? "setup" : rv[i].kind == 1 ? "stress" : "section", 0));
+                hv_stores(q, "axis", newSViv(rv[i].axis));
+                hv_stores(q, "positive", newSViv(rv[i].pos));
+                hv_stores(q, "index", newSViv(rv[i].index));
+                hv_stores(q, "w", newSViv(rv[i].w)); hv_stores(q, "h", newSViv(rv[i].h));
+                hv_stores(q, "rgb", newSVpvn((const char *)rv[i].rgb, (STRLEN)rv[i].w * rv[i].h * 3));
+                av_push(av, newRV_noinc((SV *)q));
+            }
+            hv_stores(o, "renders", newRV_noinc((SV *)av));
+        }
+        *res = o;
+        rc = 0;
+    }
+
+done:
+    ss_mesh_free(&m);
+    ss_strength_result_free(&r);
+    for (size_t i = 0; i < nrv; i++) free(rv[i].rgb);
+    free(v.solid); free(fb); free(lb); free(mark);
+    return rc;
 }
 
 MODULE = STLSlicer    PACKAGE = STLSlicer
@@ -740,5 +929,52 @@ _thin_walls(stl, rotation, min_mm, cell_mm)
     hv_stores(res, "cell_mm", newSVnv(ti.cell_mm)); hv_stores(res, "xy_mm3", newSVnv(ti.xy_mm3)); hv_stores(res, "z_mm2", newSVnv(ti.z_mm2));
     hv_stores(res, "spots", newRV_noinc((SV *)a));
     RETVAL = newRV_noinc((SV *)res);
+  OUTPUT:
+    RETVAL
+
+SV *
+_strength_run(stl, h, opts, fix, load, use_vm, render)
+    const char *stl
+    double h
+    HV *opts
+    AV *fix
+    AV *load
+    int use_vm
+    int render
+  CODE:
+    /* one solve at cell h: load, voxelise, select, check the pieces, solve; the numbers and the RGB views */
+    char err[SS_ERRLEN];
+    HV *res = NULL;
+    err[0] = 0;
+    if (strength_run(aTHX_ stl, h, opts, fix, load, use_vm, render, &res, err)) croak("%s\n", err);
+    RETVAL = newRV_noinc((SV *)res);
+  OUTPUT:
+    RETVAL
+
+NV
+_strength_auto_cell(stl, cells)
+    const char *stl
+    double cells
+  CODE:
+    char err[SS_ERRLEN];
+    ss_mesh m;
+    if (ss_mesh_load(&m, stl, err)) croak("%s\n", err);
+    RETVAL = ss_strength_auto_cell(&m, (size_t)cells);
+    ss_mesh_free(&m);
+  OUTPUT:
+    RETVAL
+
+NV
+_strength_bytes(nx, ny, nz, h)
+    int nx
+    int ny
+    int nz
+    double h
+  CODE:
+    /* bytes the solver needs for this grid, -1 when it cannot be represented */
+    ss_vox v;
+    v.nx = nx; v.ny = ny; v.nz = nz; v.h = h; v.solid = NULL;
+    size_t b = ss_strength_bytes(&v);
+    RETVAL = b == SIZE_MAX ? -1.0 : (NV)b;
   OUTPUT:
     RETVAL

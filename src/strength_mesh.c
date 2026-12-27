@@ -254,6 +254,10 @@ typedef struct {
     uint8_t loaded;     /* a load box touches the piece */
 } piece_t;
 
+/* an unheld piece that a load touches is a crumb (dropped) when it holds less than this share of the
+ * solid cells; a bigger one is refused */
+#define CRUMB_SHARE 0.005
+
 static void piece_add(piece_t *s, const int32_t p[3])
 {
     if (s->stage == 0) {
@@ -383,11 +387,14 @@ int ss_strength_prepare(ss_vox *v, const ss_box *fix, size_t nfix, const ss_box 
                 if (comp[cells[q]] != NO_COMP) ps[comp[cells[q]]].loaded = 1;
         }
 
-    /* 3. decide: a loaded piece that is not held is an error; nothing held at all is an error */
-    size_t held = 0;
+    /* 3. decide: a loaded piece that is not held is an error, unless it is a crumb (under CRUMB_SHARE
+     * of the solid cells, dropped below). Nothing held at all is an error. Every load box must still
+     * touch a held piece; a box that touches only pieces that are not held is an error. */
+    size_t held = 0, crumbs = 0;
     for (uint32_t k = 0; k < ncomp; k++) {
         if (ps[k].held) { held++; continue; }
         if (ps[k].loaded) {
+            if ((double)csize[k] < CRUMB_SHARE * (double)nsolid) { crumbs++; continue; }
             snprintf(err, SS_ERRLEN, "a loaded piece is not held by any fixed face (a piece of %zu cells, %u pieces in all)",
                      csize[k], (unsigned)ncomp);
             free(comp); free(thin); free(csize); free(ps);
@@ -398,6 +405,27 @@ int ss_strength_prepare(ss_vox *v, const ss_box *fix, size_t nfix, const ss_box 
         snprintf(err, SS_ERRLEN, "nothing is fixed firmly: no piece has three fixed nodes that are not on one line");
         free(comp); free(thin); free(csize); free(ps);
         return -1;
+    }
+    for (size_t i = 0; i < nload; i++) {
+        int any_solid = 0, any_held = 0;
+        for (int z = load[i].lo[2]; z <= load[i].hi[2]; z++)
+        for (int y = load[i].lo[1]; y <= load[i].hi[1]; y++)
+        for (int x = load[i].lo[0]; x <= load[i].hi[0]; x++) {
+            size_t cells[8];
+            int cnt = node_cells(v, x, y, z, cells);
+            for (int q = 0; q < cnt; q++) {
+                size_t c = cells[q];
+                if (!v->solid[c] || comp[c] == NO_COMP) continue;
+                any_solid = 1;
+                if (ps[comp[c]].held) any_held = 1;
+            }
+        }
+        if (any_solid && !any_held) {
+            snprintf(err, SS_ERRLEN, "a loaded piece is not held by any fixed face (load box %zu touches only pieces that are not held, %u pieces in all)",
+                     i, (unsigned)ncomp);
+            free(comp); free(thin); free(csize); free(ps);
+            return -1;
+        }
     }
 
     /* 4. drop the unheld pieces (void) */
@@ -475,6 +503,7 @@ int ss_strength_prepare(ss_vox *v, const ss_box *fix, size_t nfix, const ss_box 
 
     info->pieces = ncomp;
     info->dropped = dropped;
+    info->crumbs_loaded = crumbs;
     info->dropped_mm3 = dropped_mm3;
     info->fixed_nodes = fixed_nodes;
     info->load_nodes = load_nodes;

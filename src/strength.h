@@ -126,6 +126,7 @@ int ss_strength_side(const ss_vox *v, int axis, int positive, ss_box *b);
 typedef struct {
     size_t pieces;          /* face-connected pieces of solid cells, before any is dropped */
     size_t dropped;         /* pieces not held by a fixed face, now void */
+    size_t crumbs_loaded;   /* of the dropped, the loaded crumbs (under 0.5 % of the solid cells) */
     double dropped_mm3;     /* their volume */
     size_t fixed_nodes;     /* nodes of the fix boxes that touch remaining solid */
     size_t load_nodes;      /* nodes of the load boxes that touch remaining solid */
@@ -135,9 +136,11 @@ typedef struct {
 
 /* setup check: finds the face-connected pieces of the solid. A piece is held when its cells touch
  * at least three fixed nodes (boxes with dofs == 7) that are not collinear. A piece that is not
- * held is set to void and counted, unless a load box touches it, which is an error ("a loaded
- * piece is not held by any fixed face"). Nothing held at all is an error ("nothing is fixed
- * firmly"). Modifies v->solid. Returns 0, or -1 with err set. */
+ * held is set to void and counted. A load that touches an unheld piece is an error ("a loaded
+ * piece is not held by any fixed face"), unless the piece is a crumb: under 0.5 % of the solid
+ * cells, then it is dropped like the others and counted in crumbs_loaded. Every load box must
+ * still touch a held piece, or it is the same error. Nothing held at all is an error ("nothing is
+ * fixed firmly"). Modifies v->solid. Returns 0, or -1 with err set. */
 int ss_strength_prepare(ss_vox *v, const ss_box *fix, size_t nfix, const ss_box *load, size_t nload,
                         ss_strength_setup *info, char *err);
 

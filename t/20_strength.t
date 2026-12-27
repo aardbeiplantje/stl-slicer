@@ -20,6 +20,6 @@ SKIP: {
     skip 'no test binary', 1 unless -x $bin;
     my $out = `$bin 2>&1`;
     is($?, 0, 'every strength check passes') or diag $out;
-    like($out, qr/^1\.\.51$/m, "the 51 checks ran");
+    like($out, qr/^1\.\.56$/m, "the 56 checks ran");
 }
 done_testing;

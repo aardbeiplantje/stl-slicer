@@ -15,7 +15,7 @@ printkit has two tools over one C library (`libstlslice`):
   A Perl CLI (`bin/stl2goo`) over an XS binding. aicli tools `slice_inspect`,
   `slice_plan`, `slice_export`, `slice_profile`, `slice_calibrate`; gate
   `AI_STL2GOO`.
-- **`stl-strength`** (planned, PLAN M12): a strength check of a printed part
+- **`stl-strength`** (built as a CLI, PLAN M12; aicli tool not yet): a strength check of a printed part
   under loads. aicli tool `strength_check`; gate `AI_STL_STRENGTH`. Its C code
   lives in its own files, so the slicer's output does not change.
 
@@ -72,9 +72,9 @@ between the steps. Rules below apply to both tools unless a rule names one.
   Run `make` after editing `lib/*.pm` or `src/*`. After adding a new `.pm` or C
   source, run `perl Makefile.PL` first, or the new file is not built.
 - Layout: `src/` (C: mesh, check, orient, hollow, support, openings, walls,
-  raster, goo, preview, strength), `STLSlicer.xs` (XS glue), `lib/STLSlicer/` (Perl:
+  raster, goo, preview, strength, voxel, strength_mesh), `STLSlicer.xs` (XS glue), `lib/STLSlicer/` (Perl:
   Mesh, Orient, Openings, Prepare, Walls, Job, Profile, Report,
-  Calibrate, Plate, Goo, Datasheet), `bin/stl2goo` (the CLI), `aicli/` (the aicli
+  Calibrate, Plate, Goo, Datasheet, Strength), `bin/stl2goo` and `bin/stl-strength` (the CLIs), `aicli/` (the aicli
   tool patch and its tests), `profiles/printers`, `profiles/resins`, `t/`
   (`prove -lr t`), `t/data/` (tiny fixtures only), `docs/` (`goo-format.md` is the
   GOO reference, `progress.md` the dated log, `cases.md` the reference prints),
