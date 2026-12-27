@@ -11,6 +11,7 @@ package STLSlicer::Plate;
 # in their footprint.
 use v5.36;
 use JSON::PP ();
+use STLSlicer::Text ();
 use File::Basename qw(dirname);
 use File::Spec;
 use POSIX qw(floor);
@@ -119,7 +120,7 @@ sub rotation_matrix ($deg) {
 sub read_scene ($path) {
     open my $fh, '<:raw', $path or _refuse("scene file '$path' cannot be read: $!");
     my $txt = do { local $/; <$fh> };
-    my $s = eval { JSON::PP->new->relaxed->decode($txt) };
+    my $s = eval { STLSlicer::Text::bytes(JSON::PP->new->utf8->relaxed->decode($txt)) };
     _refuse("scene file '$path' is not valid JSON: " . ($@ =~ s/ at \S+ line \d+.*//sr)) unless $s;
     _refuse("scene must be a JSON object with a 'parts' list") unless ref $s eq 'HASH' && ref $s->{parts} eq 'ARRAY';
     my @bad = grep { !$SCENE_KEYS{$_} } sort keys %$s;

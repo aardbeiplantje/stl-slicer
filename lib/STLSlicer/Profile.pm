@@ -2,6 +2,7 @@ package STLSlicer::Profile;
 # Printer and resin profiles (JSON) -> engine parameters, with validation.
 use v5.36;
 use JSON::PP ();
+use STLSlicer::Text ();
 use File::Spec;
 use File::Basename qw(dirname);
 
@@ -32,7 +33,7 @@ sub _read ($self, $kind, $id) {
     my $f = $self->path($kind, $id);
     open my $fh, '<:raw', ($f // '/nonexistent') or die { reason => "no $kind profile '$id'", options => [$self->list($kind)] };
     local $/; my $txt = <$fh>; close $fh;
-    my $j = eval { JSON::PP->new->relaxed(0)->decode($txt) };
+    my $j = eval { STLSlicer::Text::bytes(JSON::PP->new->utf8->relaxed(0)->decode($txt)) };
     die { reason => "$kind profile '$id' is not valid JSON: $@" } unless $j;
     return $j;
 }
@@ -283,7 +284,7 @@ sub save_resin ($self, $id, $obj) {
     require File::Path; File::Path::make_path($dir) unless -d $dir;
     my $path = File::Spec->catfile($dir, "$id.json");
     open my $fh, '>:raw', "$path.tmp" or die { reason => "cannot write $path: $!" };
-    print $fh JSON::PP->new->canonical->pretty->encode($obj);
+    print $fh JSON::PP->new->utf8->canonical->pretty->encode(STLSlicer::Text::chars($obj));
     close $fh or die { reason => "cannot write $path: $!" };
     rename "$path.tmp", $path or die { reason => "cannot write $path: $!" };
     return $path;

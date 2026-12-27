@@ -20,10 +20,11 @@ use STLSlicer::Plate;
 use STLSlicer::Profile ();
 use STLSlicer::Orient;
 use STLSlicer::Mesh;
+use STLSlicer::Text ();
 
 our $JOB_VERSION = 1;
-my $JSON = JSON::PP->new->canonical->pretty;
-my $CANON = JSON::PP->new->canonical;
+my $JSON = JSON::PP->new->utf8->canonical->pretty;
+my $CANON = JSON::PP->new->utf8->canonical;
 
 sub _refuse ($reason, $options = undef) { die { reason => $reason, (defined $options ? (options => $options) : ()) } }
 
@@ -54,12 +55,12 @@ sub _sha256_file ($path) {
 }
 sub _write_json ($path, $obj) {
     open my $fh, '>:raw', "$path.tmp" or die "cannot write $path: $!\n";
-    print $fh $JSON->encode($obj); close $fh or die "cannot write $path: $!\n";
+    print $fh $JSON->encode(STLSlicer::Text::chars($obj)); close $fh or die "cannot write $path: $!\n";
     rename "$path.tmp", $path or die "cannot rename $path: $!\n";
 }
 sub _read_json ($path) {
     open my $fh, '<:raw', $path or _refuse("cannot read '$path': $!");
-    local $/; my $j = eval { JSON::PP->new->decode(<$fh>) };
+    local $/; my $j = eval { STLSlicer::Text::bytes(JSON::PP->new->utf8->decode(<$fh>)) };
     _refuse("'$path' is not valid JSON") unless $j;
     return $j;
 }
@@ -87,6 +88,9 @@ sub inspect (%o) {
     my $name = $o{name} // _default_name($parts->[0]{stl});
     _refuse("job name '$name' must be 1-64 letters, digits, '.', '_' or '-'") unless _name_ok($name);
     my $p = $o{params};
+    for my $i (0 .. $#$parts) {
+        _refuse("part $i: the stl file name is not valid UTF-8", ['rename the file to a UTF-8 name']) if defined $parts->[$i]{stl} && !STLSlicer::Text::valid($parts->[$i]{stl});
+    }
     my $jd = job_dir($o{dir}, $name);
     make_path("$jd/renders");
     my (@pj, %seen, @summary);

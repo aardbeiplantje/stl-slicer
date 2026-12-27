@@ -7,12 +7,14 @@ use FindBin;
 use lib "$FindBin::RealBin/../lib", "$FindBin::RealBin/../blib/lib", "$FindBin::RealBin/../blib/arch";
 use Getopt::Long qw(GetOptionsFromArray);
 use JSON::PP ();
+use Encode ();
+use STLSlicer::Text ();
 use POSIX qw(strftime);
 use File::Spec;
 
 my $JSON = JSON::PP->new->canonical->pretty->utf8;      # UTF-8 bytes (datasheet lines carry ℃, µ, ±)
 
-sub out ($obj) { print $JSON->encode($obj); }
+sub out ($obj) { print $JSON->encode(STLSlicer::Text::chars($obj)); }
 sub refuse ($reason, $options = undef) {
     out({ error => { reason => $reason, (defined $options ? (options => $options) : ()) } });
     exit 2;
@@ -252,7 +254,7 @@ sub cmd_plan (@args) {
     require STLSlicer::Job;
     my $ch = {};
     if (defined $o{'choices-file'}) { need_file('choices-file', $o{'choices-file'}); $ch = with_refusal(sub { STLSlicer::Job::_read_json($o{'choices-file'}) }) }
-    if (defined $o{choices}) { $ch = eval { JSON::PP->new->decode($o{choices}) } // refuse("--choices is not valid JSON") }
+    if (defined $o{choices}) { $ch = eval { STLSlicer::Text::bytes(JSON::PP->new->utf8->decode($o{choices})) } // refuse("--choices is not valid JSON") }
     refuse("choices must be a JSON object") unless ref $ch eq 'HASH';
     my $job = with_refusal(sub { STLSlicer::Job::load_job($o{job}) });
     if (defined $o{orient}) { $ch->{parts} //= []; $ch->{parts}[$_]{orient} //= $o{orient} for 0 .. $#{ $job->{parts} } }
@@ -260,7 +262,10 @@ sub cmd_plan (@args) {
     $ch->{hollow} = $o{hollow} if defined $o{hollow};
     $ch->{lattice} = $o{lattice} if defined $o{lattice};
     $ch->{gap_mm} = $o{gap} if defined $o{gap};
-    $ch->{notes} = $o{notes} if defined $o{notes};
+    if (defined $o{notes}) {
+        STLSlicer::Text::valid($o{notes}) or refuse("--notes is not valid UTF-8", ["plain text in UTF-8, for example: --notes 'hook, 2 kg bag'"]);
+        $ch->{notes} = $o{notes};
+    }
     my $p = _job_params($job);
     my $r = with_refusal(sub { STLSlicer::Job::plan(job => $o{job}, params => $p, choices => $ch, progress => $o{progress}) });
     out({ ok => JSON::PP::true, %$r, files => [$r->{report}],
@@ -323,7 +328,7 @@ sub cmd_profiles (@args) {
             open my $fh, '<:raw', $o{'data-file'} or refuse("cannot read $o{'data-file'}: $!");
             local $/; $txt = <$fh>; close $fh;
         }
-        my $d = eval { JSON::PP->new->decode($txt) } // refuse("data is not valid JSON: " . ($@ =~ s/ at \S+ line \d+.*//sr));
+        my $d = eval { STLSlicer::Text::bytes(JSON::PP->new->utf8->decode($txt)) } // refuse("data is not valid JSON: " . ($@ =~ s/ at \S+ line \d+.*//sr));
         my $r = with_refusal(sub { $prof->new_resin($o{new}, base => $o{from}, data => $d, replace => $o{replace}) });
         print STDERR "stl2goo: warning: $_\n" for @{ $r->{warnings} };
         out($r); return;
@@ -351,7 +356,7 @@ sub cmd_calibrate (@args) {
     if (defined $o{job}) {
         refuse('--survived JSON is required with --job (what the photo shows)', ['{"cantilever_mm":4,"pin_d_mm":0.5,"hole_d_mm":0.8,"slope_deg":30,"island_mm2":36,"wall_mm":0.5,"plate":"ok"}'])
             unless defined $o{survived};
-        my $s = eval { JSON::PP->new->decode($o{survived}) } // refuse('--survived is not valid JSON');
+        my $s = eval { STLSlicer::Text::bytes(JSON::PP->new->utf8->decode($o{survived})) } // refuse('--survived is not valid JSON');
         refuse("--date must be YYYY-MM-DD") if defined $o{date} && $o{date} !~ m/\A\d{4}-\d\d-\d\d\z/;
         my $r = with_refusal(sub { STLSlicer::Calibrate::apply(job => $o{job}, survived => $s, profiles => $prof, date => $o{date}) });
         print STDERR "stl2goo: warning: $_\n" for @{ $r->{warnings} };

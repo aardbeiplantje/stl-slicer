@@ -45,7 +45,8 @@ my $PITCH = 6;      # feature spacing along x
 my $X0 = 4;         # first feature
 my $TIP_D_MIN = 0.4;   # Prepare's default tip; calibration only makes it bigger
 
-my $JSON = JSON::PP->new->canonical->pretty;
+use STLSlicer::Text ();
+my $JSON = JSON::PP->new->utf8->canonical->pretty;
 sub _refuse ($reason, $options = undef) { die { reason => $reason, (defined $options ? (options => $options) : ()) } }
 
 # --- the mesh ---------------------------------------------------------------
@@ -160,12 +161,12 @@ sub _sha256_file ($path) {
 }
 sub _write_json ($path, $obj) {
     open my $fh, '>:raw', "$path.tmp" or _refuse("cannot write $path: $!");
-    print $fh $JSON->encode($obj); close $fh or _refuse("cannot write $path: $!");
+    print $fh $JSON->encode(STLSlicer::Text::chars($obj)); close $fh or _refuse("cannot write $path: $!");
     rename "$path.tmp", $path or _refuse("cannot write $path: $!");
 }
 sub _read_json ($path) {
     open my $fh, '<:raw', $path or _refuse("cannot read '$path': $!");
-    local $/; my $j = eval { JSON::PP->new->decode(<$fh>) };
+    local $/; my $j = eval { STLSlicer::Text::bytes(JSON::PP->new->utf8->decode(<$fh>)) };
     _refuse("'$path' is not valid JSON") unless $j;
     return $j;
 }
