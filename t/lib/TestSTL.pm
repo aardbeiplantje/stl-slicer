@@ -55,7 +55,7 @@ sub run_cli (@args) {
     if (open my $e, '<', $errf) {
         my @w = grep { m/ at \S+ line \d+\.?$/ && !m/^stl2goo: / } <$e>;
         close $e;
-        if (@w) { require Test::More; Test::More::fail("no Perl warnings from stl2goo @args[0]"); Test::More::diag(@w) }
+        if (@w) { require Test::More; Test::More::fail("no Perl warnings from stl2goo $args[0]"); Test::More::diag(@w) }
     }
     unlink $errf;
     my $j = eval { JSON::PP->new->utf8->decode($out) };     # the CLI prints UTF-8
