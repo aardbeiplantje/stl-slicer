@@ -57,4 +57,14 @@ int ss_strength_solve(const ss_vox *v, const ss_material *m,
 
 void ss_strength_result_free(ss_strength_result *r);
 
+/* colour render of one cutting plane: the plane perpendicular to axis (0 x, 1 y, 2 z) at cell index.
+ * Image x runs along the first remaining axis (x, y or z order), image y runs up from the second.
+ * field 0: von Mises, 1: largest principal stress. Colour is blue at 0 to green at half of smax to
+ * red at smax (a negative value is blue); smax <= 0 means the largest value in the result.
+ * Void cells are white. rgb holds w*h*3 bytes, row by row from the top. */
+#define SS_RENDER_VM 0
+#define SS_RENDER_S1 1
+int ss_strength_render_plane(const ss_vox *v, const ss_strength_result *r, int axis, int index,
+                             int field, double smax, uint8_t *rgb, size_t w, size_t h, char *err);
+
 #endif

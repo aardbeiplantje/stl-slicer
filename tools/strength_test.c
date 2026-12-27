@@ -7,11 +7,12 @@
 #include <string.h>
 #include "../src/strength.h"
 
-static int n_ok = 0, n_fail = 0;
+static int n_total = 0, n_fail = 0;
 static void check(int pass, const char *name)
 {
-    if (pass) printf("ok %d - %s\n", ++n_ok, name);
-    else printf("not ok %d - %s\n", ++n_ok + n_fail, name), n_fail++;
+    n_total++;
+    printf("%s %d - %s\n", pass ? "ok" : "not ok", n_total, name);
+    if (!pass) n_fail++;
 }
 
 static ss_vox grid(int nx, int ny, int nz, double h)
@@ -174,6 +175,37 @@ int main(void)
         free(w.solid);
     }
 
-    printf("1..%d\n", n_ok + n_fail);
+    /* 6. colour render: a cantilever in the plane y = 2. For axis y the image runs along z (x) and
+     * up along x: the root (x = 0) is the bottom row, the top fibre (z = nt-1) the right column.
+     * Top fibre red (tension), bottom fibre blue (compression), a void cell white. */
+    {
+        int nL = 20, nb = 4, nt = 4;
+        double h = 1.0, E = 2000;
+        ss_vox v = grid(nL, nb, nt, h);
+        v.solid[(size_t)0 + (size_t)nL * (2 + (size_t)nb * 1)] = 0;   /* void at x=0, y=2, z=1 */
+        ss_box fix = { { 0, 0, 0 }, { 0, nb, nt }, 7, { 0, 0, 0 } };
+        ss_box ld = { { nL, 0, 0 }, { nL, nb, nt }, 0, { 0, 0, -1 } };
+        ss_material m = { E, 0.3 };
+        ss_strength_result r;
+        char err[SS_ERRLEN];
+        int rc = ss_strength_solve(&v, &m, &fix, 1, &ld, 1, 0, &r, err);
+        size_t w = nt, hh = nL;                          /* plane y = 2 */
+        uint8_t *img = calloc(w * hh * 3, 1);
+        int rr = rc == 0 && ss_strength_render_plane(&v, &r, 1, 2, SS_RENDER_S1, 0, img, w, hh, err) == 0;
+        /* root, top fibre: row hh-1 (x = 0), column w-1 (z = nt-1) */
+        const uint8_t *top = img + 3 * ((hh - 1) * w + (w - 1));
+        const uint8_t *bot = img + 3 * ((hh - 1) * w + 0);
+        const uint8_t *vd = img + 3 * ((hh - 1) * w + 1);         /* z = 1 at x = 0: the void */
+        check(rr && top[0] > 200 && top[1] < 60 && top[2] < 60, "render: top fibre of the root is red (tension)");
+        check(rr && bot[2] > 200 && bot[0] < 60 && bot[1] < 60, "render: bottom fibre of the root is blue (compression)");
+        check(rr && vd[0] == 255 && vd[1] == 255 && vd[2] == 255, "render: a void cell is white");
+        check(rr && ss_strength_render_plane(&v, &r, 1, 2, SS_RENDER_S1, 0, img, w + 1, hh, err) != 0 && strstr(err, "image"),
+              "render: refuses an image of the wrong size");
+        free(img);
+        ss_strength_result_free(&r);
+        free(v.solid);
+    }
+
+    printf("1..%d\n", n_total);
     return n_fail ? 1 : 0;
 }

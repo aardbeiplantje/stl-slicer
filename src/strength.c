@@ -418,3 +418,59 @@ void ss_strength_result_free(ss_strength_result *r)
     free(r->s1);
     memset(r, 0, sizeof *r);
 }
+
+/* blue (0) - green (0.5) - red (1), integer arithmetic on the fraction (no fast-math surprises) */
+static void colour_of(double t, uint8_t *c)
+{
+    if (!(t > 0.0)) t = 0.0;
+    if (t > 1.0) t = 1.0;
+    if (t < 0.5) {
+        c[0] = 0;
+        c[1] = (uint8_t)(t * 2.0 * 255.0 + 0.5);
+        c[2] = (uint8_t)((1.0 - t * 2.0) * 255.0 + 0.5);
+    } else {
+        c[0] = (uint8_t)((t * 2.0 - 1.0) * 255.0 + 0.5);
+        c[1] = (uint8_t)((2.0 - t * 2.0) * 255.0 + 0.5);
+        c[2] = 0;
+    }
+}
+
+int ss_strength_render_plane(const ss_vox *v, const ss_strength_result *r, int axis, int index,
+                             int field, double smax, uint8_t *rgb, size_t w, size_t h, char *err)
+{
+    if (!v || !r || !rgb || !err || axis < 0 || axis > 2) {
+        if (err) snprintf(err, SS_ERRLEN, "render: bad arguments");
+        return -1;
+    }
+    int n[3] = { v->nx, v->ny, v->nz };
+    if (index < 0 || index >= n[axis]) {
+        snprintf(err, SS_ERRLEN, "render: plane %d is outside 0..%d", index, n[axis] - 1);
+        return -1;
+    }
+    int a1 = (axis + 1) % 3, a2 = (axis + 2) % 3;  /* image x = a1, image y = a2 */
+    if (w != (size_t)n[a1] || h != (size_t)n[a2]) {
+        snprintf(err, SS_ERRLEN, "render: image is %zux%zu, the plane is %dx%d", w, h, n[a1], n[a2]);
+        return -1;
+    }
+    if (field != SS_RENDER_VM && field != SS_RENDER_S1) {
+        snprintf(err, SS_ERRLEN, "render: field must be von Mises (0) or principal (1)");
+        return -1;
+    }
+    const double *f = field == SS_RENDER_VM ? r->vm : r->s1;
+    if (!(smax > 0.0)) {
+        smax = 0.0;
+        for (size_t c = 0; c < ncells_of(v); c++) if (v->solid[c] && f[c] > smax) smax = f[c];
+    }
+    for (size_t py = 0; py < h; py++)
+        for (size_t px = 0; px < w; px++) {
+            int c3[3];
+            c3[axis] = index;
+            c3[a1] = (int)px;
+            c3[a2] = (int)(h - 1 - py);   /* up is +a2 */
+            size_t c = (size_t)c3[0] + (size_t)n[0] * ((size_t)c3[1] + (size_t)n[1] * (size_t)c3[2]);
+            uint8_t *o = rgb + 3 * (py * w + px);
+            if (!v->solid[c]) { o[0] = o[1] = o[2] = 255; continue; }
+            colour_of(f[c] / smax, o);
+        }
+    return 0;
+}

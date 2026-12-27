@@ -1,5 +1,5 @@
 # stl-strength core (PLAN M12): builds tools/strength_test.c against src/strength.c
-# and runs it. Its checks: patch test, beam theory, convergence, refusals.
+# and runs it. Its checks: patch test, beam theory, convergence, refusals, colour render.
 use v5.36;
 use strict;
 use warnings;
@@ -18,6 +18,6 @@ SKIP: {
     skip 'no test binary', 1 unless -x $bin;
     my $out = `$bin 2>&1`;
     is($?, 0, 'every strength check passes') or diag $out;
-    like($out, qr/^1\.\.15$/m, 'the 15 checks ran');
+    like($out, qr/^1\.\.19$/m, 'the 19 checks ran');
 }
 done_testing;
