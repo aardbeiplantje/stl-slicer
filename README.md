@@ -8,7 +8,7 @@ chat model served by rocm-inference. The GitHub repository is still named
 | tool | binary | aicli tool | gate | state |
 |---|---|---|---|---|
 | slicing: `.stl` → `.goo` for Elegoo MSLA printers | `stl2goo` | `slice_inspect`, `slice_plan`, `slice_export`, `slice_profile`, `slice_calibrate` | `AI_STL2GOO` | built |
-| strength check of a printed part (M12) | `stl-strength` | `strength_check` (on aicli `main`, not deployed yet) | `AI_STL_STRENGTH` | built (CLI) |
+| strength check of a printed part (M12) | `stl-strength` | `strength_check` (deployed) | `AI_STL_STRENGTH` | built (CLI) |
 
 Both use the same C library (`libstlslice`) and the same mesh and voxel code.
 Each has its own aicli gate, so either can be switched off on its own.
