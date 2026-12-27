@@ -1041,7 +1041,8 @@ always offer hollowing; HTML report in the project dir; MIT licence; aicli
 tool calls instead of a standalone MCP. aicli facts checked with the aicli
 session (§8.2); the aicli patch landed on aicli `main` (2026-12-23). Rev 3: the resin is SUNLU ABS-Like Grey ("default resin",
 density from the TDS); the firmware version does not matter for now; the ARM
-build is deferred.
+build is deferred. Rev 4: the approval gate is "ok" plus `plan_hash`;
+the main model sees images; no schema-constrained tool arguments.
 
 Still open:
 1. Nice to have: a `.goo` from Elegoo's own slicer (CHITUBOX/VoxelDance
@@ -1051,9 +1052,10 @@ Still open:
 2. **Test print** of the M1 output (agreed, after a working version: now).
 3. **Does the Saturn 4 firmware honour per-layer Z** (thicker bottom layers)?
    A later test file; the firmware version is not needed before that.
-4. **Approval gate**: aicli deliberately has no confirm step, so approval is
-   the conversational "ok" plus `plan_hash`. Is that enough for you?
-5. Which **main model** do you run in rocm-inference today, and does its
-   `/v1/models` list `vision`? That decides `image` vs `look` +
-   `AI_VISION_MODEL`. Also: would you add schema-constrained tool arguments
-   to rocm-inference? aicli does not ask for them.
+4. **Approval gate** (answered, rev 4): yes. The conversational "ok" plus
+   `plan_hash` is enough; aicli keeps no confirm step.
+5. **Main model** (answered, rev 4): yes, the main model in rocm-inference
+   sees images (`/v1/models` lists `vision`; the list at rev 4 has
+   gemma-4-26B-A4B-it, the Qwen 3.5/3.6/3.8 and qwen4 models, medgemma).
+   So `image` is used, not `look` + `AI_VISION_MODEL`. The schema-constrained
+   tool arguments: no, not added to rocm-inference; aicli does not ask for them.
