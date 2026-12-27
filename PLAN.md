@@ -1045,7 +1045,9 @@ build is deferred.
 
 Still open:
 1. Nice to have: a `.goo` from Elegoo's own slicer (CHITUBOX/VoxelDance
-   Tango) to compare the strings and the volume unit.
+   Tango) to compare the strings and the volume unit. The Lychee header of
+   the whistle has weight_g = volume = 38212.5 (not grams); ours writes grams
+   (41.7) and µl (37942.5). Which one the printer reads is still open.
 2. **Test print** of the M1 output (agreed, after a working version: now).
 3. **Does the Saturn 4 firmware honour per-layer Z** (thicker bottom layers)?
    A later test file; the firmware version is not needed before that.
