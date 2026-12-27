@@ -15,7 +15,7 @@ printkit has two tools over one C library (`libstlslice`):
   A Perl CLI (`bin/stl2goo`) over an XS binding. aicli tools `slice_inspect`,
   `slice_plan`, `slice_export`, `slice_profile`, `slice_calibrate`; gate
   `AI_STL2GOO`.
-- **`stl-strength`** (built as a CLI, PLAN M12; aicli tool not yet): a strength check of a printed part
+- **`stl-strength`** (built as a CLI, PLAN M12; the aicli tool `strength_check` is on aicli `main`, not deployed yet): a strength check of a printed part
   under loads. aicli tool `strength_check`; gate `AI_STL_STRENGTH`. Its C code
   lives in its own files, so the slicer's output does not change.
 

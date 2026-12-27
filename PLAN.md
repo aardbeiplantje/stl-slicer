@@ -5,7 +5,7 @@ aicli gate and tool names:
 - **`stl2goo`** (built): `.stl` → `.goo` for Elegoo MSLA printers. aicli tools
   `slice_inspect`, `slice_plan`, `slice_export`, `slice_profile`,
   `slice_calibrate`; gate `AI_STL2GOO`.
-- **`stl-strength`** (built as a CLI, M12; the aicli tool `strength_check` is open): a
+- **`stl-strength`** (built as a CLI, M12; the aicli tool `strength_check` is on aicli `main`, commit 25665bc, not deployed yet): a
   strength check of a printed part under loads. Gate `AI_STL_STRENGTH`.
 
 The GitHub repository is still `stl-slicer`. Sections below use "the slicer"
@@ -421,7 +421,7 @@ Schema-constrained tool arguments: not added to rocm-inference (decided 2026-12-
 | M9 | Saturn 4 Ultra profile complete (needs an Elegoo-made `.goo`), more printers, other encoders, MCP wrapper, upload | **deferred** (user, 2026-12-27) |
 | M10 | aarch64 check of the C engine under qemu-user | done for the engine; the Perl/XS layer on ARM is not needed (stl2goo runs in aicli on x86_64) |
 | M11 | Design proposals for own designs (`design: own`, accepted by id): `vent`, `flat`, `chamfer`; open: `thicken` | done except `thicken` (waits for a measured wall) |
-| M12 | Strength check for printed parts, `stl-strength` (core and CLI built; report and aicli tool open) | §M12 below |
+| M12 | Strength check for printed parts, `stl-strength` (core, CLI and report built; aicli tool `strength_check` on aicli `main`, not deployed yet) | §M12 below |
 
 ### M11 rules (for own designs only)
 A downloaded model keeps its geometry (hard rule 5). For a part with
@@ -506,7 +506,10 @@ elongation and flexural modulus are kept in resins. Numbers: the 60×14×14 beam
 reads 1.026 of beam theory at its largest node; its principal peak sits at the clamp
 corner, and the risk line says so. Tests: `tools/strength_test.c` (56 checks),
 `t/21_strength_cli.t` (114), `t/22_strength_report.t` (64) and `t/23_notes_utf8.t` (24, stl2goo notes and file names).
-**Open**: the aicli tool `strength_check`, gravity loads, pressure loads (see Ideas: not
+The aicli tool `strength_check` is on aicli `main` (commit 25665bc, gate `AI_STL_STRENGTH`), with
+stl-strength on the PATH and the image pinned at stl-slicer 88e78a9; it is not deployed yet.
+
+**Open**: gravity loads, pressure loads (see Ideas: not
 planned), a better preconditioner (multigrid), the aarch64 comparison.
 
 **Ideas (user, 2026-12-27, not planned)**
