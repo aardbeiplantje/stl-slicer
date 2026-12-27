@@ -45,7 +45,15 @@ stress and where it is, the safety factor against the resin's strength when one 
 given, the stress across the layers, displacement, the two-cell-size check and PNG
 sheets of the setup, the stress and the sections. It changes no geometry and is not a
 design tool. Values that are not given (strength, modulus, elongation) are reported
-as null and listed in `missing`; nothing is invented. `--resin` takes the tensile strength, elongation at break and flexural modulus from the resin's datasheet (a range: the lower end; the source is named in the JSON).
+as null and listed in `missing`; nothing is invented.
+
+`--dir DIR` writes `report.html` (one page with the pictures inlined: the verdict, the fixes and
+loads in words, the notes as the assistant's reading, the stress and its colour bar, the numbers,
+the risks and the limits), `strength.json` and the PNG sheets into DIR. `--name NAME` puts them in
+DIR/NAME; a folder with other content is refused, and one from an earlier run is overwritten. The
+`files` list names them, the report first. `--resin` takes the tensile strength, elongation at break
+and flexural modulus from the resin's datasheet (a range: the lower end; the source is named in the
+JSON).
 
 ## Status
 
@@ -134,7 +142,8 @@ bin/stl2goo calibrate --matrix --resin my-abs --layer 0.05                  # ex
 bin/stl2goo calibrate --job slices/matrix-my-abs-0.05 --survived '{"tile":"T4","plate":"ok"}'
 bin/stl2goo calibrate --job slices/calib-my-abs-0.05 --survived '{"cantilever_mm":4,"pin_d_mm":0.5,"hole_d_mm":0.8,"slope_deg":30,"island_mm2":36,"wall_mm":0.5,"plate":"ok"}'
 bin/stl2goo datasheet --pdf slices/tds/abs-like.pdf --url URL           # values + the lines they came from
-bin/stl-strength --stl part.stl --fix -z --load +z=0,0,-10 --strength-mpa 50 --elongation-pct 5 --modulus-mpa 2000 --dir out/part   # JSON; setup/stress/section PNGs in out/part
+bin/stl-strength --stl part.stl --fix -z --load +z=0,0,-10 --strength-mpa 50 --elongation-pct 5 --modulus-mpa 2000 \
+    --dir out --name part --notes "hook, 2 kg bag"   # JSON; out/part/: report.html, strength.json, three PNG sheets
 bin/stl2goo profiles --new my-abs --from default --data '{"name":"My ABS","tds":"URL","density_g_ml":1.08,
     "families":{"elegoo-saturn-4":{"layers":{"0.05":{"exposure_s":2.4}}}}}'   # or --data-file F, --replace
 ```

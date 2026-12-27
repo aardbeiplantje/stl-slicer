@@ -5,6 +5,7 @@ package STLSlicer::Report;
 # its rationale, HTML-escaped. Deterministic: the same plan gives the same page.
 use v5.36;
 use MIME::Base64 qw(encode_base64);
+use STLSlicer::Text ();
 
 sub esc ($s) { my $t = "$s"; $t =~ s/&/&amp;/g; $t =~ s/</&lt;/g; $t =~ s/>/&gt;/g; $t =~ s/"/&quot;/g; $t =~ s/'/&#39;/g; $t }
 
@@ -29,10 +30,16 @@ sub side_name ($d) {
     return sprintf('%s side, tipped %.0f&deg; toward %s', $nm->($ord[0]), $deg, join(' and ', map { $nm->($_) } @to));
 }
 
-sub img ($path) {
+# a file as a data: URI (self-contained pages), '' when it cannot be read
+sub data_uri ($path, $type = 'image/png') {
     open my $fh, '<:raw', $path or return '';
     local $/; my $b = <$fh>;
-    return '<img alt="render" width="240" height="240" src="data:image/png;base64,' . encode_base64($b, '') . '">';
+    return "data:$type;base64," . encode_base64($b, '');
+}
+
+sub img ($path) {
+    my $u = data_uri($path);
+    return $u eq '' ? '' : '<img alt="render" width="240" height="240" src="' . $u . '">';
 }
 
 sub expect_items ($v, $plan) {
@@ -185,10 +192,9 @@ sub plate_svg ($plan, $job) {
     return $out . '</svg>';
 }
 
-sub write ($path, $job, $plan, $jd) {
-    my $clean = $plan->{verify}{clean};
-    my $h = '';
-    $h .= "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>" . esc("Print plan: $job->{name}") . "</title>\n";
+# the page head and the style sheet, shared with the strength report (STLSlicer::StrengthReport)
+sub page_head ($title) {
+    my $h = "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>" . esc($title) . "</title>\n";
     $h .= <<'CSS';
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
@@ -203,6 +209,12 @@ th{background:#eef1f4} td:first-child,th:first-child{text-align:left} .notes{whi
 code{background:#eef1f4;padding:0 4px;border-radius:3px} footer{margin-top:28px;color:#5b6b7b;font-size:12px}
 </style></head><body>
 CSS
+    return $h;
+}
+
+sub write ($path, $job, $plan, $jd) {
+    my $clean = $plan->{verify}{clean};
+    my $h = page_head("Print plan: $job->{name}");
     $h .= '<h1>' . esc("Print plan: $job->{name}") . "</h1>\n";
     $h .= '<p class="meta">' . esc(sprintf('%s, resin %s, %.3f mm layers, about %.1f h.%s%s%s Plan %s.', $plan->{printer}, $plan->{resin}, $plan->{layer_mm}, $plan->{hours},
         ($plan->{bottom_xy_comp_mm} ? sprintf(' The bottom layers shrink by %.2f mm in x and y (elephant-foot compensation).', $plan->{bottom_xy_comp_mm}) : ''),
@@ -254,7 +266,7 @@ CSS
     $h .= "</table></div>\n";
     $h .= '<footer>' . esc("stl2goo $plan->{engine}. Every number on this page comes from the engine; only the notes are the assistant's words. Supports: $plan->{supports}; hollowing: $plan->{hollow}. Export needs plan_hash $plan->{plan_hash}.") . "</footer>\n</body></html>\n";
     open my $fh, '>:raw:utf8', "$path.tmp" or die "cannot write $path: $!\n";
-    print $fh $h; close $fh or die "cannot write $path: $!\n";
+    print $fh STLSlicer::Text::chars($h); close $fh or die "cannot write $path: $!\n";
     rename "$path.tmp", $path or die "cannot rename $path: $!\n";
 }
 

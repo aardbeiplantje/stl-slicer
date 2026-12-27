@@ -12,10 +12,16 @@ use File::Temp ();
 use Time::HiRes ();
 use POSIX ();
 use JSON::PP ();
+use File::Path ();
+use File::Basename ();
+use Digest::SHA ();
+use Encode ();
 use STLSlicer;
+use STLSlicer::StrengthReport ();
 use STLSlicer::Mesh;
 use STLSlicer::Orient ();
 use STLSlicer::Profile;
+use STLSlicer::Job ();
 
 our $BIG_E = 2000;            # solved with this when no modulus is given (stress from force loads does not depend on E)
 our $FINE_CELLS = 1.5e6;      # auto cell: about this many cells in the bounding box
@@ -38,7 +44,9 @@ our @LIMITS = (
 );
 our @SIDE_NAMES = ('-x', '+x', '-y', '+y', '-z', '+z');
 
-sub _refuse ($reason, $options = undef) { die { reason => $reason, (defined $options ? (options => $options) : ()) } }
+# argv and file names are bytes; JSON and HTML are text. Decode once, where the text leaves the program.
+sub _text ($s) { return $s unless defined $s && !utf8::is_utf8($s); return Encode::decode('UTF-8', $s, Encode::FB_DEFAULT() | Encode::LEAVE_SRC()) }
+sub _refuse ($reason, $options = undef) { die { reason => _text($reason), (defined $options ? (options => [map { _text($_) } @$options]) : ()) } }
 sub _num_ok ($s) { defined $s && $s =~ m/\A[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?\z/ }
 
 # a WHERE: a side (-x +x -y +y -z +z) or box:x0,y0,z0,x1,y1,z1 in model mm.
@@ -67,6 +75,24 @@ sub parse_load ($s) {
 sub _spec ($w, $force) { [@$w, @{ $force // [0, 0, 0] }] }
 
 # the smaller cell count rule of the engine: n = max(1, floor(extent/h + 0.5))
+sub _sha256_file ($path) {
+    my $d = Digest::SHA->new(256);
+    open my $fh, '<:raw', $path or die "cannot read $path: $!\n";
+    $d->addfile($fh);
+    close $fh;
+    return $d->hexdigest;
+}
+
+# write a file whole: a temporary, then rename
+sub _write_bytes ($path, $bytes) {
+    open my $fh, '>:raw', "$path.tmp" or die "cannot write $path: $!\n";
+    print $fh $bytes; close $fh or die "cannot write $path: $!\n";
+    rename "$path.tmp", $path or die "cannot rename $path: $!\n";
+}
+
+# the part name used when --name is not given: as inspect makes a job name from the file name
+sub _default_name_of ($stl) { require STLSlicer::Job; STLSlicer::Job::_default_name($stl) }
+
 sub grid_dims ($ext, $h) { [map { my $n = int($ext->[$_] / $h + 0.5); $n < 1 ? 1 : $n } 0 .. 2] }
 sub grid_bytes ($ext, $h) { my $n = grid_dims($ext, $h); STLSlicer::_strength_bytes($n->[0], $n->[1], $n->[2], $h) }
 
@@ -118,9 +144,9 @@ sub safety_verdict ($governing, $wanted, $change_pct = undef) {
         my $f = $governing / $div;
         my $why = sprintf('the peak moved %+.1f %% with a 1.5 x cell, so the factor is divided by %.3f (%.3f to %.3f)',
                           $change_pct, $div, $governing, $f);
-        return (1, "$why, still at or above the wanted $wanted") if $f >= $wanted;
-        return (0, "$why, and the plain factor is below the wanted $wanted") if $governing < $wanted;
-        return (undef, "$why, which straddles the wanted $wanted, so the verdict is null");
+        return (1, "$why, still at or above the wanted $wanted", $f) if $f >= $wanted;
+        return (0, "$why, and the plain factor is below the wanted $wanted", $f) if $governing < $wanted;
+        return (undef, "$why, which straddles the wanted $wanted, so the verdict is null", $f);
     }
     return ($governing >= $wanted ? 1 : 0, undef) if defined $change_pct;
     return (0, undef) if $governing < $wanted;
@@ -195,6 +221,28 @@ sub run (%o) {
             ['-z', 'box:x0,y0,z0,x1,y1,z1']) unless @{ $o{fix} // [] };
     _refuse('--load WHERE=FX,FY,FZ is required (the forces in N, total per --load)', ['+x=0,0,-10']) unless @{ $o{load} // [] };
     _refuse("--dir '$o{dir}' does not exist") if defined $o{dir} && !-d $o{dir};
+    _refuse('--name needs --dir (the folder the report goes into)') if defined $o{name} && !defined $o{dir};
+    _refuse("name '$o{name}' must be 1-64 letters, digits, '.', '_' or '-'", ['--name part-1'])
+        if defined $o{name} && !STLSlicer::Job::_name_ok($o{name});
+    my $part = $o{name} // _default_name_of($stl);
+    # --notes is UTF-8 text: decoded strictly once; the 2000 limit counts characters
+    my $notes = '';
+    if (defined $o{notes}) {
+        $notes = eval { Encode::decode('UTF-8', $o{notes}, Encode::FB_CROAK() | Encode::LEAVE_SRC()) }
+            // _refuse('--notes is not valid UTF-8', ["plain text in UTF-8, for example: --notes 'hook, 2 kg bag'"]);
+    }
+    _refuse('notes are too long (at most 2000 characters)', ['a shorter --notes']) if length $notes > 2000;
+    my $out = $o{dir};
+    if (defined $o{name}) {
+        $out = File::Spec->catdir($o{dir}, $o{name});
+        if (-d $out) {
+            opendir my $dh, $out or die "cannot read $out: $!\n";
+            my @have = grep { !m/\A\.\.?\z/ } readdir $dh;
+            closedir $dh;
+            _refuse("folder $out has other content and is not a stl-strength folder (no strength.json): choose another name",
+                    ['--name another-name (a folder made by stl-strength is overwritten)']) if @have && !-f "$out/strength.json";
+        }
+    }
     _refuse('--nu must be 0 <= nu < 0.5', ['--nu 0.35']) if defined $o{nu} && !($o{nu} >= 0 && $o{nu} < 0.5);
     _refuse('--safety must be above 0') if defined $o{safety} && !($o{safety} > 0);
     _refuse('--interlayer must be above 0 and at most 1', ['--interlayer 0.7']) if defined $o{interlayer} && !($o{interlayer} > 0 && $o{interlayer} <= 1);
@@ -312,16 +360,18 @@ sub run (%o) {
     my %across = (dir => \@ndir, peak_mpa => _r4($snp), at_mm => _r3v($r->{sn_at_mm}), allowed_mpa => _r4($allowed));
     my $across_safety;
     if ($snp <= 0) { $across{note} = 'none: no tension across the layers'; $across{safety} = undef }
-    elsif (defined $allowed) { $across_safety = $allowed / $snp; $across{safety} = 0 + sprintf('%.3f', $across_safety) }
+    elsif (defined $allowed) { $across_safety = $allowed / $snp; $across{safety} = 0 + sprintf('%.6g', $across_safety) }
     else { $across{safety} = undef }
 
     my $in_plane = (defined $strength && $peak > 0) ? $strength / $peak : undef;
     my @sf = grep { defined } ($in_plane, $across_safety);
     my $governing; for (@sf) { $governing = $_ if !defined $governing || $_ < $governing }
     my $wanted = $o{safety} // 2.5;
-    my ($ok, $ok_note) = safety_verdict($governing, $wanted, $cmp_change);
-    my %safety = (in_plane => defined $in_plane ? 0 + sprintf('%.3f', $in_plane) : undef,
-                  across_layers => $across{safety}, governing => defined $governing ? 0 + sprintf('%.3f', $governing) : undef,
+    my ($ok, $ok_note, $checked) = safety_verdict($governing, $wanted, $cmp_change);
+    # factors go to the JSON with 6 significant digits, so the headline can tell a rounded 2.5 from 2.4996
+    my %safety = (in_plane => defined $in_plane ? 0 + sprintf('%.6g', $in_plane) : undef,
+                  across_layers => $across{safety}, governing => defined $governing ? 0 + sprintf('%.6g', $governing) : undef,
+                  checked => defined $checked ? 0 + sprintf('%.6g', $checked) : undef,
                   wanted => $wanted + 0,
                   ok => !defined $ok ? undef : $ok ? JSON::PP::true : JSON::PP::false);
     $safety{note} = $ok_note if defined $ok_note;
@@ -360,7 +410,7 @@ sub run (%o) {
     my $displacement = defined $mat{modulus_mpa} ? $r->{umax_mm} + 0 : undef;
     my %result = (
         ok => JSON::PP::true,
-        stl => File::Spec->rel2abs($stl),
+        stl => _text(File::Spec->rel2abs($stl)),
         mesh => { repaired => $mc->{repaired}, problems => $mc->{problems}, counts => $mc->{counts} },
         grid => [$r->{nx}, $r->{ny}, $r->{nz}],
         cell_mm => $cell + 0,
@@ -378,27 +428,42 @@ sub run (%o) {
         iterations => $r->{iterations}, solver_rel_res => $r->{rel_res} + 0,
         compare => $compare // { skipped => '--no-compare' },
         risks => \@risks, missing => \@missing, limits => [@LIMITS],
+        inputs => { fix => [@{ $o{fix} }], load => [@{ $o{load} }], layer_dir => [@dir], interlayer => 0 + ($o{interlayer} // 0.7),
+                    safety => 0 + $wanted, scale => 0 + $scale, notes => $notes },
     );
 
-    # the PNG sheets
-    my @files;
+    # the output: with --dir, the pictures, strength.json and report.html go into $out (DIR, or DIR/NAME),
+    # and files lists them in the form stl2goo uses (the folder as given, report first)
+    my (@files, @pics);
     if (defined $o{dir}) {
-        my $dir = $o{dir};
-        my @spec = (
-            ['setup',   'setup',   3, 2, 'setup.png',   '-x +x -y +y -z +z (3 x 2): fixed orange, loaded purple, grey elsewhere', undef],
-            ['stress',  'stress',  3, 2, 'stress.png',  '-x +x -y +y -z +z (3 x 2): ' . ($use_vm ? 'von Mises' : 'largest principal') . ' stress, blue at 0 to red at the peak', $peak],
-            ['section', 'section', 3, 1, 'section.png', 'cutting planes x, y, z through the peak cell (3 across): the same colour scale', $peak],
-        );
-        for my $sp (@spec) {
-            my ($what, $kind, $cols, $rows, $file, $order, $scale) = @$sp;
+        File::Path::make_path($out);
+        my %spec = (setup => ['setup', 3, 2, 'setup.png', '-x +x -y +y -z +z (3 x 2): fixed orange, loaded purple, grey elsewhere', undef],
+                    stress => ['stress', 3, 2, 'stress.png', '-x +x -y +y -z +z (3 x 2): ' . ($use_vm ? 'von Mises' : 'largest principal') . ' stress, blue at 0 to red at the peak', $peak],
+                    section => ['section', 3, 1, 'section.png', 'cutting planes x, y, z through the peak cell (3 across): the same colour scale', $peak]);
+        my %pic_path;
+        for my $what (qw(setup stress section)) {
+            my ($kind, $cols, $rows, $file, $order, $scale) = @{ $spec{$what} };
             my ($img, $W, $H) = _sheet(_views($r, $kind), $cols, $rows);
-            my $path = File::Spec->catfile($dir, $file);
+            my $path = File::Spec->catfile($out, $file);
             STLSlicer::Orient::write_png($path, $W, $H, $img);
-            push @files, { file => File::Spec->rel2abs($path), what => $what, order => $order,
-                           scale_max_mpa => _r4($scale) };
+            $pic_path{$what} = $path;
+            push @pics, { file => _text($path), what => $what, order => $order, scale_max_mpa => _r4($scale) };
         }
+        my %j = %result;
+        delete @j{qw(seconds files next pictures)};
+        my $json_path = File::Spec->catfile($out, 'strength.json');
+        _write_bytes($json_path, JSON::PP->new->canonical->pretty->utf8->encode(\%j));
+        my $report = File::Spec->catfile($out, 'report.html');
+        my $sha = _sha256_file($stl);
+        STLSlicer::StrengthReport::write($report, name => $part, file => _text(File::Basename::basename($stl)), result => \%j,
+            inputs => $result{inputs}, pictures => \%pic_path, sha256 => $sha, engine => $STLSlicer::VERSION);
+        @files = map { _text($_) } ($report, $json_path, map { $_->{file} } @pics);
+        $result{files} = \@files;
+        $result{pictures} = \@pics;
+        $result{next} = "show the user report.html; in the setup picture check that orange is fixed and purple is loaded, and the list of fixes and loads is right, before trusting a number";
+    } else {
+        $result{next} = 'rerun with --dir DIR (and --name) for the pictures and report.html; check the fixes and loads in the setup picture before trusting a number';
     }
-    $result{files} = \@files;
     $result{seconds} = 0 + sprintf('%.2f', Time::HiRes::time() - $start);
     return \%result;
 }

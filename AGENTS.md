@@ -74,13 +74,14 @@ between the steps. Rules below apply to both tools unless a rule names one.
 - Layout: `src/` (C: mesh, check, orient, hollow, support, openings, walls,
   raster, goo, preview, strength, voxel, strength_mesh), `STLSlicer.xs` (XS glue), `lib/STLSlicer/` (Perl:
   Mesh, Orient, Openings, Prepare, Walls, Job, Profile, Report,
-  Calibrate, Plate, Goo, Datasheet, Strength), `bin/stl2goo` and `bin/stl-strength` (the CLIs), `aicli/` (the aicli
+  Calibrate, Plate, Goo, Datasheet, Strength, StrengthReport, Text), `bin/stl2goo` and `bin/stl-strength` (the CLIs), `aicli/` (the aicli
   tool patch and its tests), `profiles/printers`, `profiles/resins`, `t/`
   (`prove -lr t`), `t/data/` (tiny fixtures only), `docs/` (`goo-format.md` is the
   GOO reference, `progress.md` the dated log, `cases.md` the reference prints),
   `tools/` (golden, fuzz, cross-check, goo-dump, goo-compare), `proto/`
   (throw-away prototypes, not part of the engine). `hip/` does not exist yet
   (PLAN.md M8).
+- Text: inside the program strings are UTF-8 bytes; `STLSlicer::Text::chars` decodes them once where they leave (JSON, stdout, HTML) and `bytes` encodes a loaded JSON file once. stl-strength's policy file does its own decoding (`lib/STLSlicer/Strength.pm`), not through Text.
 - Units: millimetres, seconds, mm/min for speeds (as GOO stores them), µm
   only for the pixel pitch. Name variables with the unit when it is not mm
   (`_s`, `_um`).

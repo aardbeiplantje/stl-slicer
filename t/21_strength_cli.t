@@ -21,7 +21,7 @@ my @beam = ('--stl', $beam, '--fix', '-x', '--load', '+x=0,0,-1', '--nu', '0.3',
 my $bin = 'bin/stl-strength';
 
 # the JSON without seconds and without the output paths (those name each run's own folder; the PNG bytes are compared)
-sub strip_seconds ($j) { my %c = %$j; delete @c{qw(seconds files)}; return JSON::PP->new->canonical->encode(\%c) }
+sub strip_seconds ($j) { my %c = %$j; delete @c{qw(seconds files pictures)}; return JSON::PP->new->canonical->encode(\%c) }
 
 # 1. the tip: displacement_mm is the largest node displacement, not the mean of the end face. It reads
 # about 1.5 % above the mean tip (measured ratio 1.026); the test allows 0.03 around the beam theory 1.011.
@@ -125,7 +125,7 @@ sub strip_seconds ($j) { my %c = %$j; delete @c{qw(seconds files)}; return JSON:
     mkdir $d;
     my ($c, $j) = run_bin($bin, @beam, '--strength-mpa', '50', '--elongation-pct', '5', '--dir', $d);
     is($c, 0, 'sheets: run ok');
-    is(scalar @{ $j->{files} }, 3, 'sheets: three files listed');
+    is(scalar @{ $j->{files} }, 5, "sheets: report, strength.json and three pictures listed");
     my %have;
     for my $f (qw(setup.png stress.png section.png)) {
         open my $fh, '<:raw', "$d/$f" or die "$f: $!";
@@ -349,5 +349,14 @@ TDS
     like($j2->{safety}{note} // '', qr/refused or skipped/, 'policy: with no coarser run, the note says so');
     ok($j2->{safety}{ok} ? 1 : 0, 'policy: no coarser run, factor at least twice the wanted: true');
 }
+
+# the factor after the cell-size check is the third value (null when there was no reduction)
+{
+    my (undef, undef, $checked) = STLSlicer::Strength::safety_verdict(8.12, 2.5, 30);
+    ok(defined $checked && abs($checked - 8.12 / 1.3) < 1e-9, 'safety_verdict: the factor after a 30 % peak change is the third value');
+    my (undef, undef, $none) = STLSlicer::Strength::safety_verdict(8.12, 2.5);
+    ok(!defined $none, 'safety_verdict: no third value without a cell-size check');
+}
+
 
 done_testing;

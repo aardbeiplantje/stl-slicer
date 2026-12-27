@@ -495,21 +495,19 @@ golden tests and `.goo` bytes are unaffected.
   them, and after M8 if the CPU solve is too slow. First the C core and tests, then
   the CLI `stl-strength`, its report, and the aicli tool `strength_check`.
 
-**Built (2026-12-27, step 1 and 2)**: mesh to voxels (`src/strength_mesh.c`, shared
-voxeliser `src/voxel.c`, one sample per cell centre, a grid centred on the mesh;
-`hollow.c` uses the same voxeliser), held pieces (a piece is held by three fixed nodes
-not on one line; loose pieces are dropped, a loaded loose piece is refused), faces and
-boxes in model mm, the layer-direction stress, the cutting-plane and side renders,
-the XS calls (`_strength_run`: one solve at one cell size), `lib/STLSlicer/Strength.pm`
-(the policy: cell and memory fit, criterion, safety, risks, PNG sheets) and
-`bin/stl-strength`. Tests: `tools/strength_test.c` (56 checks, C) and
-`t/21_strength_cli.t` (112 checks, CLI). The CLI compares the peak at 1.5 × the cell and
-says how far it moved. Numbers: the 60×14×14 beam at 2 mm reads 1.026 of beam theory
-at the largest node (mean tip 1.011), and its principal peak sits at the clamp corner,
-where the risk line says so. Review fixes (2026-12-27): an unheld loaded piece under 0.5 % of the solid is a crumb, dropped (each load box must still touch a held piece); the safety verdict is true, false or null, with `safety.note` whenever it is null or uncertain (a peak moved more than 15 % by a 1.5 × cell divides the factor by 1 + |change|/100; with no usable coarser run a factor under 2 × wanted is null); the y views and the y section are drawn z up (mapped in Perl, the engine axes unchanged); the datasheet tensile strength, elongation and flexural modulus are kept in the resin (`data.datasheet`, checked by `profiles --new`) and `--resin` uses them (a range: the lower end, named in the sources); small holes are a limit, not a risk of the run; the JSON rounds positions to 0.001 mm and stresses to 4 places, with the factors from the unrounded values.
-**Open**: the report (HTML), the aicli tool `strength_check`, gravity loads, pressure
-loads (see Ideas: not planned), a better preconditioner (multigrid), the aarch64
-comparison.
+**Built (2026-12-27)**: the engine (`src/strength*.c`; the voxeliser is shared with
+`hollow.c` in `src/voxel.c`), the policy in `lib/STLSlicer/Strength.pm`, the report
+`lib/STLSlicer/StrengthReport.pm` and `bin/stl-strength`. With `--dir` (or `--dir` and
+`--name`) the CLI writes `report.html`, `strength.json` and three PNG sheets, listed in
+`files` in stl2goo's form. The report reads the fixes and loads back in words and shows
+the notes as the assistant's reading. The safety verdict is true, false or null, and
+`safety.note` says why when it is null or uncertain. Datasheet tensile strength,
+elongation and flexural modulus are kept in resins. Numbers: the 60×14×14 beam at 2 mm
+reads 1.026 of beam theory at its largest node; its principal peak sits at the clamp
+corner, and the risk line says so. Tests: `tools/strength_test.c` (56 checks),
+`t/21_strength_cli.t` (114), `t/22_strength_report.t` (64) and `t/23_notes_utf8.t` (24, stl2goo notes and file names).
+**Open**: the aicli tool `strength_check`, gravity loads, pressure loads (see Ideas: not
+planned), a better preconditioner (multigrid), the aarch64 comparison.
 
 **Ideas (user, 2026-12-27, not planned)**
 - Pressure loads on inner surfaces (a whistle being blown, a small tank): blowing is about 1-10 kPa, so stresses stay far below a hard resin's strength; drops and bites matter more.
