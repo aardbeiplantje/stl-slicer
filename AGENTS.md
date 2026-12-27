@@ -1,6 +1,7 @@
 # Agents
 
-Guidance for AI agents (and humans) working in this repository. Read
+Guidance for AI agents (and humans) working in this repository. The project is
+called printkit; the GitHub repo is still `stl-slicer`. Read
 [PLAN.md](PLAN.md) first; it is the source of truth for scope, architecture and
 open items. The dated history of every change is [docs/progress.md](docs/progress.md):
 new work goes there, not into PLAN.md (PLAN.md states what is built and what is
@@ -8,13 +9,18 @@ open, in a few lines per milestone).
 
 ## What this project is
 
-An unattended `.stl` → `.goo` toolchain for resin (MSLA) printers, first the
-Elegoo Saturn 4 (and Saturn 4 Ultra as a second profile). The engine is a C
-library (`libstlslice`) with a Perl CLI (`bin/stl2goo`) over an XS binding.
-It is used from **aicli** as `job => 1` tool calls (`slice_inspect`,
-`slice_plan`, `slice_export`, `slice_profile`, `slice_calibrate`). The chat
-model of aicli, served by rocm-inference, makes the judgement calls between
-those steps.
+printkit has two tools over one C library (`libstlslice`):
+- **`stl2goo`** (built): an unattended `.stl` → `.goo` toolchain for resin (MSLA)
+  printers, first the Elegoo Saturn 4 (and Saturn 4 Ultra as a second profile).
+  A Perl CLI (`bin/stl2goo`) over an XS binding. aicli tools `slice_inspect`,
+  `slice_plan`, `slice_export`, `slice_profile`, `slice_calibrate`; gate
+  `AI_STL2GOO`.
+- **`stl-strength`** (planned, PLAN M12): a strength check of a printed part
+  under loads. aicli tool `strength_check`; gate `AI_STL_STRENGTH`. Its C code
+  lives in its own files, so the slicer's output does not change.
+
+The chat model of aicli, served by rocm-inference, makes the judgement calls
+between the steps. Rules below apply to both tools unless a rule names one.
 
 ## Hard rules
 

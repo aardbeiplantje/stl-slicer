@@ -1,9 +1,22 @@
-# stl-slicer
+# printkit
+
+Headless, mostly unattended tools for resin (MSLA) printing, run as tool calls
+inside the [aicli](https://github.com/aardbeiplantje/aicli) harness, with the
+chat model served by rocm-inference. The GitHub repository is still named
+`stl-slicer`.
+
+| tool | binary | aicli tool | gate | state |
+|---|---|---|---|---|
+| slicing: `.stl` → `.goo` for Elegoo MSLA printers | `stl2goo` | `slice_inspect`, `slice_plan`, `slice_export`, `slice_profile`, `slice_calibrate` | `AI_STL2GOO` | built |
+| strength check of a printed part (M12) | `stl-strength` | `strength_check` | `AI_STL_STRENGTH` | planned |
+
+Both use the same C library (`libstlslice`) and the same mesh and voxel code.
+Each has its own aicli gate, so either can be switched off on its own.
+
+The rest of this file describes the slicer (`stl2goo`).
 
 Headless, mostly unattended toolchain that turns an `.stl` into a ready-to-print
-`.goo` file for Elegoo (and later other) MSLA resin printers. It runs as tool
-calls inside the [aicli](https://github.com/aardbeiplantje/aicli) harness, with
-the chat model served by rocm-inference.
+`.goo` file for Elegoo (and later other) MSLA resin printers.
 
 ```
 "print dragon.stl, 8K grey, 0.05 mm"
@@ -25,6 +38,10 @@ the chat model served by rocm-inference.
 
 Printers: **Elegoo Saturn 4** first, with the **Saturn 4 Ultra** as a second
 profile. Printers and resins are JSON profiles.
+
+The strength check (`stl-strength`, PLAN §10 M12) is planned, not built: linear
+static analysis of a part under loads, with the numbers and the weakest places,
+for CAD parts. It changes no geometry and is not a design tool.
 
 ## Status
 

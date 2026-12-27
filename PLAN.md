@@ -1,4 +1,15 @@
-# PLAN: unattended STL → GOO toolchain for resin printers
+# PLAN: printkit, unattended tools for resin printing
+
+printkit has two tools over one C library (`libstlslice`), each with its own
+aicli gate and tool names:
+- **`stl2goo`** (built): `.stl` → `.goo` for Elegoo MSLA printers. aicli tools
+  `slice_inspect`, `slice_plan`, `slice_export`, `slice_profile`,
+  `slice_calibrate`; gate `AI_STL2GOO`.
+- **`stl-strength`** (planned, M12): a strength check of a printed part under
+  loads. aicli tool `strength_check`; gate `AI_STL_STRENGTH`.
+
+The GitHub repository is still `stl-slicer`. Sections below use "the slicer"
+for `stl2goo` and name the strength check where it differs.
 
 ## Status (2026-12-27)
 
@@ -419,10 +430,17 @@ chamfer instead of an overhang, thicker walls where the resin's limit needs it.
 Each proposal names its reason and numbers, and is applied only when the user
 accepts it by id (a typed `accept`, recorded in `job.json`).
 
-### M12: strength check (idea)
+### M12: strength check, `stl-strength` (planned)
 A tool that answers "will this printed part hold the load I designed it for?"
 for CAD parts. It is a check, not a design tool: numbers and where the part is
 weakest. It changes nothing; for an own design it can back a `thicken` proposal.
+
+**Packaging (decided 2026-12-27).** It is a second binary, `stl-strength`, in
+this repo, built on the same `libstlslice` and the same mesh and voxel code. It
+is not a subcommand of `stl2goo`, and its aicli tool is `strength_check` with
+its own gate `AI_STL_STRENGTH`, so the two can be switched off separately. Its
+C code is in its own files under `src/` with its own tests, so the slicer's
+golden tests and `.goo` bytes are unaffected.
 
 - **Feasible**: linear static analysis of one part under a few loads (small
   deformation, linear elastic, fixed faces, loads on faces). Covers clips,
@@ -456,7 +474,7 @@ weakest. It changes nothing; for an own design it can back a `thicken` proposal.
   convergence, the same numbers on 1 and 4 threads and on aarch64.
 - **Order**: after the test prints (M3–M7), since the material numbers come from
   them, and after M8 if the CPU solve is too slow. First the C core and tests, then
-  the CLI, the report and the aicli tool `slice_strength`.
+  the CLI `stl-strength`, its report, and the aicli tool `strength_check`.
 
 ## 11. Risks
 
