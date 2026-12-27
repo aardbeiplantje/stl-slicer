@@ -434,13 +434,15 @@ accepts it by id (a typed `accept`, recorded in `job.json`).
 
 **Core built (2026-12-27)**: `src/strength.c` (solver: 8-node hexahedra on a voxel
 grid, 2×2×2 Gauss, matrix-free Jacobi-preconditioned CG, stresses at element
-centres), `tools/strength_test.c` and `t/20_strength.t` (15 checks). Measured:
+centres), `tools/strength_test.c` and `t/20_strength.t` (19 checks). Measured:
 the bar in tension is exact (stress error 2e-11); the cantilever tip deflection is
 0.965 of beam theory at 40×4×4 and 0.991 at 80×8×8, and the root stress a quarter
 along reads 0.967 and 0.991; the plate with a hole peaks at 2.5× the net section
 at 80 cells (textbook about 2.7 for this size; the voxel hole reads a half cell in,
-so it is low). **Not built**: voxelising a mesh, the CLI `stl-strength`, the report,
-the aicli tool, threads, and a faster element product (the naive 24×24 product
+so it is low). The colour render of one cutting plane (blue at 0, green at half the
+maximum, red at the maximum; void white) is built as `ss_strength_render_plane`; the PNG
+file comes from the Perl writer with the CLI. **Not built**: voxelising a mesh, the CLI
+`stl-strength`, the report, the aicli tool, threads, and a faster element product (the naive 24×24 product
 per element limits the solve to some 10⁵ cells for now; a 1.5 M-cell part needs
 the symmetric or stencil form first).
 A tool that answers "will this printed part hold the load I designed it for?"
